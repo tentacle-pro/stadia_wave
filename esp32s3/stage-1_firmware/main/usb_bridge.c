@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "impl/esp_opus_dec.h"
 #include "impl/esp_opus_enc.h"
@@ -276,16 +277,15 @@ static void usb_hid_task(void *arg)
 
         if (++ticks >= 500) {
             ticks = 0;
-            extern void dcd_dwc2_debug_epin(uint8_t epnum, uint32_t out[7]);
-            uint32_t dbg[7] = {0};
-            dcd_dwc2_debug_epin(1, dbg);
-            ESP_LOGI(TAG, "HID 5s: sent=%lu, done=%lu, get_rep=%lu, updates=%lu, mounted=%d, ready=%d | ctl=%08lx int=%04lx tsiz=%08lx fsts=%04lx emp=%02lx daint=%08lx msk=%08lx",
+            // Read ESP32-S3 DWC2 EP1 IN registers directly (base 0x60080000) for diagnostics
+            uint32_t diepctl1   = *(volatile uint32_t *)0x60080920;
+            uint32_t dieptsiz1  = *(volatile uint32_t *)0x60080930;
+            uint32_t diepempmsk = *(volatile uint32_t *)0x60080834;
+            ESP_LOGI(TAG, "HID 5s: sent=%lu, done=%lu, get_rep=%lu, updates=%lu, mounted=%d, ready=%d | ctl=%08lx tsiz=%08lx emp=%02lx",
                      (unsigned long)sent_5s, (unsigned long)s_hid_done_cnt,
                      (unsigned long)s_hid_get_rep_cnt, (unsigned long)s_hid_in_updates,
                      tud_mounted(), tud_hid_ready(),
-                     (unsigned long)dbg[0], (unsigned long)dbg[1], (unsigned long)dbg[2],
-                     (unsigned long)dbg[3], (unsigned long)dbg[4], (unsigned long)dbg[5],
-                     (unsigned long)dbg[6]);
+                     (unsigned long)diepctl1, (unsigned long)dieptsiz1, (unsigned long)diepempmsk);
             sent_5s = 0;
             s_hid_done_cnt = 0;
             s_hid_in_updates = 0;
@@ -440,6 +440,22 @@ static void audio_duplex_task(void *arg)
     }
 }
 
+typedef struct {
+    uac_device_config_t cfg;
+    SemaphoreHandle_t done_sem;
+    esp_err_t ret;
+} uac_core1_init_t;
+
+static void uac_core1_init_task(void *arg)
+{
+    uac_core1_init_t *ctx = (uac_core1_init_t *)arg;
+    // Run tusb_init() on Core 1 so USB OTG ISR is pinned to Core 1 alongside TinyUSB & usb_hid_task,
+    // preventing dual-core RMW races on DWC2 DIEPEMPMSK between Core 0 ISR and Core 1 tasks.
+    ctx->ret = uac_device_init(&ctx->cfg);
+    xSemaphoreGive(ctx->done_sem);
+    vTaskDelete(NULL);
+}
+
 esp_err_t usb_bridge_init(void)
 {
     s_spk_rb = xRingbufferCreate(STEREO_PCM_BYTES * 8, RINGBUF_TYPE_BYTEBUF);
@@ -448,25 +464,34 @@ esp_err_t usb_bridge_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    uac_device_config_t uac_cfg = {
-        .skip_tinyusb_init = false,
-        .output_cb = uac_output_cb,
-        .input_cb = uac_input_cb,
-        .set_mute_cb = NULL,
-        .set_volume_cb = NULL,
-        .cb_ctx = NULL,
-        .spk_itf_num = ITF_NUM_AUDIO_STREAMING_SPK,
-        .mic_itf_num = ITF_NUM_AUDIO_STREAMING_MIC,
+    uac_core1_init_t init_ctx = {
+        .cfg = {
+            .skip_tinyusb_init = false,
+            .output_cb = uac_output_cb,
+            .input_cb = uac_input_cb,
+            .set_mute_cb = NULL,
+            .set_volume_cb = NULL,
+            .cb_ctx = NULL,
+            .spk_itf_num = ITF_NUM_AUDIO_STREAMING_SPK,
+            .mic_itf_num = ITF_NUM_AUDIO_STREAMING_MIC,
+        },
+        .done_sem = xSemaphoreCreateBinary(),
+        .ret = ESP_FAIL,
     };
-    esp_err_t ret = uac_device_init(&uac_cfg);
-    if (ret != ESP_OK) {
-        return ret;
+    if (!init_ctx.done_sem) {
+        return ESP_ERR_NO_MEM;
+    }
+    xTaskCreatePinnedToCore(uac_core1_init_task, "uac_init", 4096, &init_ctx, 5, NULL, 1);
+    xSemaphoreTake(init_ctx.done_sem, portMAX_DELAY);
+    vSemaphoreDelete(init_ctx.done_sem);
+    if (init_ctx.ret != ESP_OK) {
+        return init_ctx.ret;
     }
 
     xTaskCreatePinnedToCoreWithCaps(usb_hid_task, "usb_hid", 4096, NULL, 4, NULL, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     xTaskCreatePinnedToCoreWithCaps(audio_duplex_task, "opus_duplex", 49152, NULL, 3, NULL, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + UAC 2.0 + Core 1 Opus)");
+    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + UAC 2.0 + Core 1 ISR/Opus)");
     return ESP_OK;
 }
