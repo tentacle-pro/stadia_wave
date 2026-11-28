@@ -48,6 +48,7 @@ extern "C" {
 #endif
 
 // Enable HID alongside UAC
+#define CFG_TUD_TASK_QUEUE_SZ     64
 #define CFG_TUD_HID               1
 #define CFG_TUD_HID_EP_BUFSIZE    64
 
