@@ -1,6 +1,7 @@
 #include "usb_bridge.h"
 #include "rtc_endpoint.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +60,8 @@ static RingbufHandle_t s_mic_rb = NULL;
 static volatile bool s_mic_primed = false;
 static volatile bool s_spk_primed = false;
 static volatile int s_mic_mute_frames = 0;
+static volatile bool s_spk_muted = false;
+static volatile int32_t s_spk_gain_q15 = 32768; // 0 dB (1.0x) default
 
 void usb_bridge_notify_mic_start(void)
 {
@@ -207,6 +210,30 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     }
 }
 
+static void uac_set_mute_cb(uint32_t mute, void *cb_ctx)
+{
+    (void)cb_ctx;
+    s_spk_muted = (mute != 0);
+    ESP_LOGI(TAG, "UAC Speaker mute: %s", s_spk_muted ? "ON" : "OFF");
+}
+
+static void uac_set_volume_cb(uint32_t volume, void *cb_ctx)
+{
+    (void)cb_ctx;
+    if (volume == 0) {
+        s_spk_gain_q15 = 0;
+    } else {
+        if (volume > 100) volume = 100;
+        // usb_device_uac maps -50 dB..0 dB linearly onto 0..100
+        float db = ((float)volume * 0.5f) - 50.0f;
+        int32_t q15 = (int32_t)(32768.0f * powf(10.0f, db / 20.0f));
+        if (q15 > 32768) q15 = 32768;
+        s_spk_gain_q15 = q15;
+    }
+    ESP_LOGI(TAG, "UAC Speaker volume: %lu%% (gain_q15=%ld)",
+             (unsigned long)volume, (long)s_spk_gain_q15);
+}
+
 static esp_err_t uac_output_cb(uint8_t *buf, size_t len, void *cb_ctx)
 {
     (void)cb_ctx;
@@ -277,15 +304,10 @@ static void usb_hid_task(void *arg)
 
         if (++ticks >= 500) {
             ticks = 0;
-            // Read ESP32-S3 DWC2 EP1 IN registers directly (base 0x60080000) for diagnostics
-            uint32_t diepctl1   = *(volatile uint32_t *)0x60080920;
-            uint32_t dieptsiz1  = *(volatile uint32_t *)0x60080930;
-            uint32_t diepempmsk = *(volatile uint32_t *)0x60080834;
-            ESP_LOGI(TAG, "HID 5s: sent=%lu, done=%lu, get_rep=%lu, updates=%lu, mounted=%d, ready=%d | ctl=%08lx tsiz=%08lx emp=%02lx",
+            ESP_LOGD(TAG, "HID 5s: sent=%lu, done=%lu, get_rep=%lu, updates=%lu, mounted=%d, ready=%d",
                      (unsigned long)sent_5s, (unsigned long)s_hid_done_cnt,
                      (unsigned long)s_hid_get_rep_cnt, (unsigned long)s_hid_in_updates,
-                     tud_mounted(), tud_hid_ready(),
-                     (unsigned long)diepctl1, (unsigned long)dieptsiz1, (unsigned long)diepempmsk);
+                     tud_mounted(), tud_hid_ready());
             sent_5s = 0;
             s_hid_done_cnt = 0;
             s_hid_in_updates = 0;
@@ -376,8 +398,10 @@ static void audio_duplex_task(void *arg)
                     spk_acc = 0;
                     if (rtc_endpoint_is_srtp_ready()) {
                         const int16_t *st = (const int16_t *)spk_pcm;
+                        int32_t gain = s_spk_muted ? 0 : s_spk_gain_q15;
                         for (int i = 0; i < FRAME_SAMPLES; i++) {
-                            spk_mono[i] = (int16_t)(((int32_t)st[2 * i] + (int32_t)st[2 * i + 1]) >> 1);
+                            int32_t mono = ((int32_t)st[2 * i] + (int32_t)st[2 * i + 1]) >> 1;
+                            spk_mono[i] = (int16_t)((mono * gain) >> 15);
                         }
                         esp_audio_enc_in_frame_t inf = {.buffer = (uint8_t *)spk_mono, .len = MONO_PCM_BYTES};
                         esp_audio_enc_out_frame_t outf = {.buffer = spk_opus, .len = (uint32_t)out_sz};
@@ -427,7 +451,7 @@ static void audio_duplex_task(void *arg)
 
         slot++;
         if ((slot % 250) == 0 && (mic_ok > 0 || mic_err > 0 || spk_tx > 0)) {
-            ESP_LOGI(TAG, "Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
+            ESP_LOGD(TAG, "Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
                      (unsigned long)spk_tx,
                      spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0,
                      (unsigned long)mic_ok,
@@ -469,8 +493,8 @@ esp_err_t usb_bridge_init(void)
             .skip_tinyusb_init = false,
             .output_cb = uac_output_cb,
             .input_cb = uac_input_cb,
-            .set_mute_cb = NULL,
-            .set_volume_cb = NULL,
+            .set_mute_cb = uac_set_mute_cb,
+            .set_volume_cb = uac_set_volume_cb,
             .cb_ctx = NULL,
             .spk_itf_num = ITF_NUM_AUDIO_STREAMING_SPK,
             .mic_itf_num = ITF_NUM_AUDIO_STREAMING_MIC,

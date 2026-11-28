@@ -129,11 +129,11 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 //--------------------------------------------------------------------+
 // Endpoint Budget on ESP32-S3 (Limit: EP0 + 6 EPs, max 5 IN EPs):
 //   EP0: Control (1 IN, 1 OUT)
-//   0x01: UAC Speaker OUT
-//   0x81: UAC Speaker Feedback IN
+//   0x01: DS4 HID OUT (Rumble / LED)
+//   0x81: DS4 HID IN  (Buttons / Sticks)
+//   0x02: UAC Speaker OUT
 //   0x82: UAC Microphone IN
-//   0x02: DS4 HID OUT (Rumble / LED)
-//   0x83: DS4 HID IN  (Buttons / Sticks)
+//   0x83: UAC Speaker Feedback IN
 // Total active IN = 4 (<= 5), Total active OUT = 3.
 #define EPNUM_HID_OUT     0x01
 #define EPNUM_HID_IN      0x81
@@ -165,12 +165,12 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
 //--------------------------------------------------------------------+
 static char const *string_desc_arr[] = {
     (const char[]){0x09, 0x04},       // 0: English (0x0409)
-    "StadiaWave (Sony DS4 Emul)",     // 1: Manufacturer
-    "Stadia Wireless Adapter PoC-1",  // 2: Product
-    "SW-POC1-0001",                   // 3: Serial
+    "StadiaWave",                     // 1: Manufacturer
+    "StadiaWave Adapter",             // 2: Product
+    "SW-0001",                        // 3: Serial
     "StadiaWave Audio",               // 4: UAC Control
-    "StadiaWave Headset",             // 5: UAC Speaker
-    "StadiaWave Microphone",          // 6: UAC Mic
+    "StadiaWave Headphone",           // 5: UAC Speaker
+    "StadiaWave Mic",                 // 6: UAC Mic
     "StadiaWave Gamepad",             // 7: DS4 HID
 };
 

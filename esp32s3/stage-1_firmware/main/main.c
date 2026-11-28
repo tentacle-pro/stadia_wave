@@ -70,5 +70,5 @@ void app_main(void)
     xTaskCreatePinnedToCore(boot_button_task, "boot_btn", 3072, NULL, 3, NULL, 0);
 
     ESP_LOGI(TAG, "Gateway + Signaling + BLE Provisioner ready (SoftAP='%s', free_int=%luB)",
-             STADIA_SOFTAP_SSID, (unsigned long)esp_get_free_internal_heap_size());
+             wifi_ap_get_ssid(), (unsigned long)esp_get_free_internal_heap_size());
 }

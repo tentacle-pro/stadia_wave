@@ -578,7 +578,8 @@ static void run_provisioning_flow(void)
 
     // Build connect_to_network JSON: WPA2-PSK (7), CCMP (4)
     cJSON *conn_obj = cJSON_CreateObject();
-    cJSON_AddStringToObject(conn_obj, "ssid", STADIA_SOFTAP_SSID);
+    const char *ssid = wifi_ap_get_ssid();
+    cJSON_AddStringToObject(conn_obj, "ssid", ssid);
     cJSON_AddNumberToObject(conn_obj, "wpa_auth", 7);
     cJSON_AddNumberToObject(conn_obj, "wpa_cipher", 4);
     cJSON_AddStringToObject(conn_obj, "enc_passwd", enc_passwd);
@@ -590,7 +591,7 @@ static void run_provisioning_flow(void)
         goto cleanup;
     }
 
-    ESP_LOGI(TAG, "Writing Wi-Fi credentials for '%s' to CHAR_CONNECT...", STADIA_SOFTAP_SSID);
+    ESP_LOGI(TAG, "Writing Wi-Fi credentials for '%s' to CHAR_CONNECT...", ssid);
     bool ok = gatt_write_sync(s_h_connect, conn_json, (uint16_t)strlen(conn_json));
     free(conn_json);
     if (!ok) {

@@ -1,5 +1,6 @@
 #include "wifi_ap.h"
 
+#include <stdio.h>
 #include <string.h>
 #include "esp_event.h"
 #include "esp_log.h"
@@ -8,6 +9,12 @@
 #include "esp_wifi.h"
 
 static const char *TAG = "wifi_ap";
+static char s_softap_ssid[33] = "StadiaWave-0000";
+
+const char *wifi_ap_get_ssid(void)
+{
+    return s_softap_ssid;
+}
 
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data)
@@ -40,10 +47,13 @@ esp_err_t wifi_ap_init(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, &wifi_event_handler, NULL, NULL));
 
+    uint8_t mac[6] = {0};
+    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP));
+    snprintf(s_softap_ssid, sizeof(s_softap_ssid), "%s%02X%02X",
+             STADIA_SOFTAP_SSID_PREFIX, mac[4], mac[5]);
+
     wifi_config_t wifi_config = {
         .ap = {
-            .ssid = STADIA_SOFTAP_SSID,
-            .ssid_len = strlen(STADIA_SOFTAP_SSID),
             .channel = STADIA_SOFTAP_CHANNEL,
             .password = STADIA_SOFTAP_PASS,
             .max_connection = 4,
@@ -55,12 +65,15 @@ esp_err_t wifi_ap_init(void)
             },
         },
     };
+    size_t ssid_len = strlen(s_softap_ssid);
+    memcpy(wifi_config.ap.ssid, s_softap_ssid, ssid_len);
+    wifi_config.ap.ssid_len = (uint8_t)ssid_len;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
 
     ESP_LOGI(TAG, "SoftAP started: SSID='%s', PASS='%s', CH=%d",
-             STADIA_SOFTAP_SSID, STADIA_SOFTAP_PASS, STADIA_SOFTAP_CHANNEL);
+             s_softap_ssid, STADIA_SOFTAP_PASS, STADIA_SOFTAP_CHANNEL);
     return ESP_OK;
 }
