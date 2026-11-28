@@ -276,10 +276,16 @@ static void usb_hid_task(void *arg)
 
         if (++ticks >= 500) {
             ticks = 0;
-            ESP_LOGI(TAG, "HID 5s: sent=%lu, done=%lu, get_rep=%lu, updates=%lu, mounted=%d, ready=%d",
+            extern void dcd_dwc2_debug_epin(uint8_t epnum, uint32_t out[7]);
+            uint32_t dbg[7] = {0};
+            dcd_dwc2_debug_epin(1, dbg);
+            ESP_LOGI(TAG, "HID 5s: sent=%lu, done=%lu, get_rep=%lu, updates=%lu, mounted=%d, ready=%d | ctl=%08lx int=%04lx tsiz=%08lx fsts=%04lx emp=%02lx daint=%08lx msk=%08lx",
                      (unsigned long)sent_5s, (unsigned long)s_hid_done_cnt,
                      (unsigned long)s_hid_get_rep_cnt, (unsigned long)s_hid_in_updates,
-                     tud_mounted(), tud_hid_ready());
+                     tud_mounted(), tud_hid_ready(),
+                     (unsigned long)dbg[0], (unsigned long)dbg[1], (unsigned long)dbg[2],
+                     (unsigned long)dbg[3], (unsigned long)dbg[4], (unsigned long)dbg[5],
+                     (unsigned long)dbg[6]);
             sent_5s = 0;
             s_hid_done_cnt = 0;
             s_hid_in_updates = 0;
