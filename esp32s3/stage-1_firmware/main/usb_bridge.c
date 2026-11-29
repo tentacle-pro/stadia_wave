@@ -9,16 +9,17 @@
 #include "esp_audio_dec.h"
 #include "esp_audio_enc.h"
 #include "esp_log.h"
+#include "esp_private/usb_phy.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/ringbuf.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "impl/esp_opus_dec.h"
 #include "impl/esp_opus_enc.h"
 #include "tusb.h"
+#include "uac_config.h"
+#include "uac_descriptors.h"
 #include "usb_descriptors.h"
-#include "usb_device_uac.h"
 
 static const char *TAG = "usb_bridge";
 
@@ -26,6 +27,76 @@ static const char *TAG = "usb_bridge";
 #define FRAME_SAMPLES    960
 #define MONO_PCM_BYTES   (FRAME_SAMPLES * 2)
 #define STEREO_PCM_BYTES (FRAME_SAMPLES * 4)
+
+// Power-of-2 lock-free SPSC ring buffers (ISR <-> audio_duplex_task, zero spinlocks)
+#define SPK_RING_SIZE    32768U // 170.6 ms @ 48kHz stereo 16-bit
+#define MIC_RING_SIZE    16384U // 170.6 ms @ 48kHz mono 16-bit
+
+typedef struct {
+    uint8_t *buf;
+    uint32_t mask;
+    volatile uint32_t wr;
+    volatile uint32_t rd;
+} spsc_rb_t;
+
+static inline uint32_t spsc_used(const spsc_rb_t *rb)
+{
+    return rb->wr - rb->rd;
+}
+
+static inline uint32_t spsc_free(const spsc_rb_t *rb)
+{
+    return (rb->mask + 1U) - (rb->wr - rb->rd);
+}
+
+static inline void spsc_reset(spsc_rb_t *rb)
+{
+    rb->rd = rb->wr;
+}
+
+static size_t spsc_write(spsc_rb_t *rb, const uint8_t *data, size_t len)
+{
+    uint32_t avail = spsc_free(rb);
+    if (len > avail) {
+        len = avail;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    uint32_t pos = rb->wr & rb->mask;
+    uint32_t first = (rb->mask + 1U) - pos;
+    if (first >= len) {
+        memcpy(rb->buf + pos, data, len);
+    } else {
+        memcpy(rb->buf + pos, data, first);
+        memcpy(rb->buf, data + first, len - first);
+    }
+    __sync_synchronize();
+    rb->wr += (uint32_t)len;
+    return len;
+}
+
+static size_t spsc_read(spsc_rb_t *rb, uint8_t *out, size_t len)
+{
+    uint32_t avail = spsc_used(rb);
+    if (len > avail) {
+        len = avail;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    uint32_t pos = rb->rd & rb->mask;
+    uint32_t first = (rb->mask + 1U) - pos;
+    if (first >= len) {
+        memcpy(out, rb->buf + pos, len);
+    } else {
+        memcpy(out, rb->buf + pos, first);
+        memcpy(out + first, rb->buf, len - first);
+    }
+    __sync_synchronize();
+    rb->rd += (uint32_t)len;
+    return len;
+}
 
 typedef struct __attribute__((packed)) {
     uint8_t lx;
@@ -55,17 +126,30 @@ static volatile uint8_t s_rumble_left = 0;
 static volatile uint8_t s_rumble_right = 0;
 static volatile bool s_rumble_dirty = false;
 
-static RingbufHandle_t s_spk_rb = NULL;
-static RingbufHandle_t s_mic_rb = NULL;
+static usb_phy_handle_t s_phy_hdl = NULL;
+static spsc_rb_t s_spk_ring = {0};
+static spsc_rb_t s_mic_ring = {0};
+static volatile bool s_spk_active = false;
+static volatile bool s_mic_active = false;
 static volatile bool s_mic_primed = false;
 static volatile bool s_spk_primed = false;
 static volatile int s_mic_mute_frames = 0;
+
+// UAC 2.0 Speaker Feature Unit state (-50 dB..0 dB)
+static int8_t s_uac_mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1] = {0};
+static int16_t s_uac_vol[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1] = {0};
 static volatile bool s_spk_muted = false;
 static volatile int32_t s_spk_gain_q15 = 32768; // 0 dB (1.0x) default
+
 static volatile uint32_t s_spk_rb_drops = 0;
 static volatile uint32_t s_uac_rx_gaps = 0;
-static volatile uint32_t s_uac_rx_odd = 0;
 static volatile uint32_t s_uac_max_gap_us = 0;
+static volatile int64_t s_uac_last_rx_us = 0;
+
+static volatile uint32_t s_hid_in_updates = 0;
+static volatile uint32_t s_hid_done_cnt = 0;
+static volatile uint32_t s_hid_get_rep_cnt = 0;
+static volatile int64_t s_usb_mounted_us = 0;
 
 void usb_bridge_notify_mic_start(void)
 {
@@ -89,11 +173,6 @@ static uint8_t map_dpad_hat(uint32_t btn)
     if (left)          return 6;
     return 8;
 }
-
-static volatile uint32_t s_hid_in_updates = 0;
-static volatile uint32_t s_hid_done_cnt = 0;
-static volatile uint32_t s_hid_get_rep_cnt = 0;
-static volatile int64_t s_usb_mounted_us = 0;
 
 void usb_bridge_update_input(const stadia_controller_input_t *in)
 {
@@ -143,16 +222,34 @@ void usb_bridge_set_rumble_cb(usb_rumble_cb_t cb)
     s_rumble_cb = cb;
 }
 
+//--------------------------------------------------------------------+
+// TinyUSB Device & HID Callbacks
+//--------------------------------------------------------------------+
 void tud_mount_cb(void)
 {
     s_usb_mounted_us = esp_timer_get_time();
+    s_spk_active = false;
+    s_mic_active = false;
     ESP_LOGI(TAG, "USB Mounted on host (DS4 HID + UAC 2.0)");
 }
 
 void tud_umount_cb(void)
 {
     s_usb_mounted_us = 0;
+    s_spk_active = false;
+    s_mic_active = false;
     ESP_LOGI(TAG, "USB Unmounted");
+}
+
+void tud_suspend_cb(bool remote_wakeup_en)
+{
+    (void)remote_wakeup_en;
+    s_spk_active = false;
+    s_mic_active = false;
+}
+
+void tud_resume_cb(void)
+{
 }
 
 void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_t len)
@@ -214,85 +311,239 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     }
 }
 
-static void uac_set_mute_cb(uint32_t mute, void *cb_ctx)
+//--------------------------------------------------------------------+
+// TinyUSB UAC 2.0 Direct Callbacks (Lock-Free ISR SPSC, Zero Drop)
+//--------------------------------------------------------------------+
+static void update_spk_gain_from_db(int16_t vol_q8)
 {
-    (void)cb_ctx;
-    s_spk_muted = (mute != 0);
-    ESP_LOGI(TAG, "UAC Speaker mute: %s", s_spk_muted ? "ON" : "OFF");
-}
-
-static void uac_set_volume_cb(uint32_t volume, void *cb_ctx)
-{
-    (void)cb_ctx;
-    if (volume == 0) {
+    // vol_q8 is in 1/256 dB, range -50 dB (-12800) .. 0 dB (0)
+    if (vol_q8 <= -12800) {
         s_spk_gain_q15 = 0;
+    } else if (vol_q8 >= 0) {
+        s_spk_gain_q15 = 32768;
     } else {
-        if (volume > 100) volume = 100;
-        // usb_device_uac maps -50 dB..0 dB linearly onto 0..100
-        float db = ((float)volume * 0.5f) - 50.0f;
+        float db = (float)vol_q8 / 256.0f;
         int32_t q15 = (int32_t)(32768.0f * powf(10.0f, db / 20.0f));
         if (q15 > 32768) q15 = 32768;
+        if (q15 < 0) q15 = 0;
         s_spk_gain_q15 = q15;
     }
-    ESP_LOGI(TAG, "UAC Speaker volume: %lu%% (gain_q15=%ld)",
-             (unsigned long)volume, (long)s_spk_gain_q15);
+    int pct = ((vol_q8 / 256) + 50) * 2;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    ESP_LOGI(TAG, "UAC Speaker volume: %d%% (gain_q15=%ld)", pct, (long)s_spk_gain_q15);
 }
 
-static esp_err_t uac_output_cb(uint8_t *buf, size_t len, void *cb_ctx)
+void tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf, audio_feedback_params_t *feedback_param)
 {
-    (void)cb_ctx;
-    static bool s_prio_boosted = false;
-    if (!s_prio_boosted) {
-        s_prio_boosted = true;
-        vTaskPrioritySet(NULL, 6);
+    (void)func_id;
+    (void)alt_itf;
+    // Drive async feedback manually from our 32KB SPSC ring fill level via tud_audio_fb_set()
+    feedback_param->method = AUDIO_FEEDBACK_METHOD_DISABLED;
+    feedback_param->sample_freq = SAMPLE_RATE_HZ;
+}
+
+bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request)
+{
+    audio_control_request_t const *req = (audio_control_request_t const *)p_request;
+
+    if (req->bEntityID == UAC2_ENTITY_CLOCK) {
+        if (req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ) {
+            if (req->bRequest == AUDIO_CS_REQ_CUR) {
+                audio_control_cur_4_t curf = {(int32_t)tu_htole32(SAMPLE_RATE_HZ)};
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &curf, sizeof(curf));
+            } else if (req->bRequest == AUDIO_CS_REQ_RANGE) {
+                audio_control_range_4_n_t(1) rangef = {
+                    .wNumSubRanges = tu_htole16(1),
+                    .subrange[0] = {(int32_t)SAMPLE_RATE_HZ, (int32_t)SAMPLE_RATE_HZ, 0},
+                };
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &rangef, sizeof(rangef));
+            }
+        } else if (req->bControlSelector == AUDIO_CS_CTRL_CLK_VALID && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_1_t cur_valid = {.bCur = 1};
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &cur_valid, sizeof(cur_valid));
+        }
+        return false;
     }
-    static int64_t last_rx_us = 0;
+
+    if (req->bEntityID == UAC2_ENTITY_SPK_FEATURE_UNIT) {
+        uint8_t ch = req->bChannelNumber;
+        if (ch > CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX) ch = 0;
+
+        if (req->bControlSelector == AUDIO_FU_CTRL_MUTE && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_1_t mute1 = {.bCur = s_uac_mute[ch]};
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &mute1, sizeof(mute1));
+        } else if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
+            if (req->bRequest == AUDIO_CS_REQ_RANGE) {
+                audio_control_range_2_n_t(1) range_vol = {
+                    .wNumSubRanges = tu_htole16(1),
+                    .subrange[0] = {tu_htole16(-12800), tu_htole16(0), tu_htole16(256)}, // -50dB..0dB, 1dB step
+                };
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &range_vol, sizeof(range_vol));
+            } else if (req->bRequest == AUDIO_CS_REQ_CUR) {
+                audio_control_cur_2_t cur_vol = {.bCur = tu_htole16(s_uac_vol[ch])};
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &cur_vol, sizeof(cur_vol));
+            }
+        }
+    }
+    return false;
+}
+
+bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request, uint8_t *buf)
+{
+    (void)rhport;
+    audio_control_request_t const *req = (audio_control_request_t const *)p_request;
+
+    if (req->bEntityID == UAC2_ENTITY_CLOCK) {
+        if (req->bRequest == AUDIO_CS_REQ_CUR && req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ &&
+            req->wLength == sizeof(audio_control_cur_4_t)) {
+            uint32_t rate = (uint32_t)((audio_control_cur_4_t const *)buf)->bCur;
+            return (rate == SAMPLE_RATE_HZ);
+        }
+        return false;
+    }
+
+    if (req->bEntityID == UAC2_ENTITY_SPK_FEATURE_UNIT && req->bRequest == AUDIO_CS_REQ_CUR) {
+        uint8_t ch = req->bChannelNumber;
+        if (ch > CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX) ch = 0;
+
+        if (req->bControlSelector == AUDIO_FU_CTRL_MUTE && req->wLength == sizeof(audio_control_cur_1_t)) {
+            s_uac_mute[ch] = ((audio_control_cur_1_t const *)buf)->bCur;
+            s_spk_muted = (s_uac_mute[ch] != 0);
+            ESP_LOGI(TAG, "UAC Speaker mute: %s", s_spk_muted ? "ON" : "OFF");
+            return true;
+        } else if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->wLength == sizeof(audio_control_cur_2_t)) {
+            s_uac_vol[ch] = ((audio_control_cur_2_t const *)buf)->bCur;
+            update_spk_gain_from_db(s_uac_vol[ch]);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const *p_request)
+{
+    (void)rhport;
+    uint8_t const itf = tu_u16_low(tu_le16toh(p_request->wIndex));
+    uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
+
+    if (itf == ITF_NUM_AUDIO_STREAMING_SPK && alt == 0) {
+        s_spk_active = false;
+        s_spk_primed = false;
+        s_uac_last_rx_us = 0;
+    }
+    if (itf == ITF_NUM_AUDIO_STREAMING_MIC && alt == 0) {
+        s_mic_active = false;
+        s_mic_primed = false;
+    }
+    return true;
+}
+
+bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_request)
+{
+    (void)rhport;
+    uint8_t const itf = tu_u16_low(tu_le16toh(p_request->wIndex));
+    uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
+
+    if (itf == ITF_NUM_AUDIO_STREAMING_SPK && alt != 0) {
+        spsc_reset(&s_spk_ring);
+        s_spk_primed = false;
+        s_uac_last_rx_us = 0;
+        s_spk_active = true;
+        tud_audio_fb_set(48U << 16); // 48.000 kHz nominal (16.16 format)
+        ESP_LOGI(TAG, "Speaker interface %d-%d opened (direct ISR SPSC)", itf, alt);
+    }
+
+    if (itf == ITF_NUM_AUDIO_STREAMING_MIC && alt != 0) {
+        spsc_reset(&s_mic_ring);
+        s_mic_primed = false;
+        s_mic_active = true;
+        tu_fifo_t *in_ff = tud_audio_get_ep_in_ff();
+        if (in_ff != NULL) {
+            static const uint8_t zeros[64] = {0};
+            uint16_t want = tu_fifo_depth(in_ff) / 2;
+            while (want > 0) {
+                uint16_t chunk = (want > sizeof(zeros)) ? (uint16_t)sizeof(zeros) : want;
+                if (tud_audio_write(zeros, chunk) != chunk) break;
+                want -= chunk;
+            }
+        }
+        ESP_LOGI(TAG, "Microphone interface %d-%d opened (direct ISR SPSC)", itf, alt);
+    }
+    return true;
+}
+
+bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received, uint8_t func_id, uint8_t ep_out, uint8_t cur_alt_setting)
+{
+    (void)rhport;
+    (void)n_bytes_received;
+    (void)ep_out;
+    (void)cur_alt_setting;
+
     int64_t now_us = esp_timer_get_time();
-    if (last_rx_us > 0) {
-        uint32_t dt = (uint32_t)(now_us - last_rx_us);
+    if (s_uac_last_rx_us > 0) {
+        uint32_t dt = (uint32_t)(now_us - s_uac_last_rx_us);
         if (dt > 3000) {
             s_uac_rx_gaps++;
             if (dt > s_uac_max_gap_us) s_uac_max_gap_us = dt;
         }
     }
-    last_rx_us = now_us;
-    if (len != 192) {
-        s_uac_rx_odd++;
-    }
-    if (s_spk_rb && len > 0) {
-        if (xRingbufferSend(s_spk_rb, buf, len, 0) != pdTRUE) {
+    s_uac_last_rx_us = now_us;
+
+    uint8_t tmp[256];
+    uint16_t avail = tud_audio_n_available(func_id);
+    while (avail >= 4) {
+        uint16_t chunk = (avail > sizeof(tmp)) ? (uint16_t)sizeof(tmp) : avail;
+        chunk &= ~3U; // preserve 4-byte stereo 16-bit sample alignment
+        uint16_t got = tud_audio_n_read(func_id, tmp, chunk);
+        if (got == 0) break;
+        if (spsc_write(&s_spk_ring, tmp, got) < got) {
             s_spk_rb_drops++;
         }
+        avail = tud_audio_n_available(func_id);
     }
-    return ESP_OK;
+    return true;
 }
 
-static esp_err_t uac_input_cb(uint8_t *buf, size_t len, size_t *bytes_read, void *cb_ctx)
+bool tud_audio_tx_done_isr(uint8_t rhport, uint16_t n_bytes_sent, uint8_t func_id, uint8_t ep_in, uint8_t cur_alt_setting)
 {
-    (void)cb_ctx;
-    size_t got = 0;
-    if (s_mic_rb && s_mic_primed) {
-        size_t pos = 0;
-        while (pos < len) {
-            size_t chunk = 0;
-            uint8_t *item = xRingbufferReceiveUpTo(s_mic_rb, &chunk, 0, len - pos);
-            if (!item || chunk == 0) {
-                break;
+    (void)rhport;
+    (void)n_bytes_sent;
+    (void)ep_in;
+    (void)cur_alt_setting;
+
+    tu_fifo_t *sw_in_fifo = tud_audio_n_get_ep_in_ff(func_id);
+    if (!sw_in_fifo) return true;
+
+    uint16_t target = tu_fifo_depth(sw_in_fifo) / 2;
+    uint8_t tmp[96]; // 1ms @ 48kHz mono 16-bit
+    while (tu_fifo_count(sw_in_fifo) < target) {
+        size_t got = 0;
+        if (s_mic_primed) {
+            got = spsc_read(&s_mic_ring, tmp, sizeof(tmp));
+            if (got == 0) {
+                s_mic_primed = false;
             }
-            memcpy(buf + pos, item, chunk);
-            vRingbufferReturnItem(s_mic_rb, item);
-            pos += chunk;
         }
-        got = pos;
-        if (got == 0) {
-            s_mic_primed = false;
+        if (got < sizeof(tmp)) {
+            memset(tmp + got, 0, sizeof(tmp) - got);
+        }
+        if (tud_audio_n_write(func_id, tmp, sizeof(tmp)) < sizeof(tmp)) {
+            break;
         }
     }
-    if (got < len) {
-        memset(buf + got, 0, len - got);
+    return true;
+}
+
+//--------------------------------------------------------------------+
+// Core 1 Tasks: TinyUSB Device, DS4 HID, Opus Full-Duplex Bridge
+//--------------------------------------------------------------------+
+static void tusb_device_task(void *arg)
+{
+    (void)arg;
+    while (1) {
+        tud_task();
     }
-    *bytes_read = len;
-    return ESP_OK;
 }
 
 static void usb_hid_task(void *arg)
@@ -380,9 +631,8 @@ static void audio_duplex_task(void *arg)
     uint8_t *spk_opus = malloc((size_t)out_sz);
     uint8_t *mic_opus = malloc(384);
     uint8_t *mic_pcm = malloc(MONO_PCM_BYTES);
-    size_t spk_acc = 0;
 
-    ESP_LOGI(TAG, "Core 1 Opus Audio Bridge ready (enc=1ch %dB->%dB, dec=48kHz mono)", in_sz, out_sz);
+    ESP_LOGI(TAG, "Core 1 Opus Audio Bridge ready (enc=1ch %dB->%dB, dec=48kHz mono, lock-free SPSC)", in_sz, out_sz);
 
     TickType_t last_wake = xTaskGetTickCount();
     uint32_t slot = 0;
@@ -391,63 +641,59 @@ static void audio_duplex_task(void *arg)
     uint64_t enc_us_sum = 0, dec_us_sum = 0;
 
     while (1) {
-        // 1. Headset TX: maintain 60ms (3-frame) cushion; send 1 frame per 20ms tick normally,
-        //    and only send a 2nd catch-up frame if backlog reaches >= 100ms (5 frames) from clock drift.
-        if (s_spk_rb) {
-            size_t free_sp = xRingbufferGetCurFreeSize(s_spk_rb);
-            size_t used = (STEREO_PCM_BYTES * 8) - free_sp;
-            if (!s_spk_primed) {
-                if (used >= STEREO_PCM_BYTES * 3) {
-                    s_spk_primed = true;
-                }
+        // 1. Headset TX: maintain 60ms (3-frame) cushion locked via UAC 2.0 async feedback
+        uint32_t used = spsc_used(&s_spk_ring);
+        if (s_spk_active) {
+            // Smooth proportional feedback (16.16 format, nominal 48.000 kHz = 48 << 16)
+            // Target fill = 3 frames (11520 B = 60 ms). Positive error -> request slightly faster rate.
+            int32_t err = (int32_t)(STEREO_PCM_BYTES * 3) - (int32_t)used;
+            int32_t delta = err / 4; // +/-3840B (+/-20ms) -> +/-960 (~+/-300 ppm)
+            if (delta > 8192) delta = 8192;
+            if (delta < -8192) delta = -8192;
+            tud_audio_fb_set((uint32_t)((int32_t)(48U << 16) + delta));
+        }
+
+        if (!s_spk_primed) {
+            if (used >= STEREO_PCM_BYTES * 3) {
+                s_spk_primed = true;
             }
-            if (s_spk_primed) {
-                int max_frames = (used >= STEREO_PCM_BYTES * 5) ? 2 : 1;
-                if (max_frames == 2) spk_catchup++;
-                int sent_this_tick = 0;
-                while (sent_this_tick < max_frames) {
-                    while (spk_acc < STEREO_PCM_BYTES) {
-                        size_t got = 0;
-                        uint8_t *item = xRingbufferReceiveUpTo(s_spk_rb, &got, 0, STEREO_PCM_BYTES - spk_acc);
-                        if (!item || got == 0) {
-                            break;
-                        }
-                        memcpy(spk_pcm + spk_acc, item, got);
-                        vRingbufferReturnItem(s_spk_rb, item);
-                        spk_acc += got;
+        }
+        if (s_spk_primed) {
+            int max_frames = (used >= STEREO_PCM_BYTES * 6) ? 2 : 1;
+            if (max_frames == 2) spk_catchup++;
+            int sent_this_tick = 0;
+            while (sent_this_tick < max_frames) {
+                if (spsc_used(&s_spk_ring) < STEREO_PCM_BYTES) {
+                    if (sent_this_tick == 0) {
+                        s_spk_primed = false;
+                        spk_reprime++;
                     }
-                    if (spk_acc < STEREO_PCM_BYTES) {
-                        if (spk_acc == 0 && sent_this_tick == 0) {
-                            s_spk_primed = false;
-                            spk_reprime++;
-                        }
-                        break;
-                    }
-                    spk_acc = 0;
-                    if (rtc_endpoint_is_srtp_ready()) {
-                        const int16_t *st = (const int16_t *)spk_pcm;
-                        int32_t gain = s_spk_muted ? 0 : s_spk_gain_q15;
-                        for (int i = 0; i < FRAME_SAMPLES; i++) {
-                            int32_t mono = ((int32_t)st[2 * i] + (int32_t)st[2 * i + 1]) >> 1;
-                            spk_mono[i] = (int16_t)((mono * gain) >> 15);
-                        }
-                        esp_audio_enc_in_frame_t inf = {.buffer = (uint8_t *)spk_mono, .len = MONO_PCM_BYTES};
-                        esp_audio_enc_out_frame_t outf = {.buffer = spk_opus, .len = (uint32_t)out_sz};
-                        int64_t t0 = esp_timer_get_time();
-                        esp_audio_err_t eerr = esp_opus_enc_process(enc_hd, &inf, &outf);
-                        enc_us_sum += (uint64_t)(esp_timer_get_time() - t0);
-                        if (eerr == ESP_AUDIO_ERR_OK && outf.encoded_bytes > 0) {
-                            rtc_endpoint_send_audio_opus(spk_opus, outf.encoded_bytes, spk_ts);
-                            spk_ts += FRAME_SAMPLES;
-                            spk_tx++;
-                        }
-                    }
-                    sent_this_tick++;
+                    break;
                 }
+                spsc_read(&s_spk_ring, spk_pcm, STEREO_PCM_BYTES);
+                if (rtc_endpoint_is_srtp_ready()) {
+                    const int16_t *st = (const int16_t *)spk_pcm;
+                    int32_t gain = s_spk_muted ? 0 : s_spk_gain_q15;
+                    for (int i = 0; i < FRAME_SAMPLES; i++) {
+                        int32_t mono = ((int32_t)st[2 * i] + (int32_t)st[2 * i + 1]) >> 1;
+                        spk_mono[i] = (int16_t)((mono * gain) >> 15);
+                    }
+                    esp_audio_enc_in_frame_t inf = {.buffer = (uint8_t *)spk_mono, .len = MONO_PCM_BYTES};
+                    esp_audio_enc_out_frame_t outf = {.buffer = spk_opus, .len = (uint32_t)out_sz};
+                    int64_t t0 = esp_timer_get_time();
+                    esp_audio_err_t eerr = esp_opus_enc_process(enc_hd, &inf, &outf);
+                    enc_us_sum += (uint64_t)(esp_timer_get_time() - t0);
+                    if (eerr == ESP_AUDIO_ERR_OK && outf.encoded_bytes > 0) {
+                        rtc_endpoint_send_audio_opus(spk_opus, outf.encoded_bytes, spk_ts);
+                        spk_ts += FRAME_SAMPLES;
+                        spk_tx++;
+                    }
+                }
+                sent_this_tick++;
             }
         }
 
-        // 2. Mic RX: SRTP -> Opus Dec -> UAC Mic (48kHz mono) with 60ms (3-frame) jitter prime
+        // 2. Mic RX: SRTP -> Opus Dec -> Lock-Free SPSC Mic Ring (48kHz mono, 60ms prime)
         size_t mop_len = 0;
         while (rtc_endpoint_recv_mic_opus(mic_opus, 384, &mop_len)) {
             esp_audio_dec_in_raw_t raw = {.buffer = mic_opus, .len = (uint32_t)mop_len};
@@ -456,13 +702,13 @@ static void audio_duplex_task(void *arg)
             int64_t t0 = esp_timer_get_time();
             esp_audio_err_t derr = esp_opus_dec_decode(dec_hd, &raw, &decf, &info);
             dec_us_sum += (uint64_t)(esp_timer_get_time() - t0);
-            if (derr == ESP_AUDIO_ERR_OK && s_mic_rb) {
+            if (derr == ESP_AUDIO_ERR_OK) {
                 uint32_t out_bytes = decf.decoded_size > 0 ? decf.decoded_size : MONO_PCM_BYTES;
                 if (s_mic_mute_frames > 0) {
                     s_mic_mute_frames--;
                     memset(mic_pcm, 0, out_bytes);
                 }
-                if (xRingbufferSend(s_mic_rb, mic_pcm, out_bytes, 0) == pdTRUE) {
+                if (spsc_write(&s_mic_ring, mic_pcm, out_bytes) == out_bytes) {
                     mic_ok++;
                     if (!s_mic_primed) {
                         mic_queued++;
@@ -481,16 +727,15 @@ static void audio_duplex_task(void *arg)
         if ((slot % 250) == 0) {
             uint32_t drops = s_spk_rb_drops;
             uint32_t gaps = s_uac_rx_gaps;
-            uint32_t odd = s_uac_rx_odd;
             uint32_t max_gap = s_uac_max_gap_us;
             s_spk_rb_drops = 0;
             s_uac_rx_gaps = 0;
-            s_uac_rx_odd = 0;
             s_uac_max_gap_us = 0;
-            if (drops > 0 || spk_reprime > 0 || gaps > 0 || odd > 0 || spk_catchup > 0) {
-                ESP_LOGW(TAG, "Audio glitch 5s: rb_drops=%lu, reprime=%lu, catchup=%lu, uac_gaps=%lu (max=%.1fms), uac_odd=%lu (enc=%.1fms)",
+            if (drops > 0 || spk_reprime > 0 || gaps > 0 || spk_catchup > 0) {
+                ESP_LOGW(TAG, "Audio glitch 5s: rb_drops=%lu, reprime=%lu, catchup=%lu, isr_gaps=%lu (max=%.1fms), fill=%luB (enc=%.1fms)",
                          (unsigned long)drops, (unsigned long)spk_reprime, (unsigned long)spk_catchup,
-                         (unsigned long)gaps, (double)max_gap / 1000.0, (unsigned long)odd,
+                         (unsigned long)gaps, (double)max_gap / 1000.0,
+                         (unsigned long)spsc_used(&s_spk_ring),
                          spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0);
             }
             if (mic_ok > 0 || mic_err > 0 || spk_tx > 0) {
@@ -509,47 +754,52 @@ static void audio_duplex_task(void *arg)
 }
 
 typedef struct {
-    uac_device_config_t cfg;
     SemaphoreHandle_t done_sem;
     esp_err_t ret;
-} uac_core1_init_t;
+} usb_core1_init_t;
 
-static void uac_core1_init_task(void *arg)
+static void usb_core1_init_task(void *arg)
 {
-    uac_core1_init_t *ctx = (uac_core1_init_t *)arg;
-    // Run tusb_init() on Core 1 so USB OTG ISR is pinned to Core 1 alongside TinyUSB & usb_hid_task,
-    // preventing dual-core RMW races on DWC2 DIEPEMPMSK between Core 0 ISR and Core 1 tasks.
-    ctx->ret = uac_device_init(&ctx->cfg);
+    usb_core1_init_t *ctx = (usb_core1_init_t *)arg;
+    // Pin USB PHY + TinyUSB ISR to Core 1 so USB OTG ISR, TinyUSB task, and HID task share Core 1
+    usb_phy_config_t phy_conf = {
+        .controller = USB_PHY_CTRL_OTG,
+        .otg_mode = USB_OTG_MODE_DEVICE,
+        .target = USB_PHY_TARGET_INT,
+    };
+    esp_err_t err = usb_new_phy(&phy_conf, &s_phy_hdl);
+    if (err == ESP_OK) {
+        if (tusb_init()) {
+            BaseType_t ok = xTaskCreatePinnedToCore(tusb_device_task, "TinyUSB", 4096, NULL, 5, NULL, 1);
+            ctx->ret = (ok == pdPASS) ? ESP_OK : ESP_FAIL;
+        } else {
+            ctx->ret = ESP_FAIL;
+        }
+    } else {
+        ctx->ret = err;
+    }
     xSemaphoreGive(ctx->done_sem);
     vTaskDelete(NULL);
 }
 
 esp_err_t usb_bridge_init(void)
 {
-    s_spk_rb = xRingbufferCreate(STEREO_PCM_BYTES * 8, RINGBUF_TYPE_BYTEBUF);
-    s_mic_rb = xRingbufferCreate(MONO_PCM_BYTES * 8, RINGBUF_TYPE_BYTEBUF);
-    if (!s_spk_rb || !s_mic_rb) {
+    s_spk_ring.buf = calloc(1, SPK_RING_SIZE);
+    s_spk_ring.mask = SPK_RING_SIZE - 1U;
+    s_mic_ring.buf = calloc(1, MIC_RING_SIZE);
+    s_mic_ring.mask = MIC_RING_SIZE - 1U;
+    if (!s_spk_ring.buf || !s_mic_ring.buf) {
         return ESP_ERR_NO_MEM;
     }
 
-    uac_core1_init_t init_ctx = {
-        .cfg = {
-            .skip_tinyusb_init = false,
-            .output_cb = uac_output_cb,
-            .input_cb = uac_input_cb,
-            .set_mute_cb = uac_set_mute_cb,
-            .set_volume_cb = uac_set_volume_cb,
-            .cb_ctx = NULL,
-            .spk_itf_num = ITF_NUM_AUDIO_STREAMING_SPK,
-            .mic_itf_num = ITF_NUM_AUDIO_STREAMING_MIC,
-        },
+    usb_core1_init_t init_ctx = {
         .done_sem = xSemaphoreCreateBinary(),
         .ret = ESP_FAIL,
     };
     if (!init_ctx.done_sem) {
         return ESP_ERR_NO_MEM;
     }
-    xTaskCreatePinnedToCore(uac_core1_init_task, "uac_init", 4096, &init_ctx, 5, NULL, 1);
+    xTaskCreatePinnedToCore(usb_core1_init_task, "usb_init", 4096, &init_ctx, 5, NULL, 1);
     xSemaphoreTake(init_ctx.done_sem, portMAX_DELAY);
     vSemaphoreDelete(init_ctx.done_sem);
     if (init_ctx.ret != ESP_OK) {
@@ -560,6 +810,6 @@ esp_err_t usb_bridge_init(void)
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     xTaskCreatePinnedToCoreWithCaps(audio_duplex_task, "opus_duplex", 49152, NULL, 3, NULL, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + UAC 2.0 + Core 1 ISR/Opus)");
+    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + Direct ISR SPSC UAC 2.0 + Core 1 Opus)");
     return ESP_OK;
 }
