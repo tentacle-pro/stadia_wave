@@ -228,6 +228,8 @@ static uint8_t const desc_configuration_ds4[] = {
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
 };
 
+_Static_assert(sizeof(desc_configuration_ds4) == CONFIG_TOTAL_LEN_DS4, "DS4 config desc length mismatch");
+
 static uint8_t const desc_configuration_xinput[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN_XINPUT, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
 
@@ -240,6 +242,9 @@ static uint8_t const desc_configuration_xinput[] = {
     // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
 };
+
+_Static_assert(sizeof(desc_configuration_ds4) == CONFIG_TOTAL_LEN_DS4, "DS4 config desc length mismatch");
+_Static_assert(sizeof(desc_configuration_xinput) == CONFIG_TOTAL_LEN_XINPUT, "XInput config desc length mismatch");
 
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
 {

@@ -338,7 +338,9 @@ static uint16_t xinput_drv_open(uint8_t rhport, tusb_desc_interface_t const *des
     uint16_t drv_len = sizeof(tusb_desc_interface_t);
     p_desc = tu_desc_next(p_desc);
 
-    while (p_desc < desc_end && tu_desc_type(p_desc) != TUSB_DESC_INTERFACE) {
+    while (p_desc < desc_end &&
+           tu_desc_type(p_desc) != TUSB_DESC_INTERFACE &&
+           tu_desc_type(p_desc) != TUSB_DESC_INTERFACE_ASSOCIATION) {
         if (tu_desc_type(p_desc) == TUSB_DESC_ENDPOINT) {
             tusb_desc_endpoint_t const *desc_ep = (tusb_desc_endpoint_t const *)p_desc;
             if (!usbd_edpt_open(rhport, desc_ep)) {
