@@ -71,10 +71,13 @@ struct AudioDevice {
     id: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    default: bool,
 }
 
-/// Resolve the exact Core Audio UID of the StadiaWave USB microphone via `voxtmini-ctl devices --json`.
-pub fn resolve_stadia_mic() -> Option<(String, String)> {
+/// Resolve the exact Core Audio `(uid, name, is_default)` of the StadiaWave USB
+/// microphone via `voxtmini-ctl devices --json`.
+pub fn resolve_stadia_mic() -> Option<(String, String, bool)> {
     let resp = run_ctl(&["devices", "--json"]).ok()?;
     if !resp.ok {
         return None;
@@ -85,7 +88,7 @@ pub fn resolve_stadia_mic() -> Option<(String, String)> {
             dev.name.to_ascii_lowercase().contains("stadiawave")
                 || dev.id.to_ascii_lowercase().contains("stadiawave")
         })
-        .map(|dev| (dev.id, dev.name))
+        .map(|dev| (dev.id, dev.name, dev.default))
 }
 
 fn run_ctl(args: &[&str]) -> Result<ControlResponse> {
@@ -124,7 +127,7 @@ pub fn check_status() -> VoxtMiniStatus {
             } else {
                 resp.state
             },
-            stadia_mic: resolve_stadia_mic(),
+            stadia_mic: resolve_stadia_mic().map(|(uid, name, _)| (uid, name)),
         },
         Ok(resp) => classify_error(&resp.error),
         Err(err) => classify_error(&err.to_string()),
@@ -148,29 +151,39 @@ fn classify_error(raw: &str) -> VoxtMiniStatus {
     }
 }
 
-/// Start a VoxtMini voice session (`transcribe` | `translate` | `rewrite`)
-/// targeting the exact StadiaWave Core Audio UID with `--deliver clipboard`
-/// so VoxtMini does not auto-paste into the focused app before the user confirms.
+/// Start a VoxtMini voice session (`transcribe` | `translate` | `rewrite`).
+/// If StadiaWave Mic is already the macOS default input, omit `--device` so
+/// VoxtMini uses the default input directly without triggering Core Audio's
+/// `CurrentDevice` reconfiguration loop.
 pub fn start_session(feature: &str, fallback_query: &str) -> Result<()> {
-    let target_device = resolve_stadia_mic()
-        .map(|(uid, _)| uid)
-        .unwrap_or_else(|| fallback_query.to_owned());
-    log::info!("VoxtMini trigger start ({feature}) with device='{target_device}'");
-    let resp = run_ctl(&[
+    let resolved = resolve_stadia_mic();
+    let mut args = vec![
         "trigger",
         feature,
         "--action",
         "start",
-        "--device",
-        &target_device,
-        "--wait-device",
-        "1000",
         "--deliver",
         "clipboard",
         "--source",
         "stadiawave",
         "--json",
-    ])?;
+    ];
+    let target_uid: String;
+    match resolved {
+        Some((uid, name, true)) => {
+            log::info!("VoxtMini trigger start ({feature}) using system default '{name}' ({uid})");
+        }
+        Some((uid, name, false)) => {
+            log::info!("VoxtMini trigger start ({feature}) with explicit device '{name}' ({uid})");
+            target_uid = uid;
+            args.extend(["--device", &target_uid, "--wait-device", "1000"]);
+        }
+        None => {
+            log::info!("VoxtMini trigger start ({feature}) with fallback query '{fallback_query}'");
+            args.extend(["--device", fallback_query, "--wait-device", "1000"]);
+        }
+    }
+    let resp = run_ctl(&args)?;
     if !resp.ok {
         let err = resp.error;
         if err.to_ascii_lowercase().contains("disabled") {
