@@ -15,7 +15,7 @@ pub enum VoxtMiniStatus {
     TriggerDisabled,
     Ready {
         state: String,
-        has_stadia_mic: bool,
+        stadia_mic: Option<(String, String)>, // (uid, name)
     },
     Error(String),
 }
@@ -34,14 +34,16 @@ impl VoxtMiniStatus {
             Self::TriggerDisabled => {
                 "VoxtMini 已运行，但尚未开启「设置 → 开发与集成 → 允许外部应用触发」。".into()
             }
-            Self::Ready {
-                state,
-                has_stadia_mic,
-            } => {
-                if *has_stadia_mic {
-                    format!("已就绪（{state}）· 已识别到 StadiaWave Mic")
+            Self::Ready { state, stadia_mic } => {
+                let phase = match state.as_str() {
+                    "recording" => "（录音中）",
+                    "processing" => "（处理中）",
+                    _ => "",
+                };
+                if let Some((uid, name)) = stadia_mic {
+                    format!("已就绪{phase} · 已识别到 {name} ({uid})")
                 } else {
-                    format!("已就绪（{state}）· 未检测到 StadiaWave Mic（请确认适配器已插入）")
+                    format!("已就绪{phase} · 未检测到 StadiaWave Mic（请确认适配器已插入）")
                 }
             }
             Self::Error(err) => format!("检测失败：{err}"),
@@ -66,7 +68,24 @@ struct ControlResponse {
 #[derive(Deserialize)]
 struct AudioDevice {
     #[serde(default)]
+    id: String,
+    #[serde(default)]
     name: String,
+}
+
+/// Resolve the exact Core Audio UID of the StadiaWave USB microphone via `voxtmini-ctl devices --json`.
+pub fn resolve_stadia_mic() -> Option<(String, String)> {
+    let resp = run_ctl(&["devices", "--json"]).ok()?;
+    if !resp.ok {
+        return None;
+    }
+    resp.devices
+        .into_iter()
+        .find(|dev| {
+            dev.name.to_ascii_lowercase().contains("stadiawave")
+                || dev.id.to_ascii_lowercase().contains("stadiawave")
+        })
+        .map(|dev| (dev.id, dev.name))
 }
 
 fn run_ctl(args: &[&str]) -> Result<ControlResponse> {
@@ -99,24 +118,14 @@ pub fn check_status() -> VoxtMiniStatus {
         return VoxtMiniStatus::NotInstalled;
     }
     match run_ctl(&["status", "--json"]) {
-        Ok(resp) if resp.ok => {
-            let has_stadia_mic = run_ctl(&["devices", "--json"])
-                .ok()
-                .filter(|d| d.ok)
-                .is_some_and(|d| {
-                    d.devices
-                        .iter()
-                        .any(|dev| dev.name.to_ascii_lowercase().contains("stadiawave"))
-                });
-            VoxtMiniStatus::Ready {
-                state: if resp.state.is_empty() {
-                    "idle".into()
-                } else {
-                    resp.state
-                },
-                has_stadia_mic,
-            }
-        }
+        Ok(resp) if resp.ok => VoxtMiniStatus::Ready {
+            state: if resp.state.is_empty() {
+                "idle".into()
+            } else {
+                resp.state
+            },
+            stadia_mic: resolve_stadia_mic(),
+        },
         Ok(resp) => classify_error(&resp.error),
         Err(err) => classify_error(&err.to_string()),
     }
@@ -140,16 +149,20 @@ fn classify_error(raw: &str) -> VoxtMiniStatus {
 }
 
 /// Start a VoxtMini voice session (`transcribe` | `translate` | `rewrite`)
-/// targeting `StadiaWave Mic` with `--deliver clipboard` so VoxtMini does not
-/// auto-paste into the focused app before the user confirms in StadiaWave.
-pub fn start_session(feature: &str, device: &str) -> Result<()> {
+/// targeting the exact StadiaWave Core Audio UID with `--deliver clipboard`
+/// so VoxtMini does not auto-paste into the focused app before the user confirms.
+pub fn start_session(feature: &str, fallback_query: &str) -> Result<()> {
+    let target_device = resolve_stadia_mic()
+        .map(|(uid, _)| uid)
+        .unwrap_or_else(|| fallback_query.to_owned());
+    log::info!("VoxtMini trigger start ({feature}) with device='{target_device}'");
     let resp = run_ctl(&[
         "trigger",
         feature,
         "--action",
         "start",
         "--device",
-        device,
+        &target_device,
         "--wait-device",
         "1000",
         "--deliver",

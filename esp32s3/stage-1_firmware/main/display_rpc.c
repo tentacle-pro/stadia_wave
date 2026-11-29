@@ -518,6 +518,10 @@ void display_rpc_set_mic_control_mode(uint8_t mode)
         s_mic_enabled = true;
         usb_bridge_notify_mic_start();
         display_rpc_send_set_microphone(true);
+    } else if (s_mic_enabled && ((s_last_input.buttons & (1U << 10)) == 0)) {
+        // Returning to auto-PTT while Assistant is not held -> turn controller mic off cleanly
+        s_mic_enabled = false;
+        display_rpc_send_set_microphone(false);
     }
 }
 

@@ -297,6 +297,7 @@ fn run_usb_worker(
                 && voxtmini_rec_id.is_none()
             {
                 mic_restore_at = None;
+                let _ = remote.set_mic_mode(0);
                 let _ = remote.set_mic_mode(2);
             }
             match remote.read_report(20) {
@@ -308,6 +309,7 @@ fn run_usb_worker(
                     if pressed.iter().any(|b| b == "b") {
                         if let Some(rec_id) = voxtmini_rec_id.take() {
                             mic_restore_at = None;
+                            let _ = remote.set_mic_mode(0);
                             let _ = remote.set_mic_mode(2);
                             state.lock().unwrap().recording = None;
                             if let Some(d) = &dictation {
@@ -319,6 +321,7 @@ fn run_usb_worker(
                             });
                         } else if let Some((rec_id, rec)) = active_rec.take() {
                             drop(rec);
+                            let _ = remote.set_mic_mode(0);
                             let _ = remote.set_mic_mode(2);
                             state.lock().unwrap().recording = None;
                             if let Some(d) = &dictation {
