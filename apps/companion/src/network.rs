@@ -151,6 +151,8 @@ fn run_usb_worker(
     let mut conn: Option<RemoteConnection> = None;
     let mut prev_buttons: u32 = 0;
     let mut active_rec: Option<(String, ActiveRecording)> = None;
+    let mut voxtmini_rec_id: Option<String> = None;
+    let mut mic_restore_at: Option<Instant> = None;
     let mut last_poll = Instant::now() - Duration::from_secs(1);
 
     loop {
@@ -207,6 +209,16 @@ fn run_usb_worker(
                             d.recording_cancelled(&rec_id);
                         }
                     }
+                    if let Some(rec_id) = voxtmini_rec_id.take() {
+                        #[cfg(target_os = "macos")]
+                        std::thread::spawn(|| {
+                            let _ = crate::voxtmini::cancel_session();
+                        });
+                        if let Some(d) = &dictation {
+                            d.recording_cancelled(&rec_id);
+                        }
+                    }
+                    mic_restore_at = None;
                     {
                         let mut s = state.lock().unwrap();
                         s.switching_mode = true;
@@ -253,6 +265,13 @@ fn run_usb_worker(
                             d.recording_cancelled(&rec_id);
                         }
                     }
+                    if let Some(rec_id) = voxtmini_rec_id.take() {
+                        #[cfg(target_os = "macos")]
+                        let _ = crate::voxtmini::cancel_session();
+                        if let Some(d) = &dictation {
+                            d.recording_cancelled(&rec_id);
+                        }
+                    }
                     crate::mapping::release();
                     if let Some(remote) = conn.take() {
                         let res = remote.return_to_gamepad();
@@ -273,67 +292,173 @@ fn run_usb_worker(
 
         // 2. If connected in Remote mode, read 100Hz HID input reports
         if let Some(remote) = &conn {
+            if mic_restore_at.is_some_and(|t| Instant::now() >= t)
+                && active_rec.is_none()
+                && voxtmini_rec_id.is_none()
+            {
+                mic_restore_at = None;
+                let _ = remote.set_mic_mode(2);
+            }
             match remote.read_report(20) {
                 Ok(Some(tel)) => {
                     let (pressed, released) = diff_buttons(prev_buttons, tel.buttons_mask);
                     prev_buttons = tel.buttons_mask;
 
-                    // Handle Assistant PTT local StadiaWave Mic recording
-                    if pressed.iter().any(|b| b == "assistant") && active_rec.is_none() {
-                        let _ = remote.set_mic_mode(1);
-                        let rec_id = Uuid::new_v4().to_string();
-                        match ActiveRecording::start() {
-                            Ok(rec) => {
-                                log::info!(
-                                    "Assistant PTT pressed -> recording {} on {}",
-                                    rec_id,
-                                    rec.device_name()
-                                );
-                                if let Some(d) = &dictation {
-                                    d.recording_started(rec_id.clone());
-                                }
-                                state.lock().unwrap().recording = Some(rec_id.clone());
-                                active_rec = Some((rec_id, rec));
+                    // Mid-recording cancel via B button (works for both VoxtMini and local mic)
+                    if pressed.iter().any(|b| b == "b") {
+                        if let Some(rec_id) = voxtmini_rec_id.take() {
+                            mic_restore_at = None;
+                            let _ = remote.set_mic_mode(2);
+                            state.lock().unwrap().recording = None;
+                            if let Some(d) = &dictation {
+                                d.recording_cancelled(&rec_id);
                             }
-                            Err(err) => {
-                                let _ = remote.set_mic_mode(2);
-                                state.lock().unwrap().command_result =
-                                    format!("启动麦克风录音失败：{err:#}");
+                            #[cfg(target_os = "macos")]
+                            std::thread::spawn(|| {
+                                let _ = crate::voxtmini::cancel_session();
+                            });
+                        } else if let Some((rec_id, rec)) = active_rec.take() {
+                            drop(rec);
+                            let _ = remote.set_mic_mode(2);
+                            state.lock().unwrap().recording = None;
+                            if let Some(d) = &dictation {
+                                d.recording_cancelled(&rec_id);
                             }
                         }
                     }
 
-                    if released.iter().any(|b| b == "assistant")
-                        && let Some((rec_id, rec)) = active_rec.take()
+                    // Handle Assistant PTT (VoxtMini external trigger on macOS, or local WAV upload)
+                    if pressed.iter().any(|b| b == "assistant")
+                        && active_rec.is_none()
+                        && voxtmini_rec_id.is_none()
                     {
-                        let _ = remote.set_mic_mode(2);
-                        let dir = recordings_dir();
-                        match rec.stop_and_save(&dir, &rec_id) {
-                            Ok((path, seconds)) => {
-                                crate::statistics::update(|stats| stats.received += 1);
-                                let received = ReceivedRecording {
-                                    id: rec_id,
-                                    path,
-                                    seconds,
-                                };
-                                {
-                                    let mut s = state.lock().unwrap();
-                                    s.recording = None;
-                                    s.audio = Some(received.clone());
-                                }
+                        mic_restore_at = None;
+                        let _ = remote.set_mic_mode(1);
+                        let rec_id = Uuid::new_v4().to_string();
+                        if dictation.as_ref().is_some_and(Dictation::uses_voxtmini) {
+                            #[cfg(target_os = "macos")]
+                            {
+                                log::info!("Assistant PTT pressed -> VoxtMini trigger start ({rec_id})");
                                 if let Some(d) = &dictation {
-                                    d.received(
-                                        received,
-                                        CONTROLLER_ID.to_owned(),
-                                        USB_BRIDGE_ID.to_owned(),
+                                    d.recording_started(rec_id.clone());
+                                }
+                                state.lock().unwrap().recording = Some(rec_id.clone());
+                                voxtmini_rec_id = Some(rec_id.clone());
+                                let st = state.clone();
+                                let dict = dictation.clone();
+                                std::thread::spawn(move || {
+                                    if let Err(err) = crate::voxtmini::start_session(
+                                        "transcribe",
+                                        crate::voxtmini::DEFAULT_MIC_QUERY,
+                                    ) {
+                                        let msg = format!("{err:#}");
+                                        {
+                                            let mut s = st.lock().unwrap();
+                                            s.recording = None;
+                                            s.command_result = msg.clone();
+                                        }
+                                        if let Some(d) = dict {
+                                            d.receive_external_error(
+                                                rec_id,
+                                                msg,
+                                                CONTROLLER_ID.to_owned(),
+                                                USB_BRIDGE_ID.to_owned(),
+                                            );
+                                        }
+                                    }
+                                });
+                            }
+                        } else {
+                            match ActiveRecording::start() {
+                                Ok(rec) => {
+                                    log::info!(
+                                        "Assistant PTT pressed -> recording {} on {}",
+                                        rec_id,
+                                        rec.device_name()
                                     );
+                                    if let Some(d) = &dictation {
+                                        d.recording_started(rec_id.clone());
+                                    }
+                                    state.lock().unwrap().recording = Some(rec_id.clone());
+                                    active_rec = Some((rec_id, rec));
+                                }
+                                Err(err) => {
+                                    let _ = remote.set_mic_mode(2);
+                                    state.lock().unwrap().command_result =
+                                        format!("启动麦克风录音失败：{err:#}");
                                 }
                             }
-                            Err(err) => {
-                                state.lock().unwrap().recording = None;
-                                state.lock().unwrap().command_result = format!("录音结束：{err:#}");
-                                if let Some(d) = &dictation {
-                                    d.recording_cancelled(&rec_id);
+                        }
+                    }
+
+                    if released.iter().any(|b| b == "assistant") {
+                        if let Some(rec_id) = voxtmini_rec_id.take() {
+                            // Keep controller mic open briefly so VoxtMini captures the last syllable
+                            mic_restore_at = Some(Instant::now() + Duration::from_millis(180));
+                            #[cfg(target_os = "macos")]
+                            {
+                                let st = state.clone();
+                                let dict = dictation.clone();
+                                std::thread::spawn(move || {
+                                    let res = crate::voxtmini::stop_and_wait();
+                                    st.lock().unwrap().recording = None;
+                                    match res {
+                                        Ok(text) => {
+                                            if let Some(d) = dict {
+                                                d.receive_external_text(
+                                                    rec_id,
+                                                    text,
+                                                    CONTROLLER_ID.to_owned(),
+                                                    USB_BRIDGE_ID.to_owned(),
+                                                );
+                                            }
+                                        }
+                                        Err(err) => {
+                                            let msg = format!("{err:#}");
+                                            st.lock().unwrap().command_result = msg.clone();
+                                            if let Some(d) = dict {
+                                                d.receive_external_error(
+                                                    rec_id,
+                                                    msg,
+                                                    CONTROLLER_ID.to_owned(),
+                                                    USB_BRIDGE_ID.to_owned(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        } else if let Some((rec_id, rec)) = active_rec.take() {
+                            let _ = remote.set_mic_mode(2);
+                            let dir = recordings_dir();
+                            match rec.stop_and_save(&dir, &rec_id) {
+                                Ok((path, seconds)) => {
+                                    crate::statistics::update(|stats| stats.received += 1);
+                                    let received = ReceivedRecording {
+                                        id: rec_id,
+                                        path,
+                                        seconds,
+                                    };
+                                    {
+                                        let mut s = state.lock().unwrap();
+                                        s.recording = None;
+                                        s.audio = Some(received.clone());
+                                    }
+                                    if let Some(d) = &dictation {
+                                        d.received(
+                                            received,
+                                            CONTROLLER_ID.to_owned(),
+                                            USB_BRIDGE_ID.to_owned(),
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    state.lock().unwrap().recording = None;
+                                    state.lock().unwrap().command_result =
+                                        format!("录音结束：{err:#}");
+                                    if let Some(d) = &dictation {
+                                        d.recording_cancelled(&rec_id);
+                                    }
                                 }
                             }
                         }
@@ -348,6 +473,7 @@ fn run_usb_worker(
 
                     // Update shared UI state
                     let voice_active = active_rec.is_some()
+                        || voxtmini_rec_id.is_some()
                         || dictation
                             .as_ref()
                             .is_some_and(Dictation::mapping_blocked);

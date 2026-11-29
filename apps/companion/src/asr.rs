@@ -19,11 +19,16 @@ struct Transcript {
     text: String,
 }
 
+pub const VOXTMINI_ID: &str = "voxtmini";
+
 /// Which request shape a provider speaks. The HTTP details live behind
 /// [`Connector`]; the settings page only reads [`Provider`] metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// OpenAI-shaped HTTP service on a loopback address (Voxt and similar).
+    /// macOS VoxtMini external-trigger integration (delegated mic + dictionary + LLM correction).
+    #[cfg(target_os = "macos")]
+    VoxtMini,
+    /// OpenAI-shaped HTTP service on a loopback address (Qwen3-ASR and similar).
     LocalOpenAi,
     /// OpenAI-shaped HTTP service elsewhere, authenticated with an API key.
     OpenAiCompatible,
@@ -45,6 +50,18 @@ pub struct Provider {
 }
 
 pub const PROVIDERS: &[Provider] = &[
+    #[cfg(target_os = "macos")]
+    Provider {
+        id: VOXTMINI_ID,
+        kind: Kind::VoxtMini,
+        label: "VoxtMini（推荐 · 外部触发）",
+        summary: "由开源语音工具 VoxtMini 托管采麦、本地/云端模型、词典与大模型纠错，转写结果回传 StadiaWave 浮窗确认后上屏。",
+        address_label: "",
+        address_placeholder: "",
+        language: false,
+        discovery: false,
+        secret: false,
+    },
     Provider {
         id: "local-openai",
         kind: Kind::LocalOpenAi,
@@ -59,8 +76,8 @@ pub const PROVIDERS: &[Provider] = &[
     Provider {
         id: "openai-compatible",
         kind: Kind::OpenAiCompatible,
-        label: "OpenAI 兼容服务",
-        summary: "自建网关或云端兼容 API；填服务根地址和 API key，密钥保存在钥匙串。",
+        label: "远程 OpenAI 兼容服务",
+        summary: "云端或自建 OpenAI 兼容 ASR（如 OpenAI Transcribe / 智谱 GLM-ASR / 阶跃 / 小米 MiMo）；密钥保存在钥匙串。",
         address_label: "服务地址",
         address_placeholder: "https://api.example.com",
         language: true,
@@ -84,6 +101,8 @@ impl Provider {
     /// The endpoint this provider accepts, already parsed.
     pub fn validate(&self, value: &str) -> Result<Url> {
         match self.kind {
+            #[cfg(target_os = "macos")]
+            Kind::VoxtMini => Ok(Url::parse("http://127.0.0.1")?),
             Kind::LocalOpenAi => local_endpoint(value),
             Kind::OpenAiCompatible => remote_endpoint(value),
         }
@@ -137,7 +156,18 @@ impl Connector {
     }
 
     pub async fn check(&self, target: &Target) -> Result<String> {
-        openai_check(self.provider, target).await
+        match self.provider.kind {
+            #[cfg(target_os = "macos")]
+            Kind::VoxtMini => {
+                let status = crate::voxtmini::check_status();
+                if status.is_ready() {
+                    Ok(status.summary())
+                } else {
+                    bail!("{}", status.summary())
+                }
+            }
+            _ => openai_check(self.provider, target).await,
+        }
     }
 
     pub async fn transcribe(
@@ -147,7 +177,13 @@ impl Connector {
         language: &str,
         recording: &Path,
     ) -> Result<String> {
-        openai_transcribe(self.provider, target, model, language, recording).await
+        match self.provider.kind {
+            #[cfg(target_os = "macos")]
+            Kind::VoxtMini => {
+                bail!("VoxtMini 使用外部实时采麦触发，请直接按住手柄 Assistant 键说话测试。")
+            }
+            _ => openai_transcribe(self.provider, target, model, language, recording).await,
+        }
     }
 }
 
@@ -488,11 +524,19 @@ mod tests {
     #[test]
     fn the_default_provider_drives_the_settings_form() {
         let provider = super::default_provider();
-        assert_eq!(provider.kind, super::Kind::LocalOpenAi);
-        assert!(provider.discovery);
-        assert!(provider.language);
-        assert!(!provider.address_label.is_empty());
-        assert!(!provider.address_placeholder.is_empty());
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(provider.kind, super::Kind::VoxtMini);
+            assert!(!provider.secret);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(provider.kind, super::Kind::LocalOpenAi);
+            assert!(provider.discovery);
+            assert!(provider.language);
+            assert!(!provider.address_label.is_empty());
+            assert!(!provider.address_placeholder.is_empty());
+        }
     }
 
     #[test]
@@ -514,7 +558,7 @@ mod tests {
 
     #[test]
     fn an_unknown_provider_falls_back_to_the_local_one() {
-        assert_eq!(provider_by_id("missing").kind, Kind::LocalOpenAi);
+        assert_eq!(provider_by_id("missing").kind, super::default_provider().kind);
     }
 
     #[test]

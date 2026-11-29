@@ -151,6 +151,84 @@ impl Dictation {
         self.inner.lock().unwrap().language = language;
     }
 
+    pub fn uses_voxtmini(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.lock().unwrap().target.provider == asr::VOXTMINI_ID
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    pub fn receive_external_text(
+        &self,
+        id: String,
+        text: String,
+        controller: String,
+        bridge: String,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let target = inner
+            .state
+            .recording
+            .take()
+            .filter(|(pending, _)| pending == &id)
+            .and_then(|(_, target)| target);
+        if inner.state.draft.is_some() {
+            inner.state.notice = "已有待处理草稿，请先按 A 粘贴或按 B 丢弃。".into();
+            return;
+        }
+        crate::statistics::update(|stats| {
+            stats.received += 1;
+            stats.success += 1;
+        });
+        inner.state.notice.clear();
+        inner.state.draft = Some(Draft {
+            recording: ReceivedRecording {
+                id,
+                path: std::path::PathBuf::new(),
+                seconds: 0.0,
+            },
+            controller,
+            bridge,
+            target,
+            phase: Phase::Ready,
+            text,
+        });
+    }
+
+    pub fn receive_external_error(
+        &self,
+        id: String,
+        error: String,
+        controller: String,
+        bridge: String,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let target = inner
+            .state
+            .recording
+            .take()
+            .filter(|(pending, _)| pending == &id)
+            .and_then(|(_, target)| target);
+        crate::statistics::update(|stats| stats.failure += 1);
+        inner.state.notice.clear();
+        inner.state.draft = Some(Draft {
+            recording: ReceivedRecording {
+                id,
+                path: std::path::PathBuf::new(),
+                seconds: 0.0,
+            },
+            controller,
+            bridge,
+            target,
+            phase: Phase::Error(error),
+            text: String::new(),
+        });
+    }
+
     pub fn recording_started(&self, id: String) {
         self.inner.lock().unwrap().state.recording = Some((id, desktop::frontmost_target()));
     }

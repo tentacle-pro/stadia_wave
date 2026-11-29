@@ -324,6 +324,7 @@ fn connection(
 
 pub fn overview(
     model: Signal<ViewState>,
+    provider: Signal<String>,
     endpoint: Signal<String>,
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
 ) -> impl IntoElement {
@@ -639,7 +640,17 @@ pub fn overview(
                                 .gap_2()
                                 .child(heading("Wave Companion", 20.0))
                                 .child(dynamic(move || {
-                                    row("语音识别", format!("本机 · {}", endpoint.get()))
+                                    let p = provider.get();
+                                    let label = if p == asr::VOXTMINI_ID {
+                                        "VoxtMini（外部触发）".into()
+                                    } else {
+                                        format!(
+                                            "{} · {}",
+                                            asr::provider_by_id(&p).label,
+                                            endpoint.get()
+                                        )
+                                    };
+                                    row("语音识别", label)
                                 }))
                                 .child(dynamic(move || {
                                     row(
@@ -797,83 +808,97 @@ pub(crate) fn asr_settings(
                 })
                 .collect::<Vec<_>>()
         }))
-        .child(
-            view()
-                .gap_2()
-                .child(
-                    text(move || asr::provider_by_id(&provider.get()).address_label.to_string())
+        .child(when(
+            move || provider.get() == asr::VOXTMINI_ID,
+            move || voxtmini_card(),
+        ))
+        .child(when(
+            move || !asr::provider_by_id(&provider.get()).address_label.is_empty(),
+            move || {
+                let change_endpoint = change_endpoint.clone();
+                let detect = detect.clone();
+                view()
+                    .gap_2()
+                    .child(
+                        text(move || {
+                            asr::provider_by_id(&provider.get())
+                                .address_label
+                                .to_string()
+                        })
                         .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            input()
-                                .value(move || endpoint.get())
-                                .placeholder(move || {
-                                    asr::provider_by_id(&provider.get())
-                                        .address_placeholder
-                                        .to_string()
-                                })
-                                .on_change(move |value: &str| {
-                                    endpoint.set(value.to_owned());
-                                    change_endpoint.endpoint(value.to_owned());
-                                    if asr::validate(&provider.get(), value).is_ok() {
-                                        let _ = Storage::set_item("asr.endpoint", value.trim());
-                                    }
-                                })
-                                .flex_1()
-                                .h(px(38.0))
-                                .p_2()
-                                .rounded_md()
-                                .border(px(1.0))
-                                .border_color(rgb(RULE)),
-                        )
-                        .child(when(
-                            move || asr::provider_by_id(&provider.get()).discovery,
-                            move || {
-                                let detect = detect.clone();
-                                button()
-                                    .on_press(move || {
-                                        match asr::connector_for(&provider.get()).discover() {
-                                            Some(found) => {
-                                                endpoint.set(found.clone());
-                                                detect.endpoint(found.clone());
-                                                let _ = Storage::set_item("asr.endpoint", &found);
-                                                notice.set(format!("已找到 {found}"));
-                                            }
-                                            None => {
-                                                notice.set("未找到运行中的 qwen3_asr_server".into())
-                                            }
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                input()
+                                    .value(move || endpoint.get())
+                                    .placeholder(move || {
+                                        asr::provider_by_id(&provider.get())
+                                            .address_placeholder
+                                            .to_string()
+                                    })
+                                    .on_change(move |value: &str| {
+                                        endpoint.set(value.to_owned());
+                                        change_endpoint.endpoint(value.to_owned());
+                                        if asr::validate(&provider.get(), value).is_ok() {
+                                            let _ = Storage::set_item("asr.endpoint", value.trim());
                                         }
                                     })
-                                    .child(control().child(text("检测")))
-                            },
-                        )),
-                )
-                .child(when(
-                    move || !notice.get().is_empty(),
-                    move || {
-                        text(move || notice.get())
-                            .text_size(px(13.0))
-                            .text_color(rgb(MINT))
-                    },
-                ))
-                .child(
-                    text(move || {
-                        if asr::provider_by_id(&provider.get()).discovery {
-                            "端口由本机服务动态分配；点「检测」读取当前监听端口，或用 WAVE_ASR_URL 覆盖。"
-                                .to_string()
-                        } else {
-                            "地址填到 API 根（含 /v1 也可以）；密钥保存在钥匙串。".to_string()
-                        }
-                    })
-                    .text_size(px(13.0))
-                    .text_color(rgb(MUTED)),
-                ),
-        )
+                                    .flex_1()
+                                    .h(px(38.0))
+                                    .p_2()
+                                    .rounded_md()
+                                    .border(px(1.0))
+                                    .border_color(rgb(RULE)),
+                            )
+                            .child(when(
+                                move || asr::provider_by_id(&provider.get()).discovery,
+                                move || {
+                                    let detect = detect.clone();
+                                    button()
+                                        .on_press(move || {
+                                            match asr::connector_for(&provider.get()).discover() {
+                                                Some(found) => {
+                                                    endpoint.set(found.clone());
+                                                    detect.endpoint(found.clone());
+                                                    let _ =
+                                                        Storage::set_item("asr.endpoint", &found);
+                                                    notice.set(format!("已找到 {found}"));
+                                                }
+                                                None => notice.set(
+                                                    "未找到运行中的 qwen3_asr_server".into(),
+                                                ),
+                                            }
+                                        })
+                                        .child(control().child(text("检测")))
+                                },
+                            )),
+                    )
+                    .child(when(
+                        move || !notice.get().is_empty(),
+                        move || {
+                            text(move || notice.get())
+                                .text_size(px(13.0))
+                                .text_color(rgb(MINT))
+                        },
+                    ))
+                    .child(
+                        text(move || {
+                            if asr::provider_by_id(&provider.get()).discovery {
+                                "端口由本机服务动态分配；点「检测」读取当前监听端口，或用 WAVE_ASR_URL 覆盖。"
+                                    .to_string()
+                            } else {
+                                "地址填到 API 根（含 /v1 也可以）；密钥保存在钥匙串。".to_string()
+                            }
+                        })
+                        .text_size(px(13.0))
+                        .text_color(rgb(MUTED)),
+                    )
+            },
+        ))
         .child(when(
             move || asr::provider_by_id(&provider.get()).secret,
             move || {
@@ -955,6 +980,82 @@ pub(crate) fn asr_settings(
         ))
 }
 
+#[cfg(target_os = "macos")]
+fn voxtmini_card() -> impl IntoElement {
+    let status = signal(crate::voxtmini::check_status());
+    let checking = signal(false);
+    let pending = Arc::new(Mutex::new(None::<crate::voxtmini::VoxtMiniStatus>));
+    let poll = pending.clone();
+    set_interval(std::time::Duration::from_millis(120), move || {
+        if let Some(next) = poll.lock().unwrap().take() {
+            status.set(next);
+            checking.set(false);
+        }
+    });
+    view()
+        .gap_3()
+        .p_4()
+        .rounded_md()
+        .bg(rgb(0xeaf2ef))
+        .border_1()
+        .border_color(rgb(RULE))
+        .child(
+            text("推荐使用 VoxtMini（macOS 开源语音输入）")
+                .text_size(px(16.0))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(
+            text(
+                "VoxtMini 专注语音识别本身，内置本地/云端模型管理、热词词典与大模型文本纠错，术业有专攻。\n\
+                 与 StadiaWave 遥控模式搭配时：按住手柄 Assistant 键由 VoxtMini 实时采集 StadiaWave Mic 并纠错，松手后将结果回传至 StadiaWave 确认浮窗（A 粘贴上屏 / B 丢弃；录音中按 B 可直接取消），避免离座时误上屏。",
+            )
+            .text_size(px(13.0))
+            .text_color(rgb(MUTED)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .flex_wrap()
+                .child(
+                    text(move || status.get().summary())
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || {
+                            rgb(if status.get().is_ready() { MINT } else { INK })
+                        }),
+                )
+                .child(
+                    button()
+                        .disabled(move || checking.get())
+                        .on_press(move || {
+                            checking.set(true);
+                            let pending = pending.clone();
+                            std::thread::spawn(move || {
+                                *pending.lock().unwrap() = Some(crate::voxtmini::check_status());
+                            });
+                        })
+                        .child(control().child(text(move || {
+                            if checking.get() { "检测中…" } else { "重新检测" }
+                        }))),
+                ),
+        )
+        .child(
+            text(
+                "配置提示：请先在 VoxtMini 内完成语音模型配置并确保可正常转写，随后打开 VoxtMini「设置 → 开发与集成」，开启「允许外部应用触发」。",
+            )
+            .text_size(px(12.0))
+            .text_color(rgb(MUTED)),
+        )
+        .child(link("了解并下载 VoxtMini", crate::voxtmini::REPO_URL))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn voxtmini_card() -> impl IntoElement {
+    view()
+}
+
 pub(crate) fn asr_test(
     model: Signal<ViewState>,
     provider: Signal<String>,
@@ -980,11 +1081,12 @@ pub(crate) fn asr_test(
         .child(heading("ASR 测试与最近录音", 22.0))
         .child(
             text(move || {
-                format!(
-                    "{} · {}",
-                    asr::provider_by_id(&provider.get()).label,
-                    endpoint.get()
-                )
+                let p = provider.get();
+                if p == asr::VOXTMINI_ID {
+                    "VoxtMini · 外部触发（请直接按住手柄 Assistant 键说话测试）".into()
+                } else {
+                    format!("{} · {}", asr::provider_by_id(&p).label, endpoint.get())
+                }
             })
             .text_color(rgb(MUTED)),
         )

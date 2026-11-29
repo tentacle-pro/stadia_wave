@@ -7,6 +7,8 @@ mod mapping_page;
 pub mod network;
 mod pages;
 mod statistics;
+#[cfg(target_os = "macos")]
+mod voxtmini;
 
 use base64::Engine;
 use nsh_base::button;
@@ -185,7 +187,11 @@ pub fn App() -> impl IntoElement {
                     attributes.closable = Some(false);
                     attributes
                 })
-                .open(move || panel.get().is_some() || model.get().recording.is_some())
+                .open(move || {
+                    panel.get().is_some()
+                        || (model.get().recording.is_some()
+                            && provider.get() != asr::VOXTMINI_ID)
+                })
                 .content({
                     let actions = dictation.clone();
                     move || {
@@ -373,7 +379,12 @@ pub fn App() -> impl IntoElement {
                             .child(when(
                                 move || page.get() == 0,
                                 move || {
-                                    pages::overview(model, endpoint, adapter_commands.clone())
+                                    pages::overview(
+                                        model,
+                                        provider,
+                                        endpoint,
+                                        adapter_commands.clone(),
+                                    )
                                 },
                             ))
                             .child(when(

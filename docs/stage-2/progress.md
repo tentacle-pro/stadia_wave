@@ -18,12 +18,16 @@
 - [x] **Step 1**：完成 `Stage-2_PoC-1`（ESP32-S3 Remote 模式描述符 + 64B 协议 + 唤切通道 + Rust CLI 真机验证通过）
 - [x] **Step 2**：实现跨平台 USB 驱动 crate `crates/adapter`（`hidapi` + `nusb` 发现与模式切换、100Hz 事件流、震动/麦控、本地 `cpal` `StadiaWave Mic` 16kHz WAV 录音采集）
 - [x] **Step 3**：`Wave Companion`（NSH）接入硬件直连与概览页「手柄模式 ↔ 遥控模式」切换开关（退出自动切回 Gamepad，不写 NVS）；移除独立「诊断」页，手柄测试入口放至概览页（`hardwaretester.com/gamepad`），ASR 测试迁至「设置」页
-- [x] **Step 4**：衔接现有 ASR 语音草稿流（`asr.rs` / `dictation.rs`）与按键编排引擎（`mapping.rs` / `crates/behavior`），解除 `wave-companion` 对旧 `wave-bridge` / `stadiacast` / `local_bridge` 的强依赖
-- [ ] **Step 5**：macOS 与 Windows 真机联调验证（启动 `Wave Companion` 实测模式切换、按键编排与语音转写草稿流）
+- [x] **Step 4**：衔接语音工作流（macOS 默认集成开源 **VoxtMini** 外部触发 + `--deliver clipboard` 回传草稿至 StadiaWave 浮窗 `A 粘贴 / B 丢弃`；跨平台保留 OpenAI 兼容上传）与按键编排引擎（`mapping.rs` / `crates/behavior`），解除对旧 `wave-bridge` / `stadiacast` 强依赖
+- [ ] **Step 5**：macOS 真机联调 VoxtMini 语音闭环，以及后续多语音动作映射（转录 / 翻译 / 润色）与 Windows 平台联调
 
 ---
 
 ## 3. 决策与变更日志
+
+- **2026-11-30**：
+  - 确立「三模式语音架构」：外部托管采麦（macOS 首选 **VoxtMini**，借助 `voxtmini-ctl` 复用其模型管理、词典与大模型纠错）、上传音频文件（全平台 OpenAI 兼容服务）、实时流式传输（二期按需扩展）。
+  - 解决离座 Man-in-the-Loop 交互与双浮窗防冲突：录音阶段由 VoxtMini 展示录音态（支持按 `B` 调 `cancel` 中途取消），传 `--deliver clipboard` 禁止 VoxtMini 自动盲打，松手后通过 `stop --wait --json` 取回纠错文本并弹出 StadiaWave `A 粘贴 · B 丢弃` 确认浮窗。
 
 - **2026-11-29**：
   - 确立三态产品架构：接充电头预留「智能家居语音中控」（持久化 NVS）；接电脑默认「Gamepad 免驱模式」；打开 Companion 后可一键切换为「Remote 遥控模式」（不持久化 NVS，方案 A：正常退出切回 Gamepad，异常闪退重新插拔或重启 Companion 恢复）。
