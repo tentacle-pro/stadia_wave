@@ -786,8 +786,7 @@ esp_err_t rtc_endpoint_send_audio_opus(const uint8_t *opus, size_t len, uint32_t
     if (!s_srtp.ready || !s_has_peer || s_udp_fd < 0 || !opus || len == 0 || len > 1200) {
         return ESP_ERR_INVALID_STATE;
     }
-    uint8_t *pkt = malloc(12 + len + 10 + 4);
-    if (!pkt) return ESP_ERR_NO_MEM;
+    uint8_t pkt[12 + 1200 + 14];
 
     uint16_t seq = s_srtp.tx_seq++;
     if (s_srtp.tx_seq == 0) {
@@ -810,7 +809,6 @@ esp_err_t rtc_endpoint_send_audio_opus(const uint8_t *opus, size_t len, uint32_t
     uint8_t iv[16];
     srtp_cm_iv(s_srtp.tx_salt, LOCAL_AUDIO_SSRC, s_srtp.tx_roc, seq, iv);
     if (!aes_ctr_crypt_id(s_srtp.tx_key_id, iv, opus, len, pkt + 12)) {
-        free(pkt);
         return ESP_FAIL;
     }
 
@@ -822,13 +820,11 @@ esp_err_t rtc_endpoint_send_audio_opus(const uint8_t *opus, size_t len, uint32_t
 
     uint8_t mac[20] = {0};
     if (!compute_hmac_sha1_id(s_srtp.tx_auth_id, pkt, body_len + 4, mac)) {
-        free(pkt);
         return ESP_FAIL;
     }
     memcpy(pkt + body_len, mac, 10);
 
     sendto(s_udp_fd, pkt, body_len + 10, 0, (struct sockaddr *)&s_peer_addr, sizeof(s_peer_addr));
-    free(pkt);
     return ESP_OK;
 }
 

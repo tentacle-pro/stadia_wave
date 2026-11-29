@@ -924,7 +924,7 @@ static void audio_spk_tx_task(void *arg)
         .sample_rate = SAMPLE_RATE_HZ,
         .channel = 2,
         .bits_per_sample = 16,
-        .bitrate = 80000,
+        .bitrate = 64000,
         .frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS,
         .application_mode = ESP_OPUS_ENC_APPLICATION_LOWDELAY,
         .complexity = 0,
@@ -1130,10 +1130,10 @@ static void usb_core1_init_task(void *arg)
 esp_err_t usb_bridge_init(void)
 {
     load_usb_mode_pref();
-    // Place sequential audio ring buffers in PSRAM to free 48KB internal SRAM for Opus decoder stack
+    // Keep speaker ring in PSRAM (32KB), mic ring in internal SRAM (16KB) to avoid PSRAM contention during PTT
     s_spk_ring.buf = heap_caps_calloc(1, SPK_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_spk_ring.mask = SPK_RING_SIZE - 1U;
-    s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     s_mic_ring.mask = MIC_RING_SIZE - 1U;
     if (!s_spk_ring.buf || !s_mic_ring.buf) {
         return ESP_ERR_NO_MEM;
@@ -1157,7 +1157,7 @@ esp_err_t usb_bridge_init(void)
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     // Keep 48KB Stereo encoder stack in PSRAM, put 20KB Mono decoder stack in internal SRAM
     // so Core 0 PTT decode never contends with Core 1 Stereo encode on the PSRAM bus.
-    xTaskCreatePinnedToCoreWithCaps(audio_spk_tx_task, "opus_spk_tx", 49152, NULL, 3, NULL, 1,
+    xTaskCreatePinnedToCoreWithCaps(audio_spk_tx_task, "opus_spk_tx", 49152, NULL, 4, NULL, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     xTaskCreatePinnedToCore(audio_mic_rx_task, "opus_mic_rx", 20480, NULL, 3, NULL, 0);
     ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + Fast-SRAM Stereo Opus + Core 0 Mic + ISR SPSC UAC 2.0)");
