@@ -8,6 +8,7 @@
 
 #include "esp_audio_dec.h"
 #include "esp_audio_enc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_private/usb_phy.h"
 #include "esp_timer.h"
@@ -601,7 +602,7 @@ static void audio_spk_tx_task(void *arg)
         .sample_rate = SAMPLE_RATE_HZ,
         .channel = 2,
         .bits_per_sample = 16,
-        .bitrate = 128000,
+        .bitrate = 96000,
         .frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS,
         .application_mode = ESP_OPUS_ENC_APPLICATION_LOWDELAY,
         .complexity = 0,
@@ -646,17 +647,18 @@ static void audio_spk_tx_task(void *arg)
             }
         }
         if (s_spk_primed) {
-            int max_frames = (used >= STEREO_PCM_BYTES * 6) ? 2 : 1;
-            if (max_frames == 2) spk_catchup++;
-            int sent_this_tick = 0;
-            while (sent_this_tick < max_frames) {
-                if (spsc_used(&s_spk_ring) < STEREO_PCM_BYTES) {
-                    if (sent_this_tick == 0) {
-                        s_spk_primed = false;
-                        spk_reprime++;
-                    }
-                    break;
-                }
+            // Never encode 2 frames in one 20ms tick (prevents CPU overload spiral).
+            // If backlog ever exceeds 7 frames (e.g. during boot), discard stale excess to stay at 3 frames.
+            if (used >= STEREO_PCM_BYTES * 7) {
+                uint32_t excess = used - (STEREO_PCM_BYTES * 3);
+                excess &= ~3U;
+                s_spk_ring.rd += excess;
+                spk_catchup++;
+            }
+            if (spsc_used(&s_spk_ring) < STEREO_PCM_BYTES) {
+                s_spk_primed = false;
+                spk_reprime++;
+            } else {
                 spsc_read(&s_spk_ring, spk_pcm, STEREO_PCM_BYTES);
                 if (rtc_endpoint_is_srtp_ready()) {
                     int16_t *st = (int16_t *)spk_pcm;
@@ -677,7 +679,6 @@ static void audio_spk_tx_task(void *arg)
                         spk_tx++;
                     }
                 }
-                sent_this_tick++;
             }
         }
 
@@ -791,9 +792,10 @@ static void usb_core1_init_task(void *arg)
 
 esp_err_t usb_bridge_init(void)
 {
-    s_spk_ring.buf = calloc(1, SPK_RING_SIZE);
+    // Place sequential audio ring buffers in PSRAM to free 48KB internal SRAM for Opus encoder stack
+    s_spk_ring.buf = heap_caps_calloc(1, SPK_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_spk_ring.mask = SPK_RING_SIZE - 1U;
-    s_mic_ring.buf = calloc(1, MIC_RING_SIZE);
+    s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_mic_ring.mask = MIC_RING_SIZE - 1U;
     if (!s_spk_ring.buf || !s_mic_ring.buf) {
         return ESP_ERR_NO_MEM;
@@ -815,10 +817,10 @@ esp_err_t usb_bridge_init(void)
 
     xTaskCreatePinnedToCoreWithCaps(usb_hid_task, "usb_hid", 4096, NULL, 4, NULL, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    xTaskCreatePinnedToCoreWithCaps(audio_spk_tx_task, "opus_spk_tx", 36864, NULL, 3, NULL, 1,
-                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // Keep Stereo Opus encoder stack in fast internal SRAM to cut encode time nearly in half
+    xTaskCreatePinnedToCore(audio_spk_tx_task, "opus_spk_tx", 28672, NULL, 3, NULL, 1);
     xTaskCreatePinnedToCoreWithCaps(audio_mic_rx_task, "opus_mic_rx", 28672, NULL, 3, NULL, 0,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + Dual-Core Stereo Opus + Direct ISR SPSC UAC 2.0)");
+    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + Fast-SRAM Stereo Opus + Core 0 Mic + ISR SPSC UAC 2.0)");
     return ESP_OK;
 }
