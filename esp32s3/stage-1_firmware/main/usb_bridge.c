@@ -65,6 +65,7 @@ static volatile int32_t s_spk_gain_q15 = 32768; // 0 dB (1.0x) default
 static volatile uint32_t s_spk_rb_drops = 0;
 static volatile uint32_t s_uac_rx_gaps = 0;
 static volatile uint32_t s_uac_rx_odd = 0;
+static volatile uint32_t s_uac_max_gap_us = 0;
 
 void usb_bridge_notify_mic_start(void)
 {
@@ -240,10 +241,19 @@ static void uac_set_volume_cb(uint32_t volume, void *cb_ctx)
 static esp_err_t uac_output_cb(uint8_t *buf, size_t len, void *cb_ctx)
 {
     (void)cb_ctx;
+    static bool s_prio_boosted = false;
+    if (!s_prio_boosted) {
+        s_prio_boosted = true;
+        vTaskPrioritySet(NULL, 6);
+    }
     static int64_t last_rx_us = 0;
     int64_t now_us = esp_timer_get_time();
-    if (last_rx_us > 0 && (now_us - last_rx_us) > 3000) {
-        s_uac_rx_gaps++;
+    if (last_rx_us > 0) {
+        uint32_t dt = (uint32_t)(now_us - last_rx_us);
+        if (dt > 3000) {
+            s_uac_rx_gaps++;
+            if (dt > s_uac_max_gap_us) s_uac_max_gap_us = dt;
+        }
     }
     last_rx_us = now_us;
     if (len != 192) {
@@ -344,7 +354,7 @@ static void audio_duplex_task(void *arg)
         .bitrate = 96000,
         .frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS,
         .application_mode = ESP_OPUS_ENC_APPLICATION_AUDIO,
-        .complexity = 2,
+        .complexity = 1,
         .enable_fec = false,
         .enable_dtx = false,
         .enable_vbr = false,
@@ -472,13 +482,15 @@ static void audio_duplex_task(void *arg)
             uint32_t drops = s_spk_rb_drops;
             uint32_t gaps = s_uac_rx_gaps;
             uint32_t odd = s_uac_rx_odd;
+            uint32_t max_gap = s_uac_max_gap_us;
             s_spk_rb_drops = 0;
             s_uac_rx_gaps = 0;
             s_uac_rx_odd = 0;
+            s_uac_max_gap_us = 0;
             if (drops > 0 || spk_reprime > 0 || gaps > 0 || odd > 0 || spk_catchup > 0) {
-                ESP_LOGW(TAG, "Audio glitch 5s: rb_drops=%lu, reprime=%lu, catchup=%lu, uac_gaps=%lu, uac_odd=%lu (enc=%.1fms)",
+                ESP_LOGW(TAG, "Audio glitch 5s: rb_drops=%lu, reprime=%lu, catchup=%lu, uac_gaps=%lu (max=%.1fms), uac_odd=%lu (enc=%.1fms)",
                          (unsigned long)drops, (unsigned long)spk_reprime, (unsigned long)spk_catchup,
-                         (unsigned long)gaps, (unsigned long)odd,
+                         (unsigned long)gaps, (double)max_gap / 1000.0, (unsigned long)odd,
                          spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0);
             }
             if (mic_ok > 0 || mic_err > 0 || spk_tx > 0) {
