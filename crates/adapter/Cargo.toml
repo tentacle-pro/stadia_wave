@@ -1,0 +1,13 @@
+[package]
+name = "wave-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cpal = "0.15"
+hidapi = "2.6"
+log = "0.4"
+nusb = "0.1"
+uuid.workspace = true

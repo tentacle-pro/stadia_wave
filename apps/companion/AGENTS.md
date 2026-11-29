@@ -11,12 +11,12 @@
 
 ## 2. 模块清单（`src/`）
 
-- `main.rs` / `lib.rs`：应用入口、NSH 生命周期、主窗口与状态调度
-- `pages.rs` / `mapping_page.rs`：NSH 视图页面（概览、手柄状态、按键编排、设置、诊断）
+- `main.rs` / `lib.rs`：应用入口、NSH 生命周期、主窗口、退出自动回退手柄模式与状态调度
+- `pages.rs` / `mapping_page.rs`：NSH 视图页面（概览含 USB 模式切换与 Gamepad Tester 入口、按键映射、设置含 ASR 配置与测试、关于；已移除独立「诊断」页）
 - `mapping.rs` / `behaviors.rs`：手柄事件映射与行为触发调度
 - `asr.rs` / `dictation.rs`：本机 Qwen3-ASR / OpenAI 兼容语音识别与草稿确认流
 - `desktop.rs`：macOS 前台 App 检测、剪贴板与辅助功能模拟按键/粘贴（`#[cfg(target_os = "macos")]`）
-- `network.rs` / `local_bridge.rs`：与 `wave-bridge` 的本机 Unix Socket / 远程 WSS + SPAKE2 通信
+- `network.rs`：USB 硬件适配器后台工作线程（封装 `wave-adapter` 100Hz HID 轮询、模式切换与 `StadiaWave Mic` PTT 本地录音）
 - `statistics.rs`：使用统计
 
 ## 3. macOS 运行与权限要点

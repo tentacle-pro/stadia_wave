@@ -7,23 +7,15 @@ default-run = "wave-companion"
 
 [dependencies]
 libc = "0.2"
-ring = "0.17"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-tokio-tungstenite.workspace = true
-tokio-rustls.workspace = true
-rustls.workspace = true
-mdns-sd.workspace = true
 uuid.workspace = true
-futures-util.workspace = true
 directories.workspace = true
+wave-adapter.workspace = true
 wave-protocol.workspace = true
 wave-behavior = { path = "../../crates/behavior" }
-sha2.workspace = true
-hex.workspace = true
-rustls-pemfile = "2"
 keyring = { version = "3", features = ["apple-native"] }
 nsh-core = "0.6.0"
 nsh-base = "0.6.0"

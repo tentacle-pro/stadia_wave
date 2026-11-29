@@ -319,58 +319,6 @@ fn executable_of(pid: i32) -> Option<PathBuf> {
     Some(PathBuf::from(path.into_owned()))
 }
 
-/// OpenJoystickDriver's virtual-gamepad extension. `None` means neither the app
-/// nor its system extension is on this Mac, so the row stays out of the interface.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DriverExtension {
-    pub enabled: bool,
-}
-
-fn extension_listing() -> Option<String> {
-    let output = std::process::Command::new("/usr/bin/systemextensionsctl")
-        .arg("list")
-        .output()
-        .ok()?;
-    if output.stdout.is_empty() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// The raw `systemextensionsctl list` text for the diagnostics page, or a note
-/// explaining why there is none.
-pub fn driver_diagnostics() -> String {
-    match extension_listing() {
-        Some(listing) if !listing.trim().is_empty() => listing.trim().to_string(),
-        _ => "未检测到系统扩展（systemextensionsctl 没有输出）".to_string(),
-    }
-}
-
-pub fn openjoystick_driver() -> Option<DriverExtension> {
-    let listing = extension_listing().unwrap_or_default();
-    match driver_state(&listing) {
-        Some(state) => Some(state),
-        None if openjoystick_installed() => Some(DriverExtension { enabled: false }),
-        None => None,
-    }
-}
-
-/// Whether OpenJoystickDriver.app sits in /Applications, without running a tool.
-pub fn openjoystick_installed() -> bool {
-    Path::new("/Applications/OpenJoystickDriver.app").exists()
-}
-
-/// Reads one `systemextensionsctl list` line: the extension is installed when it
-/// appears, and enabled only after the user flips its switch in Login Items.
-fn driver_state(listing: &str) -> Option<DriverExtension> {
-    let line = listing
-        .lines()
-        .find(|line| line.to_ascii_lowercase().contains("openjoystick"))?;
-    Some(DriverExtension {
-        enabled: line.contains("[activated enabled]"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,22 +344,5 @@ mod tests {
         assert!(!is_shell(Path::new(
             "/Applications/Zed.app/Contents/MacOS/zed"
         )));
-    }
-
-    #[test]
-    fn reads_the_openjoystick_extension_state() {
-        let waiting = "enabled\tactive\tteamID\tbundleID\tname\t[state]\n\
-                       *\t*\t9PQP6CDMQT\tcom.openjoystickdriver.XboxUSBDevice (0.6.0-alpha.1/1.19.64)\t\
-                       XboxUSBDevice\t[activated waiting for user]\n";
-        assert_eq!(
-            driver_state(waiting),
-            Some(DriverExtension { enabled: false })
-        );
-        let enabled = waiting.replace("[activated waiting for user]", "[activated enabled]");
-        assert_eq!(
-            driver_state(&enabled),
-            Some(DriverExtension { enabled: true })
-        );
-        assert_eq!(driver_state("no system extensions"), None);
     }
 }

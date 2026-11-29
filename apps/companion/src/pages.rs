@@ -83,12 +83,6 @@ fn link(label: &'static str, url: &'static str) -> impl IntoElement {
 // forwards to the same pane and keeps the anchor, which the system resolves.
 const ACCESSIBILITY_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-// The documented anchor. This macOS build ignores it for Local Network (the pane
-// has no reveal key), so the row also says which entry to click.
-const LOCAL_NETWORK_SETTINGS: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
-const LOGIN_ITEMS_SETTINGS: &str =
-    "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
 
 fn shorten_path(path: &str) -> String {
     const LIMIT: usize = 38;
@@ -331,19 +325,12 @@ fn connection(
 pub fn overview(
     model: Signal<ViewState>,
     endpoint: Signal<String>,
-    bridge_connections: impl IntoElement,
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
 ) -> impl IntoElement {
-    let bridge_notice = signal(String::new());
-    let bridge_status = signal(crate::local_bridge::status());
     let authorized = signal(desktop::authorized());
     let stats = signal(crate::statistics::read());
     let identity = desktop::identity();
-    let driver = signal(desktop::openjoystick_driver());
     set_interval(std::time::Duration::from_millis(750), move || {
-        let status = crate::local_bridge::status();
-        if status != bridge_status.get() {
-            bridge_status.set(status);
-        }
         let next = desktop::authorized();
         if next != authorized.get() {
             authorized.set(next);
@@ -351,14 +338,6 @@ pub fn overview(
         let next = crate::statistics::read();
         if next != stats.get() {
             stats.set(next);
-        }
-    });
-    set_interval(std::time::Duration::from_secs(15), move || {
-        if driver.get().is_some() || desktop::openjoystick_installed() {
-            let next = desktop::openjoystick_driver();
-            if next != driver.get() {
-                driver.set(next);
-            }
         }
     });
     let controller_ready = move || {
@@ -369,21 +348,19 @@ pub fn overview(
             .iter()
             .any(|controller| controller.ready)
     };
-    let bridge_connected = move || model.get().connected;
+    let adapter_present = move || model.get().adapter_mode.is_connected();
+    let is_remote = move || model.get().adapter_mode.is_remote();
+    let cmd_rumble = commands.clone();
+    let cmd_to_gamepad = commands.clone();
+    let cmd_to_remote = commands.clone();
+    let cmd_ble = commands;
     view()
         .gap_5()
         .text_color(rgb(INK))
         .text_size(px(14.0))
         .child(
             view().gap_1().child(heading("概览", 33.0)).child(
-                text(move || {
-                    if controller_ready() && bridge_connected() {
-                        "所有设备已就绪。".into()
-                    } else {
-                        model.get().status
-                    }
-                })
-                .text_color(rgb(MUTED)),
+                text(move || model.get().status).text_color(rgb(MUTED)),
             ),
         )
         .child(
@@ -400,22 +377,26 @@ pub fn overview(
                             move || {
                                 if controller_ready() {
                                     "Wi-Fi 已连接"
-                                } else {
+                                } else if is_remote() {
                                     "等待手柄"
+                                } else {
+                                    "手柄模式"
                                 }
                             },
-                            controller_ready,
+                            move || controller_ready() || model.get().adapter_mode.is_gamepad(),
                         ))
                         .child(node_icon(false))
                         .child(connection(
                             move || {
-                                if bridge_connected() {
-                                    "已认证"
+                                if is_remote() {
+                                    "USB 遥控"
+                                } else if adapter_present() {
+                                    "USB 手柄"
                                 } else {
-                                    "未连接"
+                                    "未插入"
                                 }
                             },
-                            bridge_connected,
+                            adapter_present,
                         ))
                         .child(node_icon(true)),
                 )
@@ -429,42 +410,75 @@ pub fn overview(
                                 .gap_2()
                                 .child(heading("Stadia 手柄", 20.0))
                                 .child(dynamic(move || {
-                                    let controllers = model.get().hardware.controllers;
+                                    let state = model.get();
+                                    if !state.adapter_mode.is_remote() {
+                                        return vec![
+                                            view().p_2().child(
+                                                text(if state.adapter_mode.is_gamepad() {
+                                                    "当前为免驱手柄模式，遥测信息在遥控模式下可用。"
+                                                } else {
+                                                    "请先插入 StadiaWave USB 适配器。"
+                                                })
+                                                .text_color(rgb(MUTED)),
+                                            ),
+                                        ];
+                                    }
+                                    let controllers = state.hardware.controllers;
                                     if controllers.is_empty() {
                                         return vec![
                                             view()
                                                 .p_2()
-                                                .child(text("等待手柄连接").text_color(rgb(MUTED))),
+                                                .child(text("等待手柄无线连接…").text_color(rgb(MUTED))),
                                         ];
                                     }
                                     controllers
                                         .into_iter()
                                         .map(|device| {
+                                            let batt = match device.battery_percent {
+                                                Some(v) if state.charging => format!("{v}%（充电中）"),
+                                                Some(v) => format!("{v}%"),
+                                                None => "未知".into(),
+                                            };
                                             view()
+                                                .child(row("名称", "Stadia Controller".into()))
+                                                .child(row("电量", batt))
                                                 .child(row(
-                                                    "名称",
-                                                    format!("Stadia · {}", device.id),
+                                                    "3.5mm 耳机",
+                                                    if state.headset { "已插入" } else { "未插入" }
+                                                        .into(),
                                                 ))
                                                 .child(row(
-                                                    "设备 ID",
-                                                    device
-                                                        .device_id
-                                                        .unwrap_or_else(|| "等待上报".into()),
-                                                ))
-                                                .child(row(
-                                                    "电量",
-                                                    device
-                                                        .battery_percent
-                                                        .map(|v| format!("{v}%"))
-                                                        .unwrap_or_else(|| "未知".into()),
-                                                ))
-                                                .child(row(
-                                                    "IP",
-                                                    device.ip.unwrap_or_else(|| "未知".into()),
+                                                    "麦克风",
+                                                    if state.mic_on { "收音中" } else { "待机" }
+                                                        .into(),
                                                 ))
                                         })
                                         .collect::<Vec<_>>()
                                 }))
+                                .child(when(
+                                    move || {
+                                        model
+                                            .get()
+                                            .hardware
+                                            .controllers
+                                            .iter()
+                                            .any(|c| c.rumble_ready)
+                                    },
+                                    move || {
+                                        let cmd = cmd_rumble.clone();
+                                        view().pt_1().child(
+                                            button()
+                                                .on_press(move || {
+                                                    let _ = cmd.send(Command::Rumble {
+                                                        left: 180,
+                                                        right: 180,
+                                                        duration_ms: 280,
+                                                    });
+                                                })
+                                                .child(control().child(text("测试震动"))),
+                                        )
+                                    },
+                                ))
                                 .child(link(
                                     "如何刷 282115 稳定版 Wi-Fi 固件",
                                     "https://github.com/luigimannoni/stadia-controller-flasher",
@@ -475,106 +489,148 @@ pub fn overview(
                             view()
                                 .flex_1()
                                 .gap_2()
-                                .child(heading("Wave Bridge", 20.0))
+                                .child(heading("StadiaWave USB 适配器", 20.0))
                                 .child(dynamic(move || {
                                     let state = model.get();
-                                    let bridge = state.bridges.into_iter().find(|bridge| {
-                                        Some(&bridge.id) == state.active_bridge.as_ref()
-                                    });
+                                    let audio_text = if state.adapter_mode.is_connected() {
+                                        "StadiaWave Headphone + Mic".into()
+                                    } else {
+                                        "—".into()
+                                    };
+                                    let fallback_text = if state.adapter_mode.is_remote() {
+                                        if state.fallback_xinput {
+                                            "Xbox 360 (XInput)"
+                                        } else {
+                                            "DS4 HID"
+                                        }
+                                        .into()
+                                    } else {
+                                        "—".into()
+                                    };
                                     view()
-                                        .child(row(
-                                            "名称",
-                                            bridge
-                                                .as_ref()
-                                                .map(|bridge| bridge.name.clone())
-                                                .unwrap_or_else(|| "未连接".into()),
-                                        ))
-                                        .child(row(
-                                            "地址",
-                                            bridge
-                                                .map(|bridge| {
-                                                    if bridge.id == crate::network::LOCAL_ID {
-                                                        bridge.address
-                                                    } else {
-                                                        format!(
-                                                            "{}:{}",
-                                                            bridge.address, bridge.port
-                                                        )
-                                                    }
-                                                })
-                                                .unwrap_or_else(|| "—".into()),
-                                        ))
-                                        .child(row(
-                                            "Stadiacast",
-                                            if state.connected {
-                                                state.hardware.message
-                                            } else {
-                                                "等待 Bridge".into()
-                                            },
-                                        ))
-                                        .child(row(
-                                            "版本",
-                                            state.hardware.version.unwrap_or_else(|| "未知".into()),
-                                        ))
+                                        .child(row("当前模式", state.adapter_mode.label().into()))
+                                        .child(row("USB 音频", audio_text))
+                                        .child(row("回退模式", fallback_text))
                                 }))
                                 .child(
                                     view()
                                         .pt_2()
                                         .gap_2()
                                         .child(
+                                            text("工作模式切换")
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(
                                             view()
                                                 .flex_row()
                                                 .gap_2()
-                                                .items_center()
                                                 .flex_wrap()
-                                                .child(text("本机 Bridge").text_color(rgb(MUTED)))
                                                 .child(
                                                     button()
-                                                        .on_press(move || {
-                                                            bridge_notice.set(
-                                                                match crate::local_bridge::start() {
-                                                                    Ok(()) => String::new(),
-                                                                    Err(error) => error.to_string(),
-                                                                },
-                                                            );
-                                                            bridge_status
-                                                                .set(crate::local_bridge::status());
+                                                        .disabled(move || {
+                                                            let s = model.get();
+                                                            s.switching_mode
+                                                                || !s.adapter_mode.is_remote()
                                                         })
-                                                        .child(control().child(text("启动"))),
+                                                        .on_press(move || {
+                                                            let _ = cmd_to_gamepad
+                                                                .send(Command::SwitchToGamepad);
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .px_3()
+                                                                .py_2()
+                                                                .rounded_md()
+                                                                .border_1()
+                                                                .border_color(rgb(RULE))
+                                                                .bg(move || {
+                                                                    rgb(if model
+                                                                        .get()
+                                                                        .adapter_mode
+                                                                        .is_gamepad()
+                                                                    {
+                                                                        0xc3e6df
+                                                                    } else {
+                                                                        0xf0f4f2
+                                                                    })
+                                                                })
+                                                                .child(text("手柄模式")),
+                                                        ),
                                                 )
                                                 .child(
                                                     button()
-                                                        .on_press(move || {
-                                                            bridge_notice.set(
-                                                                match crate::local_bridge::stop() {
-                                                                    Ok(()) => String::new(),
-                                                                    Err(error) => error.to_string(),
-                                                                },
-                                                            );
-                                                            bridge_status
-                                                                .set(crate::local_bridge::status());
+                                                        .disabled(move || {
+                                                            let s = model.get();
+                                                            s.switching_mode
+                                                                || !s.adapter_mode.is_gamepad()
                                                         })
-                                                        .child(control().child(text("停止"))),
+                                                        .on_press(move || {
+                                                            let _ = cmd_to_remote
+                                                                .send(Command::SwitchToRemote);
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .px_3()
+                                                                .py_2()
+                                                                .rounded_md()
+                                                                .border_1()
+                                                                .border_color(rgb(RULE))
+                                                                .bg(move || {
+                                                                    rgb(if model
+                                                                        .get()
+                                                                        .adapter_mode
+                                                                        .is_remote()
+                                                                    {
+                                                                        0xc3e6df
+                                                                    } else {
+                                                                        0xf0f4f2
+                                                                    })
+                                                                })
+                                                                .child(text("遥控模式")),
+                                                        ),
                                                 ),
                                         )
                                         .child(
-                                            text(move || bridge_status.get())
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(MUTED)),
+                                            text(
+                                                "遥控模式仅临时生效（不写入设备 NVS），退出 Companion 后自动切回手柄模式。",
+                                            )
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(MUTED)),
                                         )
                                         .child(when(
-                                            move || !bridge_notice.get().is_empty(),
+                                            move || !model.get().command_result.is_empty(),
                                             move || {
-                                                text(move || bridge_notice.get())
+                                                text(move || model.get().command_result)
                                                     .text_size(px(12.0))
+                                                    .text_color(rgb(MINT))
                                             },
-                                        )),
-                                )
-                                .child(bridge_connections)
-                                .child(link(
-                                    "部署 Bridge 的多种方式",
-                                    "https://github.com/tentacle-pro/stadia_wave#readme",
-                                )),
+                                        ))
+                                        .child(
+                                            view()
+                                                .pt_1()
+                                                .gap_1()
+                                                .child(
+                                                    text("手柄按键与摇杆测试请在「手柄模式」下前往浏览器测试：")
+                                                        .text_size(px(12.0))
+                                                        .text_color(rgb(MUTED)),
+                                                )
+                                                .child(link(
+                                                    "打开 Hardware Tester (Gamepad)",
+                                                    "https://hardwaretester.com/gamepad",
+                                                )),
+                                        )
+                                        .child(when(is_remote, move || {
+                                            let cmd = cmd_ble.clone();
+                                            view().pt_1().child(
+                                                button()
+                                                    .on_press(move || {
+                                                        let _ = cmd.send(Command::TriggerBleProv);
+                                                    })
+                                                    .child(control().child(text("触发 BLE 配网"))),
+                                            )
+                                        })),
+                                ),
                         )
                         .child(vertical_rule())
                         .child(
@@ -616,49 +672,10 @@ pub fn overview(
                                             ACCESSIBILITY_SETTINGS,
                                             "",
                                         ))
-                                        .child(permission_row(
-                                            "本地网络",
-                                            move || {
-                                                if model.get().hardware.network_blocked {
-                                                    "可能未授权（收不到手柄输入）".into()
-                                                } else {
-                                                    "首次连接手柄时询问".into()
-                                                }
-                                            },
-                                            LOCAL_NETWORK_SETTINGS,
-                                            "打开后在「隐私与安全性」列表里选「本地网络」",
-                                        ))
-                                        .child(when(
-                                            move || driver.get().is_some(),
-                                            move || {
-                                                permission_row(
-                                                    "驱动扩展",
-                                                    move || {
-                                                        if driver
-                                                            .get()
-                                                            .is_some_and(|state| state.enabled)
-                                                        {
-                                                            "已启用".into()
-                                                        } else {
-                                                            "等待启用".into()
-                                                        }
-                                                    },
-                                                    LOGIN_ITEMS_SETTINGS,
-                                                    "",
-                                                )
-                                            },
-                                        ))
                                         .child(
-                                            text(move || {
-                                                match model.get().active_bridge.as_deref() {
-                                                    Some(id) if id != crate::network::LOCAL_ID => {
-                                                        "权限由 Bridge 所在电脑授予".to_string()
-                                                    }
-                                                    _ => "授权对象是上方「运行身份」".to_string(),
-                                                }
-                                            })
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(MUTED)),
+                                            text("授权对象是上方「运行身份」，用于遥控模式下模拟键盘与鼠标输入。")
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(MUTED)),
                                         ),
                                 ),
                         ),
@@ -700,7 +717,7 @@ pub fn overview(
         )
         .child(rule())
         .child(
-            text("按住 Assistant 说话，松开后检查浮窗。A 粘贴，B 丢弃重说。")
+            text("切入遥控模式后，按住 Assistant 说话，松开后检查浮窗：A 粘贴，B 丢弃重说。")
                 .text_color(rgb(MUTED)),
         )
 }
@@ -715,149 +732,6 @@ fn metric(label: &'static str, value: impl Fn() -> String + 'static) -> impl Int
                 .text_size(px(24.0)),
         )
         .child(text(label).text_color(rgb(MUTED)))
-}
-
-pub(crate) fn bridge_connections(
-    model: Signal<ViewState>,
-    selected: Signal<String>,
-    auto_connect: Signal<bool>,
-    commands: tokio::sync::mpsc::UnboundedSender<Command>,
-) -> impl IntoElement {
-    let bridges = computed(move || model.get().bridges);
-    let connection = computed(move || {
-        let state = model.get();
-        (
-            state.active_bridge,
-            state.connecting_bridge,
-            state.pairing_required,
-        )
-    });
-    let form = signal(None::<String>);
-    let code = signal(String::new());
-    let connect = {
-        let commands = commands.clone();
-        move |bridge: crate::network::Bridge, invitation_path: String| {
-            auto_connect.set(false);
-            selected.set(bridge.id.clone());
-            let _ = Storage::set_item("bridge.selected", bridge.id.clone());
-            let _ = Storage::set_item("bridge.autoconnect", "true");
-            let _ = commands.send(Command::Connect {
-                bridge,
-                invitation_path,
-            });
-        }
-    };
-    let disconnect = move || {
-        auto_connect.set(false);
-        let _ = Storage::set_item("bridge.autoconnect", "false");
-        let _ = commands.send(Command::Disconnect);
-    };
-    let disconnect_missing = disconnect.clone();
-    view()
-        .gap_2()
-        .child(text("可用 Bridge").font_weight(FontWeight::SEMIBOLD))
-        .child(text(move || model.get().status).text_size(px(12.0)).text_color(rgb(MUTED)))
-        .child(when(
-            move || bridges.get().is_empty(),
-            || text("暂无扫描结果").text_size(px(12.0)).text_color(rgb(MUTED)),
-        ))
-        .child(dynamic(move || {
-            bridges.get().into_iter().map(|bridge| {
-                let id = bridge.id.clone();
-                let local = id == crate::network::LOCAL_ID;
-                let uses_code = bridge.short_pairing;
-                let row_state = {
-                    let id = id.clone();
-                    move || {
-                        let (active, pending, needs_pairing) = connection.get();
-                        (active.as_ref() == Some(&id), pending.as_ref() == Some(&id),
-                            needs_pairing.as_ref() == Some(&id))
-                    }
-                };
-                let label = row_state.clone();
-                let action = row_state.clone();
-                let open = {
-                    let id = id.clone();
-                    move || form.get().as_ref() == Some(&id)
-                };
-                let open_for_label = open.clone();
-                let connect_row = connect.clone();
-                let connect_form = connect.clone();
-                let disconnect_row = disconnect.clone();
-                let target = bridge.clone();
-                let submit = bridge.clone();
-                view().gap_2().p_2().rounded_md().bg(rgb(SURFACE))
-                    .child(view().flex_row().items_center().gap_2().flex_wrap()
-                        .child(view().flex_1().gap_1()
-                            .child(text(if local { "本机 Bridge".into() } else { bridge.name })
-                                .font_weight(FontWeight::SEMIBOLD))
-                            .child(text(if local { "Unix Socket".into() } else {
-                                format!("{}:{}", bridge.address, bridge.port)
-                            }).text_size(px(12.0)).text_color(rgb(MUTED))))
-                        .child(button()
-                            .on_press(move || {
-                                let (active, pending, needs_pairing) = action();
-                                let was_open = form.get().as_ref() == Some(&id);
-                                form.set(None);
-                                code.set(String::new());
-                                if active || pending {
-                                    disconnect_row();
-                                } else if !local && needs_pairing {
-                                    if !was_open { form.set(Some(id.clone())); }
-                                } else {
-                                    connect_row(target.clone(), String::new());
-                                }
-                            })
-                            .child(control().bg(rgb(0xc3e6df)).child(text(move || {
-                                match label() {
-                                    (true, _, _) => "断开",
-                                    (_, true, _) => "取消连接",
-                                    (_, _, true) if open_for_label() => "收起",
-                                    (_, _, true) => "配对",
-                                    _ => "连接",
-                                }
-                            })))))
-                    .child(when(open, move || {
-                        let connect_form = connect_form.clone();
-                        let submit = submit.clone();
-                        view().gap_2()
-                            .child(text(if uses_code {
-                                "在 Bridge 主机运行 wave-bridge pair，输入终端显示的 8 位码。"
-                            } else {
-                                "输入 Bridge 提供的 pairing.json 路径。"
-                            }).text_size(px(12.0)).text_color(rgb(MUTED)))
-                            .child(input().value(move || code.get())
-                                .placeholder(if uses_code { "8 位配对码" } else { "配对文件路径" })
-                                .on_change(move |value: &str| code.set(value.to_owned()))
-                                .h(px(36.0)).p_2().rounded_md().border(px(1.0)).border_color(rgb(RULE)))
-                            .child(text("配对成功后，凭据将保存到此 Mac 的钥匙串，供下次连接。")
-                                .text_size(px(12.0)).text_color(rgb(MUTED)))
-                            .child(button()
-                                .disabled(move || {
-                                    let value = code.get();
-                                    let value = value.trim();
-                                    if uses_code {
-                                        value.len() != 8 || !value.bytes().all(|byte| byte.is_ascii_digit())
-                                    } else { value.is_empty() }
-                                })
-                                .on_press(move || {
-                                    let value = code.get().trim().to_owned();
-                                    code.set(String::new());
-                                    form.set(None);
-                                    connect_form(submit.clone(), value);
-                                })
-                                .child(control().bg(rgb(0xc3e6df)).child(text("配对并连接"))))
-                    }))
-            }).collect::<Vec<_>>()
-        }))
-        .child(when(move || {
-            let (active, pending, _) = connection.get();
-            let current = pending.or(active);
-            current.is_some_and(|id| !bridges.get().iter().any(|bridge| bridge.id == id))
-        }, move || {
-            let disconnect = disconnect_missing.clone();
-            button().on_press(disconnect).child(control().child(text("断开")))
-        }))
 }
 
 pub(crate) fn asr_settings(
@@ -1081,13 +955,12 @@ pub(crate) fn asr_settings(
         ))
 }
 
-pub fn diagnostics(
+pub(crate) fn asr_test(
     model: Signal<ViewState>,
     provider: Signal<String>,
     endpoint: Signal<String>,
     api_key: Signal<String>,
     language: Signal<String>,
-    commands: tokio::sync::mpsc::UnboundedSender<Command>,
 ) -> impl IntoElement {
     let result = signal(String::new());
     let busy = signal(false);
@@ -1100,641 +973,138 @@ pub fn diagnostics(
         }
     });
     let health = pending.clone();
-    let chart_width = signal(850.0_f32);
-    let extensions = signal(desktop::driver_diagnostics());
     view()
-        .gap_4()
+        .gap_3()
         .text_size(px(14.0))
         .text_color(rgb(INK))
+        .child(heading("ASR 测试与最近录音", 22.0))
         .child(
-            view()
-                .gap_1()
-                .child(heading("诊断", 33.0))
-                .child(text("实时查看手柄输入与连接质量。").text_color(rgb(MUTED))),
+            text(move || {
+                format!(
+                    "{} · {}",
+                    asr::provider_by_id(&provider.get()).label,
+                    endpoint.get()
+                )
+            })
+            .text_color(rgb(MUTED)),
         )
         .child(
             view()
                 .flex_row()
-                .gap_5()
-                .child(
-                    view()
-                        .flex_1()
-                        .gap_3()
-                        .child(controller_monitor(model))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_3()
-                                .flex_wrap()
-                                .child(
-                                    text(move || {
-                                        let held = model.get().held;
-                                        if held.is_empty() {
-                                            "当前无按键按下".into()
-                                        } else {
-                                            format!(
-                                                "当前按下  {}",
-                                                held.join(" · ").to_ascii_uppercase()
-                                            )
-                                        }
-                                    })
-                                    .text_color(rgb(MINT)),
-                                )
-                                .child(view().flex_1())
-                                .child(
-                                    button()
-                                        .disabled(move || {
-                                            !model
-                                                .get()
-                                                .hardware
-                                                .controllers
-                                                .iter()
-                                                .any(|controller| controller.rumble_ready)
-                                        })
-                                        .on_press(move || {
-                                            if let Some(controller) = model
-                                                .get()
-                                                .hardware
-                                                .controllers
-                                                .into_iter()
-                                                .find(|controller| controller.rumble_ready)
-                                            {
-                                                let _ = commands.send(Command::Rumble {
-                                                    controller: controller.id,
-                                                });
-                                            }
-                                        })
-                                        .child(control().child(text("测试震动"))),
-                                ),
-                        )
-                        .child(when(
-                            move || !model.get().command_result.is_empty(),
-                            move || {
-                                text(move || model.get().command_result)
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(MUTED))
-                            },
-                        )),
-                )
-                .child(vertical_rule())
-                .child(
-                    view()
-                        .w(px(315.0))
-                        .gap_4()
-                        .child(
-                            view()
-                                .gap_2()
-                                .child(heading("录音接收", 22.0))
-                                .child(
-                                    text(move || {
-                                        let state = model.get();
-                                        if state.recording.is_some() {
-                                            "正在录音，松开后接收"
-                                        } else if state.audio.is_some() {
-                                            "已完整接收"
-                                        } else {
-                                            "等待录音"
-                                        }
-                                    })
-                                    .text_color(rgb(MINT)),
-                                )
-                                .child(
-                                    text("按住 Assistant 说话，松开后接收。")
-                                        .text_color(rgb(MUTED)),
-                                )
-                                .child(dynamic(move || {
-                                    model.get().audio.map(|audio| {
-                                        let folder =
-                                            audio.path.parent().map(std::path::Path::to_path_buf);
-                                        let recording = audio.path;
-                                        view()
-                                            .gap_2()
-                                            .child(text(format!(
-                                                "最近一次  {:.2} 秒 · Ogg Opus",
-                                                audio.seconds
-                                            )))
-                                            .child(
-                                                view()
-                                                    .flex_row()
-                                                    .gap_2()
-                                                    .child(
-                                                        button()
-                                                            .on_press(move || {
-                                                                let path = recording.clone();
-                                                                spawn(async move {
-                                                                    let _ = open_path(path).await;
-                                                                });
-                                                            })
-                                                            .child(
-                                                                control().child(text("播放录音")),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        button()
-                                                            .on_press(move || {
-                                                                if let Some(path) = folder.clone() {
-                                                                    spawn(async move {
-                                                                        let _ =
-                                                                            open_path(path).await;
-                                                                    });
-                                                                }
-                                                            })
-                                                            .child(
-                                                                control().child(text("打开位置")),
-                                                            ),
-                                                    ),
-                                            )
-                                    })
-                                })),
-                        )
-                        .child(rule())
-                        .child(
-                            view()
-                                .gap_2()
-                                .child(heading("ASR 测试", 22.0))
-                                .child(
-                                    text(move || {
-                                        format!(
-                                            "{} · {}",
-                                            asr::provider_by_id(&provider.get()).label,
-                                            endpoint.get()
-                                        )
-                                    })
-                                    .text_color(rgb(MUTED)),
-                                )
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .gap_2()
-                                        .child(
-                                            button()
-                                                .disabled(move || busy.get())
-                                                .on_press(move || {
-                                                    busy.set(true);
-                                                    result.set("正在检查服务…".into());
-                                                    let pending = health.clone();
-                                                    let target = asr::Target {
-                                                        provider: provider.get(),
-                                                        endpoint: endpoint.get(),
-                                                        api_key: api_key.get(),
-                                                    };
-                                                    std::thread::spawn(move || {
-                                                        let message =
-                                                            tokio::runtime::Runtime::new()
-                                                                .map_err(anyhow::Error::from)
-                                                                .and_then(|runtime| {
-                                                                    runtime.block_on(asr::check(
-                                                                        &target,
-                                                                    ))
-                                                                });
-                                                        *pending.lock().unwrap() =
-                                                            Some(message.unwrap_or_else(|error| {
-                                                                format!("{error:#}")
-                                                            }));
-                                                    });
-                                                })
-                                                .child(control().child(text("检查服务"))),
-                                        )
-                                        .child(
-                                            button()
-                                                .disabled(move || {
-                                                    busy.get() || model.get().audio.is_none()
-                                                })
-                                                .on_press(move || {
-                                                    let Some(audio) = model.get().audio else {
-                                                        return;
-                                                    };
-                                                    busy.set(true);
-                                                    result.set("正在测试转写…".into());
-                                                    let pending = pending.clone();
-                                                    let target = asr::Target {
-                                                        provider: provider.get(),
-                                                        endpoint: endpoint.get(),
-                                                        api_key: api_key.get(),
-                                                    };
-                                                    let language = language.get();
-                                                    std::thread::spawn(move || {
-                                                        let started = std::time::Instant::now();
-                                                        let model =
-                                                            std::env::var("WAVE_ASR_MODEL").ok();
-                                                        let message =
-                                                            tokio::runtime::Runtime::new()
-                                                                .map_err(anyhow::Error::from)
-                                                                .and_then(|runtime| {
-                                                                    runtime.block_on(
-                                                                        asr::transcribe(
-                                                                            &target,
-                                                                            model.as_deref(),
-                                                                            &language,
-                                                                            &audio.path,
-                                                                        ),
-                                                                    )
-                                                                });
-                                                        *pending.lock().unwrap() =
-                                                            Some(match message {
-                                                                Ok(value) => format!(
-                                                                    "最近转写  {:.2} 秒\n{value}",
-                                                                    started.elapsed().as_secs_f64()
-                                                                ),
-                                                                Err(error) => format!("{error:#}"),
-                                                            });
-                                                    });
-                                                })
-                                                .child(control().child(text("测试转写"))),
-                                        ),
-                                )
-                                .child(when(
-                                    move || !result.get().is_empty(),
-                                    move || {
-                                        view()
-                                            .p_2()
-                                            .rounded_md()
-                                            .bg(rgb(0xeaf2ef))
-                                            .child(text(move || result.get()))
-                                    },
-                                )),
-                        ),
-                ),
-        )
-        .child(rule())
-        .child(
-            view()
                 .gap_2()
+                .flex_wrap()
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(heading("心跳与连接", 22.0))
-                        .child(
-                            text("最近 5 分钟 · 每 5 秒采样")
-                                .text_size(px(12.0))
-                                .text_color(rgb(MUTED)),
-                        ),
-                )
-                .child(text(move || heartbeat_summary(&model.get().latency)).text_color(rgb(MUTED)))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            view()
-                                .w(px(58.0))
-                                .h(px(110.0))
-                                .justify_between()
-                                .items_end()
-                                .child(
-                                    text(move || {
-                                        format!("{:.0} ms", chart_max(&model.get().latency))
-                                    })
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED)),
-                                )
-                                .child(
-                                    text(move || {
-                                        format!("{:.0} ms", chart_max(&model.get().latency) / 2.0)
-                                    })
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED)),
-                                )
-                                .child(text("0 ms").text_size(px(11.0)).text_color(rgb(MUTED))),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .on_layout(move |area: &Bounds<Points>| {
-                                    if chart_width.get() != area.size.width.0 {
-                                        chart_width.set(area.size.width.0);
-                                    }
-                                })
-                                .child(
-                                    canvas(move || {
-                                        heartbeat(&model.get().latency, chart_width.get())
-                                    })
-                                    .w_full()
-                                    .h(px(110.0)),
-                                ),
-                        ),
+                    button()
+                        .disabled(move || busy.get())
+                        .on_press(move || {
+                            busy.set(true);
+                            result.set("正在检查服务…".into());
+                            let pending = health.clone();
+                            let target = asr::Target {
+                                provider: provider.get(),
+                                endpoint: endpoint.get(),
+                                api_key: api_key.get(),
+                            };
+                            std::thread::spawn(move || {
+                                let message = tokio::runtime::Runtime::new()
+                                    .map_err(anyhow::Error::from)
+                                    .and_then(|runtime| runtime.block_on(asr::check(&target)));
+                                *pending.lock().unwrap() =
+                                    Some(message.unwrap_or_else(|error| format!("{error:#}")));
+                            });
+                        })
+                        .child(control().child(text("检查服务"))),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .justify_between()
-                        .pl(px(66.0))
-                        .child(text("5 分钟前").text_size(px(11.0)).text_color(rgb(MUTED)))
-                        .child(text("现在").text_size(px(11.0)).text_color(rgb(MUTED))),
-                ),
-        )
-        .child(rule())
-        .child(
-            view()
-                .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .child(heading("系统扩展", 22.0))
-                        .child(
-                            text("systemextensionsctl list")
-                                .text_size(px(12.0))
-                                .text_color(rgb(MUTED)),
-                        )
-                        .child(view().flex_1())
-                        .child(
-                            button()
-                                .on_press(move || {
-                                    extensions.set(desktop::driver_diagnostics());
-                                })
-                                .child(control().child(text("刷新"))),
-                        )
-                        .child(
-                            button()
-                                .on_press(move || {
-                                    let listing = extensions.get();
-                                    spawn(async move {
-                                        let _ = desktop::copy(&listing);
+                    button()
+                        .disabled(move || busy.get() || model.get().audio.is_none())
+                        .on_press(move || {
+                            let Some(audio) = model.get().audio else {
+                                return;
+                            };
+                            busy.set(true);
+                            result.set("正在测试转写…".into());
+                            let pending = pending.clone();
+                            let target = asr::Target {
+                                provider: provider.get(),
+                                endpoint: endpoint.get(),
+                                api_key: api_key.get(),
+                            };
+                            let language = language.get();
+                            std::thread::spawn(move || {
+                                let started = std::time::Instant::now();
+                                let model_id = std::env::var("WAVE_ASR_MODEL").ok();
+                                let message = tokio::runtime::Runtime::new()
+                                    .map_err(anyhow::Error::from)
+                                    .and_then(|runtime| {
+                                        runtime.block_on(asr::transcribe(
+                                            &target,
+                                            model_id.as_deref(),
+                                            &language,
+                                            &audio.path,
+                                        ))
                                     });
-                                })
-                                .child(control().child(text("复制"))),
-                        ),
-                )
-                .child(
-                    text(move || extensions.get())
-                        .text_size(px(12.0))
-                        .text_color(rgb(MUTED)),
+                                *pending.lock().unwrap() = Some(match message {
+                                    Ok(value) => format!(
+                                        "最近转写  {:.2} 秒\n{value}",
+                                        started.elapsed().as_secs_f64()
+                                    ),
+                                    Err(error) => format!("{error:#}"),
+                                });
+                            });
+                        })
+                        .child(control().child(text("测试转写"))),
                 ),
         )
-}
-
-const MONITOR_WIDTH: f32 = 500.0;
-const PHOTO_WIDTH: f32 = 500.0;
-const PHOTO_LEFT: f32 = 0.0;
-const PHOTO_TOP: f32 = 42.0;
-
-fn controller_monitor(model: Signal<ViewState>) -> impl IntoElement {
-    let scale = signal(1.0_f32);
-    let scaled = move |value| px(value * scale.get());
-    view()
-        .w_full()
-        .items_center()
-        .on_layout(move |area: &Bounds<Points>| {
-            let factor = (area.size.width.0 / MONITOR_WIDTH).clamp(0.3, 1.0);
-            if factor != scale.get() {
-                scale.set(factor);
-            }
-        })
-        .child(
-            view()
-                .relative()
-                .w(move || scaled(MONITOR_WIDTH))
-                .h(move || scaled(326.0))
-                .child(
-                    view()
-                        .absolute()
-                        .left(move || scaled(PHOTO_LEFT))
-                        .top(move || scaled(PHOTO_TOP))
-                        .w(move || scaled(PHOTO_WIDTH))
-                        .h(move || scaled(PHOTO_WIDTH / 2.0))
-                        .child(controller_image().w_full().h_full()),
-                )
-                .child(
-                    canvas(move || input_overlay(&model.get(), scale.get()))
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(0.0))
-                        .w_full()
-                        .h_full(),
-                )
-                .child(
-                    view()
-                        .absolute()
-                        .top(px(0.0))
-                        .left(move || scaled(18.0))
-                        .child(
-                            text(move || {
-                                let left = model.get().triggers[0];
-                                format!("L2  {:.0}% · {left}/255", f32::from(left) / 2.55)
-                            })
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD),
-                        ),
-                )
-                .child(
-                    view()
-                        .absolute()
-                        .top(px(0.0))
-                        .right(move || scaled(18.0))
-                        .child(
-                            text(move || {
-                                let right = model.get().triggers[1];
-                                format!("R2  {:.0}% · {right}/255", f32::from(right) / 2.55)
-                            })
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD),
-                        ),
-                )
-                .child(stick_label(model, scale, 0, 115.0, "左摇杆"))
-                .child(stick_label(model, scale, 2, 310.0, "右摇杆")),
-        )
-}
-
-fn stick_label(
-    model: Signal<ViewState>,
-    scale: Signal<f32>,
-    index: usize,
-    left: f32,
-    label: &'static str,
-) -> impl IntoElement {
-    view()
-        .absolute()
-        .left(move || px(left * scale.get()))
-        .top(move || px(282.0 * scale.get()))
-        .gap_1()
-        .child(heading(label, 13.0))
-        .child(
-            text(move || {
-                let axes = model.get().axes;
-                format!(
-                    "X {:+.2}   Y {:+.2}",
-                    axes[index] as f32 / 32768.0,
-                    axes[index + 1] as f32 / 32768.0
-                )
+        .child(when(
+            move || !result.get().is_empty(),
+            move || {
+                view()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(0xeaf2ef))
+                    .child(text(move || result.get()))
+            },
+        ))
+        .child(dynamic(move || {
+            model.get().audio.map(|audio| {
+                let folder = audio.path.parent().map(std::path::Path::to_path_buf);
+                let recording = audio.path;
+                view()
+                    .gap_2()
+                    .pt_2()
+                    .child(
+                        text(format!("最近一次录音  {:.2} 秒 · 16kHz WAV", audio.seconds))
+                            .text_color(rgb(MUTED)),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                button()
+                                    .on_press(move || {
+                                        let path = recording.clone();
+                                        spawn(async move {
+                                            let _ = open_path(path).await;
+                                        });
+                                    })
+                                    .child(control().child(text("播放录音"))),
+                            )
+                            .child(
+                                button()
+                                    .on_press(move || {
+                                        if let Some(path) = folder.clone() {
+                                            spawn(async move {
+                                                let _ = open_path(path).await;
+                                            });
+                                        }
+                                    })
+                                    .child(control().child(text("打开位置"))),
+                            ),
+                    )
             })
-            .text_size(px(12.0))
-            .text_color(rgb(MUTED)),
-        )
-}
-
-fn chart_max(values: &[Option<f64>]) -> f64 {
-    let peak = values.iter().flatten().copied().fold(10.0, f64::max);
-    (peak / 10.0).ceil() * 10.0
-}
-
-fn heartbeat_summary(values: &[Option<f64>]) -> String {
-    if values.is_empty() {
-        return "等待心跳样本".into();
-    }
-    let mut received: Vec<f64> = values.iter().flatten().copied().collect();
-    received.sort_by(f64::total_cmp);
-    let median = if received.is_empty() {
-        "—".into()
-    } else {
-        let middle = (received[received.len() / 2] + received[(received.len() - 1) / 2]) / 2.0;
-        format!("{middle:.1} ms")
-    };
-    let current = values
-        .last()
-        .copied()
-        .flatten()
-        .map(|sample| format!("{sample:.1} ms"))
-        .unwrap_or_else(|| "超时".into());
-    format!(
-        "当前 {current}    中位数 {median}    超时 {} 次",
-        values.len() - received.len()
-    )
-}
-
-fn heartbeat(values: &[Option<f64>], width: f32) -> Painter {
-    let maximum = chart_max(values) as f32;
-    let end = (width - 4.0).max(4.0);
-    let mut drawing = Painter::new().stroke_style(rgb(RULE)).line_width(1.0);
-    for y in [7.0, 55.0, 103.0] {
-        drawing = drawing
-            .begin_path()
-            .move_to(4.0, y)
-            .line_to(end, y)
-            .stroke();
-    }
-    let mut previous = None;
-    for (index, value) in values.iter().enumerate() {
-        let slot = 60 - values.len() + index;
-        let x = 4.0 + slot as f32 * (end - 4.0) / 59.0;
-        if let Some(value) = value {
-            let y = 103.0 - *value as f32 / maximum * 96.0;
-            if let Some((px, py)) = previous {
-                drawing = drawing
-                    .stroke_style(rgb(MINT))
-                    .line_width(1.5)
-                    .begin_path()
-                    .move_to(px, py)
-                    .line_to(x, y)
-                    .stroke();
-            }
-            drawing = drawing
-                .fill_style(rgb(MINT))
-                .begin_path()
-                .arc(x, y, px(2.0), 0.0, std::f32::consts::TAU)
-                .fill();
-            previous = Some((x, y));
-        } else {
-            previous = None;
-            drawing = drawing
-                .stroke_style(rgb(0xb77722))
-                .line_width(1.0)
-                .begin_path()
-                .move_to(x, 7.0)
-                .line_to(x, 103.0)
-                .stroke();
-        }
-    }
-    drawing
-}
-
-fn input_overlay(state: &ViewState, view_scale: f32) -> Painter {
-    let mut drawing = Painter::new()
-        .scale(view_scale, view_scale)
-        .stroke_style(rgb(0x72978c))
-        .line_width(1.0)
-        .begin_path()
-        .move_to(55.0, 22.0)
-        .line_to(96.0, 22.0)
-        .line_to(126.0, 49.0)
-        .move_to(445.0, 22.0)
-        .line_to(404.0, 22.0)
-        .line_to(374.0, 49.0)
-        .move_to(137.0, 274.0)
-        .line_to(183.0, 186.0)
-        .move_to(349.0, 274.0)
-        .line_to(316.0, 186.0)
-        .stroke();
-    for (value, x) in [(state.triggers[0], 30.0), (state.triggers[1], 470.0)] {
-        let height = f32::from(value) / 255.0 * 42.0;
-        drawing = drawing
-            .stroke_style(rgb(0xc1d9cf))
-            .line_width(7.0)
-            .begin_path()
-            .move_to(x, 26.0)
-            .line_to(x, 68.0)
-            .stroke()
-            .stroke_style(rgb(MINT))
-            .begin_path()
-            .move_to(x, 68.0)
-            .line_to(x, 68.0 - height)
-            .stroke();
-    }
-    let scale = PHOTO_WIDTH / 1774.0;
-    let left = PHOTO_LEFT;
-    let top = PHOTO_TOP;
-    for (name, x, y, radius) in [
-        ("a", 1278.0, 330.0, 45.0),
-        ("b", 1368.0, 239.0, 45.0),
-        ("x", 1187.0, 239.0, 45.0),
-        ("y", 1275.0, 147.0, 45.0),
-        ("dpad_up", 497.0, 172.0, 36.0),
-        ("dpad_down", 497.0, 313.0, 36.0),
-        ("dpad_left", 421.0, 242.0, 36.0),
-        ("dpad_right", 574.0, 242.0, 36.0),
-        ("assistant", 787.0, 240.0, 28.0),
-        ("options", 725.0, 142.0, 25.0),
-        ("menu", 1048.0, 142.0, 25.0),
-        ("capture", 986.0, 240.0, 28.0),
-        ("stadia", 887.0, 427.0, 46.0),
-        ("l1", 482.0, 28.0, 25.0),
-        ("r1", 1290.0, 28.0, 25.0),
-        ("l3", 668.0, 426.0, 76.0),
-        ("r3", 1100.0, 426.0, 76.0),
-    ] {
-        if state
-            .held
-            .iter()
-            .any(|held| held.eq_ignore_ascii_case(name))
-        {
-            drawing = drawing
-                .stroke_style(rgb(0x21ad89))
-                .line_width(3.0)
-                .begin_path()
-                .arc(
-                    left + x * scale,
-                    top + y * scale,
-                    px(radius * scale),
-                    0.0,
-                    std::f32::consts::TAU,
-                )
-                .stroke();
-        }
-    }
-    for (index, center) in [(0, 668.0), (2, 1100.0)] {
-        let cx = left + center * scale;
-        let cy = top + 426.0 * scale;
-        let x = cx + state.axes[index] as f32 / 32768.0 * 21.0;
-        // The controller reports positive Y up, while the canvas grows downward.
-        let y = cy - state.axes[index + 1] as f32 / 32768.0 * 21.0;
-        drawing = drawing
-            .stroke_style(rgb(0xffffff))
-            .line_width(2.2)
-            .begin_path()
-            .move_to(cx, cy)
-            .line_to(x, y)
-            .stroke()
-            .fill_style(rgb(0xffffff))
-            .begin_path()
-            .arc(x, y, px(3.0), 0.0, std::f32::consts::TAU)
-            .fill();
-    }
-    drawing
+        }))
 }
 
 fn node_icon(laptop: bool) -> impl IntoElement {
@@ -1810,19 +1180,12 @@ pub(crate) fn nav_icon(index: usize, selected: bool) -> impl IntoElement {
             .line_to(4.0, 5.0)
             .line_to(7.0, 5.0)
             .line_to(8.0, 2.0),
-        4 => drawing
+        _ => drawing
             .arc(10.0, 10.0, px(8.0), 0.0, std::f32::consts::TAU)
             .move_to(10.0, 9.0)
             .line_to(10.0, 14.0)
             .move_to(10.0, 6.0)
             .line_to(10.0, 7.0),
-        _ => drawing
-            .move_to(1.0, 10.0)
-            .line_to(5.0, 10.0)
-            .line_to(8.0, 4.0)
-            .line_to(11.0, 16.0)
-            .line_to(14.0, 10.0)
-            .line_to(19.0, 10.0),
     };
     canvas(drawing.stroke()).w(px(20.0)).h(px(20.0)).flex_none()
 }

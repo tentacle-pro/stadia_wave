@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/bridge", "apps/companion", "crates/protocol", "crates/behavior"]
+members = ["apps/bridge", "apps/companion", "crates/adapter", "crates/protocol", "crates/behavior"]
 resolver = "2"
 
 [workspace.package]
@@ -22,5 +22,6 @@ directories = "6"
 sha2 = "0.10"
 hex = "0.4"
 wave-protocol = { path = "crates/protocol" }
+wave-adapter = { path = "crates/adapter" }
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

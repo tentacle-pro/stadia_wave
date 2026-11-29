@@ -2,7 +2,6 @@ mod asr;
 mod behaviors;
 mod desktop;
 mod dictation;
-mod local_bridge;
 mod mapping;
 mod mapping_page;
 pub mod network;
@@ -62,11 +61,11 @@ pub fn App() -> impl IntoElement {
         mapping::pause(true);
         let (done, result) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
-            let _ = done.send(local_bridge::stop());
+            let _ = done.send(wave_adapter::return_to_gamepad_mode());
         });
         match result.await {
             Ok(Ok(())) => {}
-            result => log::warn!("Could not stop the local Bridge on quit: {result:?}"),
+            result => log::warn!("Could not return USB adapter to Gamepad mode on quit: {result:?}"),
         }
     });
     let show_window = main_window.clone();
@@ -134,9 +133,6 @@ pub fn App() -> impl IntoElement {
     let dictation_notice = signal(String::new());
     let poll = dictation.clone();
     let model = signal(network::ViewState::default());
-    let selected = signal(Storage::get_item("bridge.selected").unwrap_or_default());
-    let auto_connect = signal(Storage::get_item("bridge.autoconnect").as_deref() == Some("true"));
-    let reconnect = worker.commands.clone();
     let shared = worker.state;
     mapping::start(shared.clone(), dictation.clone());
     set_interval(Duration::from_millis(150), move || {
@@ -145,17 +141,6 @@ pub fn App() -> impl IntoElement {
             let (draft, notice) = poll.update_desktop(view.active_bridge.as_deref());
             (view.clone(), draft, notice)
         };
-        if auto_connect.get()
-            && let Some(bridge) = next
-                .bridges
-                .iter()
-                .find(|bridge| bridge.id == selected.get())
-        {
-            let _ = reconnect.send(network::Command::Restore {
-                bridge: bridge.clone(),
-            });
-            auto_connect.set(false);
-        }
         let draft_value = draft
             .as_ref()
             .map(|draft| draft.text.as_str())
@@ -180,8 +165,7 @@ pub fn App() -> impl IntoElement {
             model.set(next);
         }
     });
-    let bridge_commands = worker.commands.clone();
-    let rumble = worker.commands.clone();
+    let adapter_commands = worker.commands.clone();
     view()
         .flex_1()
         .bg(rgb(pages::SURFACE))
@@ -313,7 +297,7 @@ pub fn App() -> impl IntoElement {
                                 ),
                         )
                         .children(
-                            ["概览", "按键映射", "设置", "诊断", "关于"]
+                            ["概览", "按键映射", "设置", "关于"]
                                 .into_iter()
                                 .enumerate()
                                 .map(|(index, label)| {
@@ -371,7 +355,7 @@ pub fn App() -> impl IntoElement {
                                                 mapping_notice
                                                     .set("请先保存或放弃修改，再切换页面。".into());
                                             } else {
-                                                page.set(4);
+                                                page.set(3);
                                             }
                                         })
                                         .child(
@@ -389,16 +373,7 @@ pub fn App() -> impl IntoElement {
                             .child(when(
                                 move || page.get() == 0,
                                 move || {
-                                    pages::overview(
-                                        model,
-                                        endpoint,
-                                        pages::bridge_connections(
-                                            model,
-                                            selected,
-                                            auto_connect,
-                                            bridge_commands.clone(),
-                                        ),
-                                    )
+                                    pages::overview(model, endpoint, adapter_commands.clone())
                                 },
                             ))
                             .child(when(
@@ -423,23 +398,18 @@ pub fn App() -> impl IntoElement {
                                             language,
                                             dictation.clone(),
                                         ))
+                                        .child(pages::rule())
+                                        .child(pages::asr_test(
+                                            model,
+                                            provider,
+                                            endpoint,
+                                            api_key,
+                                            language,
+                                        ))
                                 },
                             ))
                             .child(when(
                                 move || page.get() == 3,
-                                move || {
-                                    pages::diagnostics(
-                                        model,
-                                        provider,
-                                        endpoint,
-                                        api_key,
-                                        language,
-                                        rumble.clone(),
-                                    )
-                                },
-                            ))
-                            .child(when(
-                                move || page.get() == 4,
                                 move || pages::about(about_mark.clone(), update_notice),
                             )),
                     ),

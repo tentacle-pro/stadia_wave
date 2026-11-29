@@ -1,0 +1,201 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, Stream};
+
+const TARGET_SAMPLE_RATE: u32 = 16_000;
+const MAX_RECORDING_SECS: f64 = 60.0;
+
+pub struct ActiveRecording {
+    _stream: Stream,
+    samples: Arc<Mutex<Vec<f32>>>,
+    source_rate: u32,
+    started_at: Instant,
+    device_name: String,
+}
+
+impl ActiveRecording {
+    /// Start capturing audio from the `StadiaWave Mic` UAC input device
+    /// (falling back to the system default input device if not found).
+    pub fn start() -> Result<Self> {
+        let host = cpal::default_host();
+        let device = host
+            .input_devices()
+            .ok()
+            .and_then(|mut devs| {
+                devs.find(|d| {
+                    d.name()
+                        .map(|n| n.to_ascii_lowercase().contains("stadiawave"))
+                        .unwrap_or(false)
+                })
+            })
+            .or_else(|| host.default_input_device())
+            .context("未找到可用的音频输入设备（请确认 StadiaWave Mic 已连接）")?;
+
+        let device_name = device.name().unwrap_or_else(|_| "Unknown Mic".to_owned());
+        let supported = device
+            .default_input_config()
+            .context("获取 StadiaWave Mic 默认录音格式失败")?;
+        let source_rate = supported.sample_rate().0;
+        let channels = supported.channels() as usize;
+        let sample_format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.into();
+
+        let samples: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(
+            (source_rate as usize) * 8,
+        )));
+        let max_samples = (source_rate as f64 * MAX_RECORDING_SECS) as usize;
+        let buf = samples.clone();
+
+        let err_fn = |err| log::warn!("StadiaWave Mic capture error: {err}");
+
+        let stream = match sample_format {
+            SampleFormat::F32 => device.build_input_stream(
+                &config,
+                move |data: &[f32], _| push_downmixed(&buf, data, channels, max_samples, |s| s),
+                err_fn,
+                None,
+            )?,
+            SampleFormat::I16 => device.build_input_stream(
+                &config,
+                move |data: &[i16], _| {
+                    push_downmixed(&buf, data, channels, max_samples, |s| {
+                        s as f32 / 32768.0
+                    })
+                },
+                err_fn,
+                None,
+            )?,
+            SampleFormat::U16 => device.build_input_stream(
+                &config,
+                move |data: &[u16], _| {
+                    push_downmixed(&buf, data, channels, max_samples, |s| {
+                        (s as f32 - 32768.0) / 32768.0
+                    })
+                },
+                err_fn,
+                None,
+            )?,
+            other => bail!("不支持的音频采样格式: {other:?}"),
+        };
+
+        stream.play().context("启动 StadiaWave Mic 录音流失败")?;
+        log::info!(
+            "Started local mic recording on '{}' ({} Hz, {} ch)",
+            device_name,
+            source_rate,
+            channels
+        );
+
+        Ok(Self {
+            _stream: stream,
+            samples,
+            source_rate,
+            started_at: Instant::now(),
+            device_name,
+        })
+    }
+
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
+    /// Stop capturing, resample to 16 kHz mono 16-bit PCM WAV, and save under `dir`.
+    pub fn stop_and_save(self, dir: &Path, recording_id: &str) -> Result<(PathBuf, f64)> {
+        drop(self._stream);
+        let raw = self.samples.lock().unwrap().clone();
+        if raw.is_empty() {
+            bail!("未采集到任何音频数据（请检查系统麦克风权限与 StadiaWave Mic）");
+        }
+        let duration_secs = raw.len() as f64 / self.source_rate as f64;
+        if duration_secs < 0.15 {
+            bail!("录音过短（{:.2} 秒）", duration_secs);
+        }
+
+        let resampled = resample_to_16k(&raw, self.source_rate);
+        fs::create_dir_all(dir)?;
+        let path = dir.join(format!("{recording_id}.wav"));
+        write_wav_16bit_mono(&path, TARGET_SAMPLE_RATE, &resampled)?;
+        log::info!(
+            "Saved local mic recording {:?} ({:.2}s, elapsed={:.2}s)",
+            path,
+            duration_secs,
+            self.started_at.elapsed().as_secs_f64()
+        );
+        Ok((path, duration_secs))
+    }
+}
+
+fn push_downmixed<T: Copy>(
+    buf: &Arc<Mutex<Vec<f32>>>,
+    data: &[T],
+    channels: usize,
+    max_samples: usize,
+    to_f32: impl Fn(T) -> f32,
+) {
+    let Ok(mut guard) = buf.lock() else { return };
+    if guard.len() >= max_samples {
+        return;
+    }
+    let ch = channels.max(1);
+    for frame in data.chunks_exact(ch) {
+        if guard.len() >= max_samples {
+            break;
+        }
+        let mut sum = 0.0f32;
+        for &s in frame {
+            sum += to_f32(s);
+        }
+        guard.push(sum / ch as f32);
+    }
+}
+
+fn resample_to_16k(input: &[f32], source_rate: u32) -> Vec<i16> {
+    if source_rate == TARGET_SAMPLE_RATE {
+        return input.iter().map(|&s| float_to_i16(s)).collect();
+    }
+    let ratio = source_rate as f64 / TARGET_SAMPLE_RATE as f64;
+    let out_len = ((input.len() as f64) / ratio).floor() as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let src_pos = i as f64 * ratio;
+        let idx = src_pos.floor() as usize;
+        let frac = (src_pos - idx as f64) as f32;
+        let s0 = input.get(idx).copied().unwrap_or(0.0);
+        let s1 = input.get(idx + 1).copied().unwrap_or(s0);
+        out.push(float_to_i16(s0 + (s1 - s0) * frac));
+    }
+    out
+}
+
+fn float_to_i16(s: f32) -> i16 {
+    (s.clamp(-1.0, 1.0) * 32767.0) as i16
+}
+
+fn write_wav_16bit_mono(path: &Path, sample_rate: u32, samples: &[i16]) -> Result<()> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let byte_rate = sample_rate * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // Mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // Block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // Bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    fs::write(path, wav).context("写入 WAV 录音文件失败")
+}

@@ -9,17 +9,17 @@
 
 | 编号 | 范围 | 验证内容 | 状态 | 关键结论 / 阻塞点 |
 | :--- | :--- | :--- | :---: | :--- |
-| **Stage-2_PoC-1** | `stage-1_firmware` + `esp32s3/stage-2_PoC-1` (`hidapi` + `nusb`) | DS4/XInput → Remote (`1209:57A2`) 唤切、17 键全量上报（含 Assistant/Capture）、震动下行、麦控切换、切回 Gamepad、双 UAC 音频共存 | `待真机验证` | 固件（Remote HID + Feature `0xF0` + Windows WinUSB Interface 5）与 Rust CLI 均已 0 警告编译通过，待刷机实测 |
+| **Stage-2_PoC-1** | `stage-1_firmware` + `esp32s3/stage-2_PoC-1` (`hidapi` + `nusb`) | DS4/XInput → Remote (`1209:57A2`) 唤切、17 键全量上报（含 Assistant/Capture）、震动下行、麦控切换、切回 Gamepad、双 UAC 音频共存 | `已通过` | 真机一次测试通过：无感切入 `1209:57A2`、100Hz 17 键与遥测、震动/麦控下行、退出自动切回 Gamepad 全部正常 |
 
 ---
 
 ## 2. 正式实施里程碑
 
-- [ ] **Step 1**：完成 `Stage-2_PoC-1`（ESP32-S3 Remote 模式描述符 + 64B 协议 + 唤切通道 + Rust CLI 双平台验证）
-- [ ] **Step 2**：实现跨平台 USB 驱动 crate（`hidapi` 发现、模式切换、100Hz 事件流、震动/麦控、本地 `StadiaWave Mic` 录音采集）
-- [ ] **Step 3**：`Wave Companion`（NSH）接入硬件直连与「手柄模式 ↔ 遥控模式」切换开关（退出自动切回 Gamepad，不写 NVS）
-- [ ] **Step 4**：衔接现有 ASR 语音草稿流（`asr.rs` / `dictation.rs`）与按键编排引擎（`mapping.rs` / `crates/behavior`）
-- [ ] **Step 5**：清理旧 `wave-bridge` / `stadiacast` 强依赖，完成 macOS 与 Windows 双平台联调验证
+- [x] **Step 1**：完成 `Stage-2_PoC-1`（ESP32-S3 Remote 模式描述符 + 64B 协议 + 唤切通道 + Rust CLI 真机验证通过）
+- [x] **Step 2**：实现跨平台 USB 驱动 crate `crates/adapter`（`hidapi` + `nusb` 发现与模式切换、100Hz 事件流、震动/麦控、本地 `cpal` `StadiaWave Mic` 16kHz WAV 录音采集）
+- [x] **Step 3**：`Wave Companion`（NSH）接入硬件直连与概览页「手柄模式 ↔ 遥控模式」切换开关（退出自动切回 Gamepad，不写 NVS）；移除独立「诊断」页，手柄测试入口放至概览页（`hardwaretester.com/gamepad`），ASR 测试迁至「设置」页
+- [x] **Step 4**：衔接现有 ASR 语音草稿流（`asr.rs` / `dictation.rs`）与按键编排引擎（`mapping.rs` / `crates/behavior`），解除 `wave-companion` 对旧 `wave-bridge` / `stadiacast` / `local_bridge` 的强依赖
+- [ ] **Step 5**：macOS 与 Windows 真机联调验证（启动 `Wave Companion` 实测模式切换、按键编排与语音转写草稿流）
 
 ---
 
