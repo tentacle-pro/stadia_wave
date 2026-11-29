@@ -1130,10 +1130,10 @@ static void usb_core1_init_task(void *arg)
 esp_err_t usb_bridge_init(void)
 {
     load_usb_mode_pref();
-    // Keep speaker ring in PSRAM (32KB), mic ring in internal SRAM (16KB) to avoid PSRAM contention during PTT
+    // Place sequential audio ring buffers in PSRAM to preserve internal SRAM for Wi-Fi, usb_hid (NVS), and opus_mic_rx
     s_spk_ring.buf = heap_caps_calloc(1, SPK_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_spk_ring.mask = SPK_RING_SIZE - 1U;
-    s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_mic_ring.mask = MIC_RING_SIZE - 1U;
     if (!s_spk_ring.buf || !s_mic_ring.buf) {
         return ESP_ERR_NO_MEM;

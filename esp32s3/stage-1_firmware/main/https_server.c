@@ -356,7 +356,8 @@ static void https_accept_task(void *arg)
         carg->client_fd = client_fd;
         carg->conf = &s_conf;
 
-        if (xTaskCreatePinnedToCore(https_conn_task, "https_conn", 8192, carg, 5, NULL, 0) != pdPASS) {
+        if (xTaskCreatePinnedToCoreWithCaps(https_conn_task, "https_conn", 8192, carg, 5, NULL, 0,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
             ESP_LOGE(TAG, "Failed to spawn https_conn task");
             free(carg);
             close(client_fd);
