@@ -602,7 +602,7 @@ static void audio_spk_tx_task(void *arg)
         .sample_rate = SAMPLE_RATE_HZ,
         .channel = 2,
         .bits_per_sample = 16,
-        .bitrate = 96000,
+        .bitrate = 80000,
         .frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS,
         .application_mode = ESP_OPUS_ENC_APPLICATION_LOWDELAY,
         .complexity = 0,
@@ -631,26 +631,26 @@ static void audio_spk_tx_task(void *arg)
     uint64_t enc_us_sum = 0;
 
     while (1) {
-        // Headset TX: maintain 60ms (3-frame) cushion locked via UAC 2.0 async feedback
+        // Headset TX: maintain 80ms (4-frame) center cushion locked via gently damped UAC 2.0 async feedback
         uint32_t used = spsc_used(&s_spk_ring);
         if (s_spk_active) {
-            int32_t err = (int32_t)(STEREO_PCM_BYTES * 3) - (int32_t)used;
-            int32_t delta = err / 4; // +/-3840B (+/-20ms) -> +/-960 (~+/-300 ppm)
-            if (delta > 8192) delta = 8192;
-            if (delta < -8192) delta = -8192;
+            int32_t err = (int32_t)(STEREO_PCM_BYTES * 4) - (int32_t)used;
+            int32_t delta = err / 32; // gentle damping to avoid CoreAudio PLL hunting
+            if (delta > 1024) delta = 1024;   // ~+325 ppm max
+            if (delta < -1024) delta = -1024; // ~-325 ppm min
             tud_audio_n_fb_set(0, (uint32_t)((int32_t)(48U << 16) + delta));
         }
 
         if (!s_spk_primed) {
-            if (used >= STEREO_PCM_BYTES * 3) {
+            if (used >= STEREO_PCM_BYTES * 4) {
                 s_spk_primed = true;
             }
         }
         if (s_spk_primed) {
             // Never encode 2 frames in one 20ms tick (prevents CPU overload spiral).
-            // If backlog ever exceeds 7 frames (e.g. during boot), discard stale excess to stay at 3 frames.
-            if (used >= STEREO_PCM_BYTES * 7) {
-                uint32_t excess = used - (STEREO_PCM_BYTES * 3);
+            // If backlog ever exceeds 7.5 frames, discard stale excess back to 4 frames.
+            if (used >= STEREO_PCM_BYTES * 7 + (STEREO_PCM_BYTES / 2)) {
+                uint32_t excess = used - (STEREO_PCM_BYTES * 4);
                 excess &= ~3U;
                 s_spk_ring.rd += excess;
                 spk_catchup++;
