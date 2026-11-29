@@ -75,6 +75,7 @@ pub enum Command {
         duration_ms: u16,
     },
     TriggerBleProv,
+    Shutdown(tokio::sync::oneshot::Sender<()>),
 }
 
 pub struct Worker {
@@ -244,6 +245,28 @@ fn run_usb_worker(
                         };
                         state.lock().unwrap().command_result = msg;
                     }
+                }
+                Command::Shutdown(ack) => {
+                    if let Some((rec_id, rec)) = active_rec.take() {
+                        drop(rec);
+                        if let Some(d) = &dictation {
+                            d.recording_cancelled(&rec_id);
+                        }
+                    }
+                    crate::mapping::release();
+                    if let Some(remote) = conn.take() {
+                        let res = remote.return_to_gamepad();
+                        log::info!("Shutdown: sent CMD_RETURN_GAMEPAD on open handle: {res:?}");
+                        std::thread::sleep(Duration::from_millis(150));
+                        drop(remote);
+                    } else if let Ok(Some(remote)) = RemoteConnection::open(&mut api) {
+                        let res = remote.return_to_gamepad();
+                        log::info!("Shutdown: opened Remote handle & sent CMD_RETURN_GAMEPAD: {res:?}");
+                        std::thread::sleep(Duration::from_millis(150));
+                        drop(remote);
+                    }
+                    let _ = ack.send(());
+                    return;
                 }
             }
         }

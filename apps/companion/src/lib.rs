@@ -57,17 +57,6 @@ pub fn App() -> impl IntoElement {
         }
     });
     effect(move || desktop::set_dock_visible(dock_visible.get()));
-    on_app_quit(|| async {
-        mapping::pause(true);
-        let (done, result) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = done.send(wave_adapter::return_to_gamepad_mode());
-        });
-        match result.await {
-            Ok(Ok(())) => {}
-            result => log::warn!("Could not return USB adapter to Gamepad mode on quit: {result:?}"),
-        }
-    });
     let show_window = main_window.clone();
     let tray_png =
         base64::engine::general_purpose::STANDARD.encode(include_bytes!("../assets/menubar.png"));
@@ -128,6 +117,17 @@ pub fn App() -> impl IntoElement {
         language.get(),
     );
     let worker = network::start_for_desktop(Some(dictation.clone()));
+    let shutdown_tx = worker.commands.clone();
+    on_app_quit(move || {
+        let tx = shutdown_tx.clone();
+        async move {
+            mapping::pause(true);
+            let (done, rx) = tokio::sync::oneshot::channel();
+            if tx.send(network::Command::Shutdown(done)).is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(1), rx).await;
+            }
+        }
+    });
     let panel = signal(None::<(String, dictation::Phase, Option<String>)>);
     let draft_text = signal(String::new());
     let dictation_notice = signal(String::new());
