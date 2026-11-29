@@ -63,6 +63,8 @@ static volatile int s_mic_mute_frames = 0;
 static volatile bool s_spk_muted = false;
 static volatile int32_t s_spk_gain_q15 = 32768; // 0 dB (1.0x) default
 static volatile uint32_t s_spk_rb_drops = 0;
+static volatile uint32_t s_uac_rx_gaps = 0;
+static volatile uint32_t s_uac_rx_odd = 0;
 
 void usb_bridge_notify_mic_start(void)
 {
@@ -238,6 +240,15 @@ static void uac_set_volume_cb(uint32_t volume, void *cb_ctx)
 static esp_err_t uac_output_cb(uint8_t *buf, size_t len, void *cb_ctx)
 {
     (void)cb_ctx;
+    static int64_t last_rx_us = 0;
+    int64_t now_us = esp_timer_get_time();
+    if (last_rx_us > 0 && (now_us - last_rx_us) > 3000) {
+        s_uac_rx_gaps++;
+    }
+    last_rx_us = now_us;
+    if (len != 192) {
+        s_uac_rx_odd++;
+    }
     if (s_spk_rb && len > 0) {
         if (xRingbufferSend(s_spk_rb, buf, len, 0) != pdTRUE) {
             s_spk_rb_drops++;
@@ -330,10 +341,10 @@ static void audio_duplex_task(void *arg)
         .sample_rate = SAMPLE_RATE_HZ,
         .channel = 1,
         .bits_per_sample = 16,
-        .bitrate = 64000,
+        .bitrate = 96000,
         .frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS,
-        .application_mode = ESP_OPUS_ENC_APPLICATION_LOWDELAY,
-        .complexity = 0,
+        .application_mode = ESP_OPUS_ENC_APPLICATION_AUDIO,
+        .complexity = 2,
         .enable_fec = false,
         .enable_dtx = false,
         .enable_vbr = false,
@@ -366,7 +377,7 @@ static void audio_duplex_task(void *arg)
     TickType_t last_wake = xTaskGetTickCount();
     uint32_t slot = 0;
     uint32_t spk_ts = 0;
-    uint32_t mic_ok = 0, mic_err = 0, spk_tx = 0, mic_queued = 0, spk_reprime = 0;
+    uint32_t mic_ok = 0, mic_err = 0, spk_tx = 0, mic_queued = 0, spk_reprime = 0, spk_catchup = 0;
     uint64_t enc_us_sum = 0, dec_us_sum = 0;
 
     while (1) {
@@ -382,6 +393,7 @@ static void audio_duplex_task(void *arg)
             }
             if (s_spk_primed) {
                 int max_frames = (used >= STEREO_PCM_BYTES * 5) ? 2 : 1;
+                if (max_frames == 2) spk_catchup++;
                 int sent_this_tick = 0;
                 while (sent_this_tick < max_frames) {
                     while (spk_acc < STEREO_PCM_BYTES) {
@@ -458,10 +470,16 @@ static void audio_duplex_task(void *arg)
         slot++;
         if ((slot % 250) == 0) {
             uint32_t drops = s_spk_rb_drops;
+            uint32_t gaps = s_uac_rx_gaps;
+            uint32_t odd = s_uac_rx_odd;
             s_spk_rb_drops = 0;
-            if (drops > 0 || spk_reprime > 0) {
-                ESP_LOGW(TAG, "Audio glitch 5s: spk_rb_drops=%lu, spk_reprime=%lu",
-                         (unsigned long)drops, (unsigned long)spk_reprime);
+            s_uac_rx_gaps = 0;
+            s_uac_rx_odd = 0;
+            if (drops > 0 || spk_reprime > 0 || gaps > 0 || odd > 0 || spk_catchup > 0) {
+                ESP_LOGW(TAG, "Audio glitch 5s: rb_drops=%lu, reprime=%lu, catchup=%lu, uac_gaps=%lu, uac_odd=%lu (enc=%.1fms)",
+                         (unsigned long)drops, (unsigned long)spk_reprime, (unsigned long)spk_catchup,
+                         (unsigned long)gaps, (unsigned long)odd,
+                         spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0);
             }
             if (mic_ok > 0 || mic_err > 0 || spk_tx > 0) {
                 ESP_LOGD(TAG, "Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
@@ -471,7 +489,7 @@ static void audio_duplex_task(void *arg)
                          mic_ok ? (double)dec_us_sum / mic_ok / 1000.0 : 0.0,
                          (unsigned long)mic_err);
             }
-            spk_tx = mic_ok = mic_err = spk_reprime = 0;
+            spk_tx = mic_ok = mic_err = spk_reprime = spk_catchup = 0;
             enc_us_sum = dec_us_sum = 0;
         }
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(20));

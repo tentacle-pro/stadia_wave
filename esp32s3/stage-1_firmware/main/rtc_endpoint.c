@@ -651,6 +651,8 @@ static void rtc_endpoint_task(void *arg)
     s_udp_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     struct timeval tv = {.tv_sec = 0, .tv_usec = 20000};
     setsockopt(s_udp_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    int tos = 0xB8; // DSCP EF -> Wi-Fi WMM AC_VO (Voice highest priority)
+    setsockopt(s_udp_fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 
     struct sockaddr_in bind_addr = {
         .sin_family = AF_INET,

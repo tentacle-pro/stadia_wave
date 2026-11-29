@@ -72,6 +72,7 @@ esp_err_t wifi_ap_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
+    esp_wifi_set_ps(WIFI_PS_NONE);
 
     ESP_LOGI(TAG, "SoftAP started: SSID='%s', PASS='%s', CH=%d",
              s_softap_ssid, STADIA_SOFTAP_PASS, STADIA_SOFTAP_CHANNEL);
