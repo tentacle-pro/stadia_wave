@@ -19,6 +19,7 @@ ll /dev/cu.*
 - 具体开发过程见官方入门文档
 > https://docs.espressif.com/projects/esp-idf/zh_CN/stable/esp32s3/get-started/linux-macos-start-project.html
 
+source ../prepare_runtime.sh
 idf.py set-target esp32s3
 idf.py menuconfig
 idf.py build
