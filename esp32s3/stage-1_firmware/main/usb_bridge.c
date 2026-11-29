@@ -62,6 +62,7 @@ static volatile bool s_spk_primed = false;
 static volatile int s_mic_mute_frames = 0;
 static volatile bool s_spk_muted = false;
 static volatile int32_t s_spk_gain_q15 = 32768; // 0 dB (1.0x) default
+static volatile uint32_t s_spk_rb_drops = 0;
 
 void usb_bridge_notify_mic_start(void)
 {
@@ -238,7 +239,9 @@ static esp_err_t uac_output_cb(uint8_t *buf, size_t len, void *cb_ctx)
 {
     (void)cb_ctx;
     if (s_spk_rb && len > 0) {
-        xRingbufferSend(s_spk_rb, buf, len, 0);
+        if (xRingbufferSend(s_spk_rb, buf, len, 0) != pdTRUE) {
+            s_spk_rb_drops++;
+        }
     }
     return ESP_OK;
 }
@@ -363,22 +366,24 @@ static void audio_duplex_task(void *arg)
     TickType_t last_wake = xTaskGetTickCount();
     uint32_t slot = 0;
     uint32_t spk_ts = 0;
-    uint32_t mic_ok = 0, mic_err = 0, spk_tx = 0, mic_queued = 0;
+    uint32_t mic_ok = 0, mic_err = 0, spk_tx = 0, mic_queued = 0, spk_reprime = 0;
     uint64_t enc_us_sum = 0, dec_us_sum = 0;
 
     while (1) {
-        // 1. Headset TX: 60ms pre-buffer, drain up to 2 frames per wake so wrap/drift never stalls
+        // 1. Headset TX: maintain 60ms (3-frame) cushion; send 1 frame per 20ms tick normally,
+        //    and only send a 2nd catch-up frame if backlog reaches >= 100ms (5 frames) from clock drift.
         if (s_spk_rb) {
+            size_t free_sp = xRingbufferGetCurFreeSize(s_spk_rb);
+            size_t used = (STEREO_PCM_BYTES * 8) - free_sp;
             if (!s_spk_primed) {
-                size_t free_sp = xRingbufferGetCurFreeSize(s_spk_rb);
-                size_t used = (STEREO_PCM_BYTES * 8) - free_sp;
                 if (used >= STEREO_PCM_BYTES * 3) {
                     s_spk_primed = true;
                 }
             }
             if (s_spk_primed) {
+                int max_frames = (used >= STEREO_PCM_BYTES * 5) ? 2 : 1;
                 int sent_this_tick = 0;
-                while (sent_this_tick < 2) {
+                while (sent_this_tick < max_frames) {
                     while (spk_acc < STEREO_PCM_BYTES) {
                         size_t got = 0;
                         uint8_t *item = xRingbufferReceiveUpTo(s_spk_rb, &got, 0, STEREO_PCM_BYTES - spk_acc);
@@ -392,6 +397,7 @@ static void audio_duplex_task(void *arg)
                     if (spk_acc < STEREO_PCM_BYTES) {
                         if (spk_acc == 0 && sent_this_tick == 0) {
                             s_spk_primed = false;
+                            spk_reprime++;
                         }
                         break;
                     }
@@ -450,14 +456,22 @@ static void audio_duplex_task(void *arg)
         }
 
         slot++;
-        if ((slot % 250) == 0 && (mic_ok > 0 || mic_err > 0 || spk_tx > 0)) {
-            ESP_LOGD(TAG, "Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
-                     (unsigned long)spk_tx,
-                     spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0,
-                     (unsigned long)mic_ok,
-                     mic_ok ? (double)dec_us_sum / mic_ok / 1000.0 : 0.0,
-                     (unsigned long)mic_err);
-            spk_tx = mic_ok = mic_err = 0;
+        if ((slot % 250) == 0) {
+            uint32_t drops = s_spk_rb_drops;
+            s_spk_rb_drops = 0;
+            if (drops > 0 || spk_reprime > 0) {
+                ESP_LOGW(TAG, "Audio glitch 5s: spk_rb_drops=%lu, spk_reprime=%lu",
+                         (unsigned long)drops, (unsigned long)spk_reprime);
+            }
+            if (mic_ok > 0 || mic_err > 0 || spk_tx > 0) {
+                ESP_LOGD(TAG, "Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
+                         (unsigned long)spk_tx,
+                         spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0,
+                         (unsigned long)mic_ok,
+                         mic_ok ? (double)dec_us_sum / mic_ok / 1000.0 : 0.0,
+                         (unsigned long)mic_err);
+            }
+            spk_tx = mic_ok = mic_err = spk_reprime = 0;
             enc_us_sum = dec_us_sum = 0;
         }
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(20));
