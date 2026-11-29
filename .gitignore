@@ -26,3 +26,8 @@ rustc-ice-*.txt
 
 # stadiacast captures logs
 /stadiacast-*/captures/
+
+
+# esp32 project compied files
+build/
+managed_components/
