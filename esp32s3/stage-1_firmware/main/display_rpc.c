@@ -40,6 +40,7 @@ typedef struct {
 } str_enc_t;
 
 static volatile bool s_ready = false;
+static volatile uint8_t s_mic_ctrl_mode = 2; // 0=off, 1=on, 2=auto PTT
 static uint32_t s_next_ticket = 1;
 static uint32_t s_get_state_ticket = 0;
 static display_rpc_input_cb_t s_input_cb = NULL;
@@ -363,7 +364,7 @@ static void handle_controller_to_display_notif(const uint8_t *buf, size_t len)
             bool asst_now = (m.f1 & (1U << 10)) != 0;
             bool asst_prev = (s_prev_buttons & (1U << 10)) != 0;
             s_prev_buttons = m.f1;
-            if (asst_now != asst_prev && s_ready) {
+            if (s_mic_ctrl_mode == 2 && asst_now != asst_prev && s_ready) {
                 s_mic_enabled = asst_now;
                 if (s_mic_enabled) {
                     usb_bridge_notify_mic_start();
@@ -391,12 +392,14 @@ static void handle_controller_to_display_notif(const uint8_t *buf, size_t len)
             ESP_LOGI(TAG, "Headset jack: %s (mode=%lu)",
                      s_last_input.headset_plugged ? "PLUGGED" : "UNPLUGGED",
                      (unsigned long)ac.mode);
+            if (s_input_cb) s_input_cb(&s_last_input);
         }
     } else if (variant == gotham_display_ControllerToDisplay_notification10_tag) {
         gotham_display_FloatValue fv = gotham_display_FloatValue_init_zero;
         if (pb_decode(&is, gotham_display_FloatValue_fields, &fv)) {
             s_last_input.battery_level = fv.value;
             ESP_LOGI(TAG, "Battery: %.0f%%", s_last_input.battery_level * 100.0f);
+            if (s_input_cb) s_input_cb(&s_last_input);
         }
     }
 }
@@ -497,6 +500,25 @@ esp_err_t display_rpc_start(void)
 bool display_rpc_is_ready(void)
 {
     return s_ready;
+}
+
+bool display_rpc_is_mic_active(void)
+{
+    return s_mic_enabled;
+}
+
+void display_rpc_set_mic_control_mode(uint8_t mode)
+{
+    s_mic_ctrl_mode = (mode <= 2) ? mode : 2;
+    if (!s_ready) return;
+    if (s_mic_ctrl_mode == 0) {
+        s_mic_enabled = false;
+        display_rpc_send_set_microphone(false);
+    } else if (s_mic_ctrl_mode == 1) {
+        s_mic_enabled = true;
+        usb_bridge_notify_mic_start();
+        display_rpc_send_set_microphone(true);
+    }
 }
 
 void display_rpc_set_input_cb(display_rpc_input_cb_t cb)

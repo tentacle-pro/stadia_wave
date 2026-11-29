@@ -1,4 +1,7 @@
 #include "usb_bridge.h"
+#include "ble_provisioner.h"
+#include "display_rpc.h"
+#include "game_session.h"
 #include "rtc_endpoint.h"
 
 #include <math.h>
@@ -132,6 +135,31 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(xinput_report_t) == 20, "XInput report must be 20 bytes");
 
+// StadiaWave Remote Mode Input Report payload (Report ID 0x10 prepended by tud_hid_report -> 64B total)
+typedef struct __attribute__((packed)) {
+    uint8_t proto_ver;     // 0x01
+    uint8_t seq;           // 0..255
+    uint8_t flags;         // bit0:ready, bit1:headset, bit2:mic_on, bit3:charging, bit4:rumble_ready
+    uint32_t buttons;      // Full 32-bit Stadia raw buttons (incl. Assistant bit10, Capture bit11, Stadia bit16)
+    int16_t lx;
+    int16_t ly;
+    int16_t rx;
+    int16_t ry;
+    uint8_t l2;
+    uint8_t r2;
+    uint8_t battery_pct;   // 0..100, 0xFF if unknown
+    uint8_t gamepad_mode;  // Underlying fallback gamepad mode: 0=DS4, 1=XInput
+    uint8_t reserved[44];
+} swav_remote_report_t;
+
+_Static_assert(sizeof(swav_remote_report_t) == 63, "Remote report payload must be 63 bytes");
+
+#define SWAV_CMD_ENTER_REMOTE   0x01
+#define SWAV_CMD_RETURN_GAMEPAD 0x02
+#define SWAV_CMD_RUMBLE         0x03
+#define SWAV_CMD_MIC_MODE       0x04
+#define SWAV_CMD_BLE_PROV       0x05
+
 // NVS USB mode preference: 0=Auto (DS4 default, auto-switch to XInput on Windows 0xEE), 1=Force DS4, 2=Force XInput
 #define USB_PREF_AUTO   0
 #define USB_PREF_DS4    1
@@ -151,16 +179,23 @@ static xinput_report_t s_xinput_report = {
     .msg_type = 0x00,
     .length = 0x14,
 };
+static swav_remote_report_t s_remote_report = {
+    .proto_ver = 0x01,
+    .battery_pct = 0xFF,
+};
 static usb_rumble_cb_t s_rumble_cb = NULL;
 static volatile uint8_t s_rumble_left = 0;
 static volatile uint8_t s_rumble_right = 0;
 static volatile bool s_rumble_dirty = false;
+static volatile int64_t s_rumble_stop_us = 0;
 
 static volatile uint8_t s_usb_mode_pref = USB_PREF_AUTO;
+static volatile usb_gamepad_mode_t s_last_gamepad_mode = USB_GAMEPAD_MODE_DS4;
 static volatile bool s_mode_switch_pending = false;
 static volatile usb_gamepad_mode_t s_mode_switch_target = USB_GAMEPAD_MODE_DS4;
 static volatile bool s_mode_switch_save_nvs = false;
 static volatile bool s_mode_switch_rumble = false;
+static volatile bool s_ble_prov_pending = false;
 static volatile uint32_t s_raw_buttons = 0;
 
 // XInput TinyUSB custom class driver state
@@ -292,9 +327,29 @@ void usb_bridge_update_input(const stadia_controller_input_t *in)
 
     s_raw_buttons = b;
 
+    // Build StadiaWave Remote 63B payload
+    swav_remote_report_t rnext = {0};
+    rnext.proto_ver = 0x01;
+    rnext.buttons = b;
+    rnext.lx = in->lx;
+    rnext.ly = in->ly;
+    rnext.rx = in->rx;
+    rnext.ry = in->ry;
+    rnext.l2 = in->l2;
+    rnext.r2 = in->r2;
+    rnext.flags = (in->headset_plugged ? (1U << 1) : 0);
+    if (in->battery_level > 0.0f) {
+        int pct = (int)(in->battery_level * 100.0f + 0.5f);
+        if (pct > 100) pct = 100;
+        rnext.battery_pct = (uint8_t)pct;
+    } else {
+        rnext.battery_pct = 0xFF;
+    }
+
     portENTER_CRITICAL(&s_lock);
     s_report = next;
     s_xinput_report = xnext;
+    s_remote_report = rnext;
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -328,6 +383,13 @@ static void xinput_drv_reset(uint8_t rhport)
 
 static uint16_t xinput_drv_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, uint16_t max_len)
 {
+    // Also claim 0-endpoint WinUSB Control interface (FF/57/01) in XInput mode
+    if (desc_intf->bInterfaceClass == 0xFF &&
+        desc_intf->bInterfaceSubClass == 0x57 &&
+        desc_intf->bInterfaceProtocol == 0x01) {
+        return sizeof(tusb_desc_interface_t);
+    }
+
     if (desc_intf->bInterfaceClass != 0xFF ||
         desc_intf->bInterfaceSubClass != 0x5D ||
         desc_intf->bInterfaceProtocol != 0x01) {
@@ -404,21 +466,47 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count)
     return &s_xinput_driver;
 }
 
-// Microsoft OS 1.0 Extended Compat ID Descriptor: binds Interface 0 (MI_00) to Windows xusb22.sys
-static uint8_t const s_ms_os_compat_id_xusb10[40] = {
+// Microsoft OS 1.0 Extended Compat ID Descriptor (64B):
+//   Section 0: Interface 0 (MI_00) -> XUSB10 (Windows xusb22.sys)
+//   Section 1: Interface 5 (MI_05) -> WINUSB (0-EP Companion wake control)
+static uint8_t const s_ms_os_compat_id_xusb10[64] = {
     // Header (16 bytes)
-    0x28, 0x00, 0x00, 0x00, // dwLength = 40
+    0x40, 0x00, 0x00, 0x00, // dwLength = 64
     0x00, 0x01,             // bcdVersion = 1.00
     0x04, 0x00,             // wIndex = 0x0004 (Extended Compat ID)
-    0x01,                   // bCount = 1 function section
+    0x02,                   // bCount = 2 function sections
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     // Function Section 0 (24 bytes): Interface 0 -> XUSB10
     0x00,                   // bFirstInterfaceNumber = 0
     0x01,                   // Reserved = 1
     'X', 'U', 'S', 'B', '1', '0', 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // Function Section 1 (24 bytes): Interface 5 -> WINUSB
+    ITF_NUM_XINPUT_WINUSB,  // bFirstInterfaceNumber = 5
+    0x01,                   // Reserved = 1
+    'W', 'I', 'N', 'U', 'S', 'B', 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
+
+static void trigger_remote_switch(bool enter_remote)
+{
+    if (s_mode_switch_pending) return;
+    usb_gamepad_mode_t cur = usb_descriptors_get_mode();
+    if (enter_remote && cur != USB_GAMEPAD_MODE_REMOTE) {
+        s_last_gamepad_mode = cur;
+        s_mode_switch_target = USB_GAMEPAD_MODE_REMOTE;
+        s_mode_switch_save_nvs = false; // Never persist Remote mode to NVS
+        s_mode_switch_rumble = false;
+        s_mode_switch_pending = true;
+    } else if (!enter_remote && cur == USB_GAMEPAD_MODE_REMOTE) {
+        s_mode_switch_target = s_last_gamepad_mode;
+        s_mode_switch_save_nvs = false;
+        s_mode_switch_rumble = false;
+        s_mode_switch_pending = true;
+    }
+}
 
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request)
 {
@@ -426,10 +514,16 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
         return true;
     }
     if (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_XINPUT &&
-        request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR &&
-        request->bRequest == 0x01 && request->wIndex == 0x0004) {
-        return tud_control_xfer(rhport, request, (void *)(uintptr_t)s_ms_os_compat_id_xusb10,
-                                sizeof(s_ms_os_compat_id_xusb10));
+        request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR) {
+        if (request->bRequest == 0x01 && request->wIndex == 0x0004) {
+            return tud_control_xfer(rhport, request, (void *)(uintptr_t)s_ms_os_compat_id_xusb10,
+                                    sizeof(s_ms_os_compat_id_xusb10));
+        }
+        // Windows Companion wake command on WinUSB Interface 5: bRequest=0x57, wValue=0x0001 -> enter Remote
+        if (request->bRequest == 0x57 && request->wValue == 0x0001) {
+            trigger_remote_switch(true);
+            return tud_control_status(rhport, request);
+        }
     }
     return false;
 }
@@ -456,8 +550,10 @@ void tud_mount_cb(void)
     s_usb_mounted_us = esp_timer_get_time();
     s_spk_active = false;
     s_mic_active = false;
-    ESP_LOGI(TAG, "USB Mounted on host (%s + UAC 2.0)",
-             (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_XINPUT) ? "Xbox 360 XInput" : "DS4 HID");
+    usb_gamepad_mode_t m = usb_descriptors_get_mode();
+    const char *mname = (m == USB_GAMEPAD_MODE_XINPUT) ? "Xbox 360 XInput" :
+                        (m == USB_GAMEPAD_MODE_REMOTE) ? "StadiaWave Remote" : "DS4 HID";
+    ESP_LOGI(TAG, "USB Mounted on host (%s + UAC 2.0)", mname);
 }
 
 void tud_umount_cb(void)
@@ -512,7 +608,51 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
         memcpy(buffer + 16, "21:30:00", 8);
         return 48;
     }
+    if (report_id == 0xF0 && reqlen >= 63) {
+        memset(buffer, 0, 63);
+        memcpy(buffer, "SWAV", 4);
+        buffer[4] = 0x01; // proto_ver
+        buffer[5] = (uint8_t)usb_descriptors_get_mode();
+        buffer[6] = (uint8_t)s_last_gamepad_mode;
+        return 63;
+    }
     return 0;
+}
+
+static void handle_swav_cmd(const uint8_t *payload, uint16_t len)
+{
+    if (len < 5 || memcmp(payload, "SWAV", 4) != 0) {
+        return;
+    }
+    uint8_t cmd = payload[4];
+    switch (cmd) {
+        case SWAV_CMD_ENTER_REMOTE:
+            trigger_remote_switch(true);
+            break;
+        case SWAV_CMD_RETURN_GAMEPAD:
+            display_rpc_set_mic_control_mode(2); // Restore auto PTT
+            trigger_remote_switch(false);
+            break;
+        case SWAV_CMD_RUMBLE:
+            if (len >= 9) {
+                s_rumble_left = payload[5];
+                s_rumble_right = payload[6];
+                uint16_t dur_ms = (uint16_t)(payload[7] | ((uint16_t)payload[8] << 8));
+                s_rumble_stop_us = (dur_ms > 0) ? (esp_timer_get_time() + (int64_t)dur_ms * 1000) : 0;
+                s_rumble_dirty = true;
+            }
+            break;
+        case SWAV_CMD_MIC_MODE:
+            if (len >= 6) {
+                display_rpc_set_mic_control_mode(payload[5]);
+            }
+            break;
+        case SWAV_CMD_BLE_PROV:
+            s_ble_prov_pending = true;
+            break;
+        default:
+            break;
+    }
 }
 
 void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type,
@@ -534,7 +674,10 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     if (effective_id == 0x05 && len >= 5) {
         s_rumble_right = payload[3];
         s_rumble_left = payload[4];
+        s_rumble_stop_us = 0;
         s_rumble_dirty = true;
+    } else if (effective_id == 0xF0 || effective_id == 0x20) {
+        handle_swav_cmd(payload, len);
     }
 }
 
@@ -844,7 +987,9 @@ static void load_usb_mode_pref(void)
     }
     if (pref > USB_PREF_XINPUT) pref = USB_PREF_AUTO;
     s_usb_mode_pref = pref;
-    usb_descriptors_set_mode((pref == USB_PREF_XINPUT) ? USB_GAMEPAD_MODE_XINPUT : USB_GAMEPAD_MODE_DS4);
+    usb_gamepad_mode_t boot_mode = (pref == USB_PREF_XINPUT) ? USB_GAMEPAD_MODE_XINPUT : USB_GAMEPAD_MODE_DS4;
+    s_last_gamepad_mode = boot_mode;
+    usb_descriptors_set_mode(boot_mode);
 }
 
 static void usb_hid_task(void *arg)
@@ -875,16 +1020,17 @@ static void usb_hid_task(void *arg)
             combo_triggered = false;
         }
 
-        // Perform clean USB soft re-enumeration when auto-detected Windows or combo triggered
+        // Perform clean USB soft re-enumeration when auto-detected Windows, Companion, or combo triggered
         if (s_mode_switch_pending) {
             s_mode_switch_pending = false;
             usb_gamepad_mode_t target = s_mode_switch_target;
-            if (s_mode_switch_save_nvs) {
+            if (s_mode_switch_save_nvs && target != USB_GAMEPAD_MODE_REMOTE) {
                 save_usb_mode_pref((target == USB_GAMEPAD_MODE_XINPUT) ? USB_PREF_XINPUT : USB_PREF_DS4);
+                s_last_gamepad_mode = target;
             }
-            ESP_LOGI(TAG, ">>> Switching USB Gamepad mode -> %s (%s) <<<",
-                     (target == USB_GAMEPAD_MODE_XINPUT) ? "Xbox 360 XInput" : "DS4 HID",
-                     s_mode_switch_save_nvs ? "manual combo" : "Windows 0xEE auto-detect");
+            const char *tname = (target == USB_GAMEPAD_MODE_XINPUT) ? "Xbox 360 XInput" :
+                                (target == USB_GAMEPAD_MODE_REMOTE) ? "StadiaWave Remote" : "DS4 HID";
+            ESP_LOGI(TAG, ">>> Switching USB mode -> %s <<<", tname);
             if (s_mode_switch_rumble && s_rumble_cb) {
                 s_rumble_cb(180, 180);
                 vTaskDelay(pdMS_TO_TICKS(180));
@@ -899,10 +1045,16 @@ static void usb_hid_task(void *arg)
             continue;
         }
 
+        if (s_ble_prov_pending) {
+            s_ble_prov_pending = false;
+            ble_provisioner_start_scan();
+        }
+
         bool allow_gp = tud_mounted() && s_usb_mounted_us > 0 &&
                         (esp_timer_get_time() - s_usb_mounted_us >= 1500000);
         if (allow_gp) {
-            if (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_XINPUT) {
+            usb_gamepad_mode_t cur_mode = usb_descriptors_get_mode();
+            if (cur_mode == USB_GAMEPAD_MODE_XINPUT) {
                 xinput_report_t xout;
                 portENTER_CRITICAL(&s_lock);
                 xout = s_xinput_report;
@@ -910,7 +1062,22 @@ static void usb_hid_task(void *arg)
                 if (xinput_send_report(&xout)) {
                     sent_5s++;
                 }
-            } else if (tud_hid_ready()) {
+            } else if (cur_mode == USB_GAMEPAD_MODE_REMOTE && tud_hid_ready()) {
+                swav_remote_report_t rout;
+                portENTER_CRITICAL(&s_lock);
+                rout = s_remote_report;
+                portEXIT_CRITICAL(&s_lock);
+                rout.seq = seq++;
+                uint8_t flags = rout.flags & (1U << 1); // preserve headset_plugged
+                if (display_rpc_is_ready()) flags |= (1U << 0);
+                if (display_rpc_is_mic_active()) flags |= (1U << 2);
+                if (game_session_is_connected()) flags |= (1U << 4);
+                rout.flags = flags;
+                rout.gamepad_mode = (uint8_t)s_last_gamepad_mode;
+                if (tud_hid_report(0x10, &rout, sizeof(rout))) {
+                    sent_5s++;
+                }
+            } else if (cur_mode == USB_GAMEPAD_MODE_DS4 && tud_hid_ready()) {
                 ds4_input_report_t out;
                 portENTER_CRITICAL(&s_lock);
                 out = s_report;
@@ -921,6 +1088,13 @@ static void usb_hid_task(void *arg)
                     sent_5s++;
                 }
             }
+        }
+
+        if (s_rumble_stop_us > 0 && esp_timer_get_time() >= s_rumble_stop_us) {
+            s_rumble_stop_us = 0;
+            s_rumble_left = 0;
+            s_rumble_right = 0;
+            s_rumble_dirty = true;
         }
 
         if (s_rumble_dirty) {

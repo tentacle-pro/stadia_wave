@@ -13,11 +13,14 @@ enum {
     ITF_NUM_TOTAL
 };
 
-#define ITF_NUM_HID ITF_NUM_GAMEPAD
+#define ITF_NUM_HID            ITF_NUM_GAMEPAD
+#define ITF_NUM_XINPUT_WINUSB  5
+#define ITF_NUM_TOTAL_XINPUT   6
 
 typedef enum {
-    USB_GAMEPAD_MODE_DS4 = 0,
+    USB_GAMEPAD_MODE_DS4    = 0,
     USB_GAMEPAD_MODE_XINPUT = 1,
+    USB_GAMEPAD_MODE_REMOTE = 2,
 } usb_gamepad_mode_t;
 
 void usb_descriptors_set_mode(usb_gamepad_mode_t mode);

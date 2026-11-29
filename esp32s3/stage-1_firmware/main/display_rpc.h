@@ -26,6 +26,9 @@ typedef void (*display_rpc_input_cb_t)(const stadia_controller_input_t *input);
 
 esp_err_t display_rpc_start(void);
 bool display_rpc_is_ready(void);
+bool display_rpc_is_mic_active(void);
+// mode: 0 = force OFF, 1 = force ON, 2 = auto PTT on Assistant button (default)
+void display_rpc_set_mic_control_mode(uint8_t mode);
 void display_rpc_set_input_cb(display_rpc_input_cb_t cb);
 esp_err_t display_rpc_send_set_audio_mode(uint32_t mode, bool f3);
 esp_err_t display_rpc_send_set_microphone(bool enabled);

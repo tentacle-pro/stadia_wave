@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "stage2-remote-poc"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hidapi = "2.6"
+nusb = "0.1"
+ctrlc = "3.4"
