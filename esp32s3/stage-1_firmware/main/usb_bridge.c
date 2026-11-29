@@ -1153,8 +1153,8 @@ esp_err_t usb_bridge_init(void)
         return init_ctx.ret;
     }
 
-    xTaskCreatePinnedToCoreWithCaps(usb_hid_task, "usb_hid", 4096, NULL, 4, NULL, 1,
-                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // usb_hid_task writes NVS on manual DS4<->XInput mode toggle, so its 4KB stack must live in internal SRAM
+    xTaskCreatePinnedToCore(usb_hid_task, "usb_hid", 4096, NULL, 4, NULL, 1);
     // Keep 48KB Stereo encoder stack in PSRAM, put 20KB Mono decoder stack in internal SRAM
     // so Core 0 PTT decode never contends with Core 1 Stereo encode on the PSRAM bus.
     xTaskCreatePinnedToCoreWithCaps(audio_spk_tx_task, "opus_spk_tx", 49152, NULL, 4, NULL, 1,
