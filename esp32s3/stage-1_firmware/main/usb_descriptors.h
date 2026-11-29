@@ -5,13 +5,24 @@ extern "C" {
 #endif
 
 enum {
-    ITF_NUM_HID = 0,
+    ITF_NUM_GAMEPAD = 0,
     ITF_NUM_AUDIO_SPK_CONTROL,
     ITF_NUM_AUDIO_SPK_STREAMING,
     ITF_NUM_AUDIO_MIC_CONTROL,
     ITF_NUM_AUDIO_MIC_STREAMING,
     ITF_NUM_TOTAL
 };
+
+#define ITF_NUM_HID ITF_NUM_GAMEPAD
+
+typedef enum {
+    USB_GAMEPAD_MODE_DS4 = 0,
+    USB_GAMEPAD_MODE_XINPUT = 1,
+} usb_gamepad_mode_t;
+
+void usb_descriptors_set_mode(usb_gamepad_mode_t mode);
+usb_gamepad_mode_t usb_descriptors_get_mode(void);
+void usb_bridge_notify_windows_host(void);
 
 #ifdef __cplusplus
 }

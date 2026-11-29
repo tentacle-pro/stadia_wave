@@ -17,7 +17,9 @@
 #include "freertos/task.h"
 #include "impl/esp_opus_dec.h"
 #include "impl/esp_opus_enc.h"
+#include "nvs.h"
 #include "tusb.h"
+#include "device/usbd_pvt.h"
 #include "uac_config.h"
 #include "uac_descriptors.h"
 #include "usb_descriptors.h"
@@ -114,6 +116,29 @@ typedef struct __attribute__((packed)) {
 
 _Static_assert(sizeof(ds4_input_report_t) == 63, "DS4 report payload must be 63 bytes");
 
+typedef struct __attribute__((packed)) {
+    uint8_t msg_type;   // 0x00
+    uint8_t length;     // 0x14 (20 bytes)
+    uint8_t buttons0;   // Up(0) Down(1) Left(2) Right(3) Start(4) Back(5) L3(6) R3(7)
+    uint8_t buttons1;   // LB(0) RB(1) Guide(2) [3] A(4) B(5) X(6) Y(7)
+    uint8_t lt;
+    uint8_t rt;
+    int16_t lx;
+    int16_t ly;
+    int16_t rx;
+    int16_t ry;
+    uint8_t reserved[6];
+} xinput_report_t;
+
+_Static_assert(sizeof(xinput_report_t) == 20, "XInput report must be 20 bytes");
+
+// NVS USB mode preference: 0=Auto (DS4 default, auto-switch to XInput on Windows 0xEE), 1=Force DS4, 2=Force XInput
+#define USB_PREF_AUTO   0
+#define USB_PREF_DS4    1
+#define USB_PREF_XINPUT 2
+// Awkward manual toggle combo: L1(8) + R1(9) + Options(5) + Menu(4) held for 3s
+#define MODE_COMBO_MASK ((1U << 8) | (1U << 9) | (1U << 5) | (1U << 4))
+
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static ds4_input_report_t s_report = {
     .lx = 128,
@@ -122,10 +147,27 @@ static ds4_input_report_t s_report = {
     .ry = 128,
     .buttons0 = 0x08,
 };
+static xinput_report_t s_xinput_report = {
+    .msg_type = 0x00,
+    .length = 0x14,
+};
 static usb_rumble_cb_t s_rumble_cb = NULL;
 static volatile uint8_t s_rumble_left = 0;
 static volatile uint8_t s_rumble_right = 0;
 static volatile bool s_rumble_dirty = false;
+
+static volatile uint8_t s_usb_mode_pref = USB_PREF_AUTO;
+static volatile bool s_mode_switch_pending = false;
+static volatile usb_gamepad_mode_t s_mode_switch_target = USB_GAMEPAD_MODE_DS4;
+static volatile bool s_mode_switch_save_nvs = false;
+static volatile bool s_mode_switch_rumble = false;
+static volatile uint32_t s_raw_buttons = 0;
+
+// XInput TinyUSB custom class driver state
+static uint8_t s_xinput_ep_in = 0;
+static uint8_t s_xinput_ep_out = 0;
+CFG_TUSB_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t s_xinput_in_buf[32];
+CFG_TUSB_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t s_xinput_out_buf[32];
 
 static usb_phy_handle_t s_phy_hdl = NULL;
 static spsc_rb_t s_spk_ring = {0};
@@ -141,6 +183,12 @@ static int8_t s_uac_mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1] = {0};
 static int16_t s_uac_vol[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1] = {0};
 static volatile bool s_spk_muted = false;
 static volatile int32_t s_spk_gain_q15 = 32768; // 0 dB (1.0x) default
+
+// UAC 2.0 Mic Feature Unit state (-12 dB..+24 dB, default +12 dB = 4.0x pickup boost)
+static int8_t s_uac_mic_mute[2] = {0};
+static int16_t s_uac_mic_vol[2] = {12 * 256, 12 * 256}; // +12 dB default
+static volatile bool s_mic_muted = false;
+static volatile int32_t s_mic_gain_q12 = 16384; // +12 dB (~4.0x in Q12) default
 
 static volatile uint32_t s_spk_rb_drops = 0;
 static volatile uint32_t s_uac_rx_gaps = 0;
@@ -213,9 +261,154 @@ void usb_bridge_update_input(const stadia_controller_input_t *in)
     next.l2_trigger = in->l2;
     next.r2_trigger = in->r2;
 
+    // Build Xbox 360 XInput 20-byte report in parallel
+    xinput_report_t xnext = {.msg_type = 0x00, .length = 0x14};
+    uint8_t xb0 = 0;
+    if (b & (1U << 0))  xb0 |= (1U << 0); // D-pad Up
+    if (b & (1U << 1))  xb0 |= (1U << 1); // D-pad Down
+    if (b & (1U << 2))  xb0 |= (1U << 2); // D-pad Left
+    if (b & (1U << 3))  xb0 |= (1U << 3); // D-pad Right
+    if (b & (1U << 4))  xb0 |= (1U << 4); // Menu (=) -> Start
+    if (b & (1U << 5))  xb0 |= (1U << 5); // Options (...) -> Back
+    if (b & (1U << 6))  xb0 |= (1U << 6); // L3
+    if (b & (1U << 7))  xb0 |= (1U << 7); // R3
+    xnext.buttons0 = xb0;
+
+    uint8_t xb1 = 0;
+    if (b & (1U << 8))  xb1 |= (1U << 0); // L1 -> LB
+    if (b & (1U << 9))  xb1 |= (1U << 1); // R1 -> RB
+    if (b & (1U << 16)) xb1 |= (1U << 2); // Stadia -> Guide
+    if (b & (1U << 12)) xb1 |= (1U << 4); // A
+    if (b & (1U << 13)) xb1 |= (1U << 5); // B
+    if (b & (1U << 14)) xb1 |= (1U << 6); // X
+    if (b & (1U << 15)) xb1 |= (1U << 7); // Y
+    xnext.buttons1 = xb1;
+    xnext.lt = in->l2;
+    xnext.rt = in->r2;
+    xnext.lx = in->lx;
+    xnext.ly = in->ly;
+    xnext.rx = in->rx;
+    xnext.ry = in->ry;
+
+    s_raw_buttons = b;
+
     portENTER_CRITICAL(&s_lock);
     s_report = next;
+    s_xinput_report = xnext;
     portEXIT_CRITICAL(&s_lock);
+}
+
+void usb_bridge_notify_windows_host(void)
+{
+    if (s_usb_mode_pref == USB_PREF_AUTO &&
+        usb_descriptors_get_mode() == USB_GAMEPAD_MODE_DS4 &&
+        !s_mode_switch_pending) {
+        s_mode_switch_target = USB_GAMEPAD_MODE_XINPUT;
+        s_mode_switch_save_nvs = false;
+        s_mode_switch_rumble = false;
+        s_mode_switch_pending = true;
+    }
+}
+
+//--------------------------------------------------------------------+
+// TinyUSB Custom Xbox 360 XInput Class Driver (Windows xusb22.sys)
+//--------------------------------------------------------------------+
+static void xinput_drv_init(void)
+{
+    s_xinput_ep_in = 0;
+    s_xinput_ep_out = 0;
+}
+
+static void xinput_drv_reset(uint8_t rhport)
+{
+    (void)rhport;
+    s_xinput_ep_in = 0;
+    s_xinput_ep_out = 0;
+}
+
+static uint16_t xinput_drv_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, uint16_t max_len)
+{
+    if (desc_intf->bInterfaceClass != 0xFF ||
+        desc_intf->bInterfaceSubClass != 0x5D ||
+        desc_intf->bInterfaceProtocol != 0x01) {
+        return 0;
+    }
+    uint8_t const *p_desc = (uint8_t const *)desc_intf;
+    uint8_t const *desc_end = p_desc + max_len;
+    uint16_t drv_len = sizeof(tusb_desc_interface_t);
+    p_desc = tu_desc_next(p_desc);
+
+    while (p_desc < desc_end && tu_desc_type(p_desc) != TUSB_DESC_INTERFACE) {
+        if (tu_desc_type(p_desc) == TUSB_DESC_ENDPOINT) {
+            tusb_desc_endpoint_t const *desc_ep = (tusb_desc_endpoint_t const *)p_desc;
+            if (!usbd_edpt_open(rhport, desc_ep)) {
+                return 0;
+            }
+            if (tu_edpt_dir(desc_ep->bEndpointAddress) == TUSB_DIR_IN) {
+                s_xinput_ep_in = desc_ep->bEndpointAddress;
+            } else {
+                s_xinput_ep_out = desc_ep->bEndpointAddress;
+            }
+        }
+        drv_len += tu_desc_len(p_desc);
+        p_desc = tu_desc_next(p_desc);
+    }
+
+    if (s_xinput_ep_out) {
+        usbd_edpt_xfer(rhport, s_xinput_ep_out, s_xinput_out_buf, sizeof(s_xinput_out_buf));
+    }
+    return drv_len;
+}
+
+static bool xinput_drv_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request)
+{
+    (void)rhport;
+    (void)stage;
+    (void)request;
+    return false;
+}
+
+static bool xinput_drv_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes)
+{
+    if (ep_addr == s_xinput_ep_out) {
+        if (result == XFER_RESULT_SUCCESS && xferred_bytes >= 5 &&
+            s_xinput_out_buf[0] == 0x00 && s_xinput_out_buf[1] == 0x08) {
+            s_rumble_left = s_xinput_out_buf[3];
+            s_rumble_right = s_xinput_out_buf[4];
+            s_rumble_dirty = true;
+        }
+        usbd_edpt_xfer(rhport, s_xinput_ep_out, s_xinput_out_buf, sizeof(s_xinput_out_buf));
+    } else if (ep_addr == s_xinput_ep_in) {
+        s_hid_done_cnt++;
+    }
+    return true;
+}
+
+static usbd_class_driver_t const s_xinput_driver = {
+    .name            = "XINPUT",
+    .init            = xinput_drv_init,
+    .deinit          = NULL,
+    .reset           = xinput_drv_reset,
+    .open            = xinput_drv_open,
+    .control_xfer_cb = xinput_drv_control_xfer_cb,
+    .xfer_cb         = xinput_drv_xfer_cb,
+    .xfer_isr        = NULL,
+    .sof             = NULL,
+};
+
+usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count)
+{
+    *driver_count = 1;
+    return &s_xinput_driver;
+}
+
+static bool xinput_send_report(const xinput_report_t *rep)
+{
+    if (!s_xinput_ep_in || usbd_edpt_busy(0, s_xinput_ep_in)) {
+        return false;
+    }
+    memcpy(s_xinput_in_buf, rep, sizeof(xinput_report_t));
+    return usbd_edpt_xfer(0, s_xinput_ep_in, s_xinput_in_buf, sizeof(xinput_report_t));
 }
 
 void usb_bridge_set_rumble_cb(usb_rumble_cb_t cb)
@@ -231,7 +424,8 @@ void tud_mount_cb(void)
     s_usb_mounted_us = esp_timer_get_time();
     s_spk_active = false;
     s_mic_active = false;
-    ESP_LOGI(TAG, "USB Mounted on host (DS4 HID + UAC 2.0)");
+    ESP_LOGI(TAG, "USB Mounted on host (%s + UAC 2.0)",
+             (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_XINPUT) ? "Xbox 360 XInput" : "DS4 HID");
 }
 
 void tud_umount_cb(void)
@@ -335,6 +529,23 @@ static void update_spk_gain_from_db(int16_t vol_q8)
     ESP_LOGI(TAG, "UAC Speaker volume: %d%% (gain_q15=%ld)", pct, (long)s_spk_gain_q15);
 }
 
+static void update_mic_gain_from_db(int16_t vol_q8)
+{
+    // vol_q8 is in 1/256 dB, range -12 dB (-3072) .. +24 dB (+6144)
+    if (vol_q8 <= -3072) {
+        s_mic_gain_q12 = 1024; // 0.25x (-12 dB)
+    } else {
+        if (vol_q8 > 6144) vol_q8 = 6144;
+        float db = (float)vol_q8 / 256.0f;
+        int32_t q12 = (int32_t)(4096.0f * powf(10.0f, db / 20.0f));
+        if (q12 < 0) q12 = 0;
+        if (q12 > 65536) q12 = 65536; // max 16x (+24 dB)
+        s_mic_gain_q12 = q12;
+    }
+    ESP_LOGI(TAG, "UAC Mic gain: %+.1f dB (gain_q12=%ld)",
+             (double)vol_q8 / 256.0, (long)s_mic_gain_q12);
+}
+
 void tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf, audio_feedback_params_t *feedback_param)
 {
     (void)func_id;
@@ -387,6 +598,25 @@ bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
             }
         }
     }
+
+    if (req->bEntityID == UAC2_ENTITY_MIC_FEATURE_TERMINAL) {
+        uint8_t ch = (req->bChannelNumber <= 1) ? req->bChannelNumber : 0;
+        if (req->bControlSelector == AUDIO_FU_CTRL_MUTE && req->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_1_t mute1 = {.bCur = s_uac_mic_mute[ch]};
+            return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &mute1, sizeof(mute1));
+        } else if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
+            if (req->bRequest == AUDIO_CS_REQ_RANGE) {
+                audio_control_range_2_n_t(1) range_vol = {
+                    .wNumSubRanges = tu_htole16(1),
+                    .subrange[0] = {tu_htole16(-3072), tu_htole16(6144), tu_htole16(256)}, // -12dB..+24dB
+                };
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &range_vol, sizeof(range_vol));
+            } else if (req->bRequest == AUDIO_CS_REQ_CUR) {
+                audio_control_cur_2_t cur_vol = {.bCur = tu_htole16(s_uac_mic_vol[ch])};
+                return tud_audio_buffer_and_schedule_control_xfer(rhport, p_request, &cur_vol, sizeof(cur_vol));
+            }
+        }
+    }
     return false;
 }
 
@@ -416,6 +646,20 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
         } else if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->wLength == sizeof(audio_control_cur_2_t)) {
             s_uac_vol[ch] = ((audio_control_cur_2_t const *)buf)->bCur;
             update_spk_gain_from_db(s_uac_vol[ch]);
+            return true;
+        }
+    }
+
+    if (req->bEntityID == UAC2_ENTITY_MIC_FEATURE_TERMINAL && req->bRequest == AUDIO_CS_REQ_CUR) {
+        uint8_t ch = (req->bChannelNumber <= 1) ? req->bChannelNumber : 0;
+        if (req->bControlSelector == AUDIO_FU_CTRL_MUTE && req->wLength == sizeof(audio_control_cur_1_t)) {
+            s_uac_mic_mute[ch] = ((audio_control_cur_1_t const *)buf)->bCur;
+            s_mic_muted = (s_uac_mic_mute[ch] != 0);
+            ESP_LOGI(TAG, "UAC Mic mute: %s", s_mic_muted ? "ON" : "OFF");
+            return true;
+        } else if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME && req->wLength == sizeof(audio_control_cur_2_t)) {
+            s_uac_mic_vol[ch] = ((audio_control_cur_2_t const *)buf)->bCur;
+            update_mic_gain_from_db(s_uac_mic_vol[ch]);
             return true;
         }
     }
@@ -547,25 +791,103 @@ static void tusb_device_task(void *arg)
     }
 }
 
+static void save_usb_mode_pref(uint8_t pref)
+{
+    s_usb_mode_pref = pref;
+    nvs_handle_t nvs = 0;
+    if (nvs_open("stadia_usb", NVS_READWRITE, &nvs) == ESP_OK) {
+        nvs_set_u8(nvs, "mode", pref);
+        nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+}
+
+static void load_usb_mode_pref(void)
+{
+    uint8_t pref = USB_PREF_AUTO;
+    nvs_handle_t nvs = 0;
+    if (nvs_open("stadia_usb", NVS_READONLY, &nvs) == ESP_OK) {
+        nvs_get_u8(nvs, "mode", &pref);
+        nvs_close(nvs);
+    }
+    if (pref > USB_PREF_XINPUT) pref = USB_PREF_AUTO;
+    s_usb_mode_pref = pref;
+    usb_descriptors_set_mode((pref == USB_PREF_XINPUT) ? USB_GAMEPAD_MODE_XINPUT : USB_GAMEPAD_MODE_DS4);
+}
+
 static void usb_hid_task(void *arg)
 {
     (void)arg;
     uint8_t seq = 0;
     uint32_t sent_5s = 0;
     uint32_t ticks = 0;
+    uint32_t combo_hold_ticks = 0;
+    bool combo_triggered = false;
 
     while (1) {
-        bool allow_hid = tud_mounted() && s_usb_mounted_us > 0 &&
-                         (esp_timer_get_time() - s_usb_mounted_us >= 2000000);
-        if (allow_hid && tud_hid_ready()) {
-            ds4_input_report_t out;
-            portENTER_CRITICAL(&s_lock);
-            out = s_report;
-            portEXIT_CRITICAL(&s_lock);
+        // Check awkward 3-second manual toggle combo: L1 + R1 + Options(...) + Menu(=)
+        if ((s_raw_buttons & MODE_COMBO_MASK) == MODE_COMBO_MASK) {
+            if (!combo_triggered && ++combo_hold_ticks >= 300) {
+                combo_triggered = true;
+                usb_gamepad_mode_t next_mode =
+                    (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_DS4)
+                        ? USB_GAMEPAD_MODE_XINPUT
+                        : USB_GAMEPAD_MODE_DS4;
+                s_mode_switch_target = next_mode;
+                s_mode_switch_save_nvs = true;
+                s_mode_switch_rumble = true;
+                s_mode_switch_pending = true;
+            }
+        } else {
+            combo_hold_ticks = 0;
+            combo_triggered = false;
+        }
 
-            out.buttons2 = (out.buttons2 & 0x03) | (uint8_t)((seq++ & 0x3F) << 2);
-            if (tud_hid_report(0x01, &out, sizeof(out))) {
-                sent_5s++;
+        // Perform clean USB soft re-enumeration when auto-detected Windows or combo triggered
+        if (s_mode_switch_pending) {
+            s_mode_switch_pending = false;
+            usb_gamepad_mode_t target = s_mode_switch_target;
+            if (s_mode_switch_save_nvs) {
+                save_usb_mode_pref((target == USB_GAMEPAD_MODE_XINPUT) ? USB_PREF_XINPUT : USB_PREF_DS4);
+            }
+            ESP_LOGI(TAG, ">>> Switching USB Gamepad mode -> %s (%s) <<<",
+                     (target == USB_GAMEPAD_MODE_XINPUT) ? "Xbox 360 XInput" : "DS4 HID",
+                     s_mode_switch_save_nvs ? "manual combo" : "Windows 0xEE auto-detect");
+            if (s_mode_switch_rumble && s_rumble_cb) {
+                s_rumble_cb(180, 180);
+                vTaskDelay(pdMS_TO_TICKS(180));
+                s_rumble_cb(0, 0);
+            }
+            tud_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(250));
+            usb_descriptors_set_mode(target);
+            s_usb_mounted_us = 0;
+            tud_connect();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        bool allow_gp = tud_mounted() && s_usb_mounted_us > 0 &&
+                        (esp_timer_get_time() - s_usb_mounted_us >= 1500000);
+        if (allow_gp) {
+            if (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_XINPUT) {
+                xinput_report_t xout;
+                portENTER_CRITICAL(&s_lock);
+                xout = s_xinput_report;
+                portEXIT_CRITICAL(&s_lock);
+                if (xinput_send_report(&xout)) {
+                    sent_5s++;
+                }
+            } else if (tud_hid_ready()) {
+                ds4_input_report_t out;
+                portENTER_CRITICAL(&s_lock);
+                out = s_report;
+                portEXIT_CRITICAL(&s_lock);
+
+                out.buttons2 = (out.buttons2 & 0x03) | (uint8_t)((seq++ & 0x3F) << 2);
+                if (tud_hid_report(0x01, &out, sizeof(out))) {
+                    sent_5s++;
+                }
             }
         }
 
@@ -745,6 +1067,21 @@ static void audio_mic_rx_task(void *arg)
                 if (s_mic_mute_frames > 0) {
                     s_mic_mute_frames--;
                     memset(mic_pcm, 0, out_bytes);
+                } else if (s_mic_muted) {
+                    memset(mic_pcm, 0, out_bytes);
+                } else {
+                    // Apply digital mic pickup gain (default +12 dB = 4.0x in Q12) with int16 saturation
+                    int32_t gain = s_mic_gain_q12;
+                    if (gain != 4096) {
+                        int16_t *samples = (int16_t *)mic_pcm;
+                        uint32_t n_samp = out_bytes / 2;
+                        for (uint32_t i = 0; i < n_samp; i++) {
+                            int32_t v = ((int32_t)samples[i] * gain) >> 12;
+                            if (v > 32767) v = 32767;
+                            else if (v < -32768) v = -32768;
+                            samples[i] = (int16_t)v;
+                        }
+                    }
                 }
                 if (spsc_write(&s_mic_ring, mic_pcm, out_bytes) == out_bytes) {
                     if (!s_mic_primed) {
@@ -792,7 +1129,8 @@ static void usb_core1_init_task(void *arg)
 
 esp_err_t usb_bridge_init(void)
 {
-    // Place sequential audio ring buffers in PSRAM to free 48KB internal SRAM for Opus encoder stack
+    load_usb_mode_pref();
+    // Place sequential audio ring buffers in PSRAM to free 48KB internal SRAM for Opus decoder stack
     s_spk_ring.buf = heap_caps_calloc(1, SPK_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_spk_ring.mask = SPK_RING_SIZE - 1U;
     s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

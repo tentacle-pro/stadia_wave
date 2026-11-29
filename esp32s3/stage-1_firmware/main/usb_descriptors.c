@@ -3,38 +3,68 @@
 #include "uac_descriptors.h"
 #include "usb_descriptors.h"
 
-// Sony DualShock 4 v2 (CUH-ZCT2x) — natively supported driverless on macOS, Windows, Linux
-#define DS4_VID 0x054C
-#define DS4_PID 0x09CC
+// Mode 0: Sony DualShock 4 v2 (CUH-ZCT2x) — driverless on macOS, Linux, Chrome, Steam
+#define DS4_VID    0x054C
+#define DS4_PID    0x09CC
+
+// Mode 1: Microsoft Xbox 360 Wired Controller — native xusb22.sys on Windows 10/11
+#define XINPUT_VID 0x045E
+#define XINPUT_PID 0x028E
+
+static volatile usb_gamepad_mode_t s_gamepad_mode = USB_GAMEPAD_MODE_DS4;
+
+void usb_descriptors_set_mode(usb_gamepad_mode_t mode)
+{
+    s_gamepad_mode = mode;
+}
+
+usb_gamepad_mode_t usb_descriptors_get_mode(void)
+{
+    return s_gamepad_mode;
+}
 
 //--------------------------------------------------------------------+
-// Device Descriptor
+// Device Descriptors
 //--------------------------------------------------------------------+
-static tusb_desc_device_t const desc_device = {
+static tusb_desc_device_t const desc_device_ds4 = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
     .bcdUSB             = 0x0200,
-
-    // Use IAD for composite Audio + HID
     .bDeviceClass       = TUSB_CLASS_MISC,
     .bDeviceSubClass    = MISC_SUBCLASS_COMMON,
     .bDeviceProtocol    = MISC_PROTOCOL_IAD,
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
-
     .idVendor           = DS4_VID,
     .idProduct          = DS4_PID,
     .bcdDevice          = 0x0100,
-
     .iManufacturer      = 0x01,
     .iProduct           = 0x02,
     .iSerialNumber      = 0x03,
+    .bNumConfigurations = 0x01
+};
 
+static tusb_desc_device_t const desc_device_xinput = {
+    .bLength            = sizeof(tusb_desc_device_t),
+    .bDescriptorType    = TUSB_DESC_DEVICE,
+    .bcdUSB             = 0x0200,
+    .bDeviceClass       = TUSB_CLASS_MISC,
+    .bDeviceSubClass    = MISC_SUBCLASS_COMMON,
+    .bDeviceProtocol    = MISC_PROTOCOL_IAD,
+    .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
+    .idVendor           = XINPUT_VID,
+    .idProduct          = XINPUT_PID,
+    .bcdDevice          = 0x0114,
+    .iManufacturer      = 0x01,
+    .iProduct           = 0x02,
+    .iSerialNumber      = 0x03,
     .bNumConfigurations = 0x01
 };
 
 uint8_t const *tud_descriptor_device_cb(void)
 {
-    return (uint8_t const *)&desc_device;
+    return (s_gamepad_mode == USB_GAMEPAD_MODE_XINPUT)
+               ? (uint8_t const *)&desc_device_xinput
+               : (uint8_t const *)&desc_device_ds4;
 }
 
 //--------------------------------------------------------------------+
@@ -172,10 +202,19 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
     TUD_AUDIO_DESC_STD_AS_ISO_EP(_epin, (TUSB_XFER_ISOCHRONOUS | TUSB_ISO_EP_ATT_ASYNCHRONOUS | TUSB_ISO_EP_ATT_DATA), CFG_TUD_AUDIO_FUNC_2_FORMAT_1_EP_SZ_IN, 1), \
     TUD_AUDIO_DESC_CS_AS_ISO_EP(AUDIO_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK, AUDIO_CTRL_NONE, AUDIO_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED, 0x0000)
 
-#define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
+// Xbox 360 XInput Interface Descriptor (9B Interface + 17B XInput Class + 7B EP IN + 7B EP OUT = 40B)
+#define TUD_XINPUT_DESC_LEN (9 + 17 + 7 + 7)
+#define TUD_XINPUT_DESCRIPTOR(_itfnum, _stridx, _epin, _epout) \
+    9, TUSB_DESC_INTERFACE, _itfnum, 0x00, 0x02, 0xFF, 0x5D, 0x01, _stridx, \
+    0x11, 0x21, 0x00, 0x01, 0x01, 0x25, _epin, 0x14, 0x00, 0x00, 0x00, 0x00, 0x13, _epout, 0x08, 0x00, 0x00, \
+    7, TUSB_DESC_ENDPOINT, _epin, TUSB_XFER_INTERRUPT, U16_TO_U8S_LE(32), 4, \
+    7, TUSB_DESC_ENDPOINT, _epout, TUSB_XFER_INTERRUPT, U16_TO_U8S_LE(32), 8
 
-static uint8_t const desc_configuration[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
+#define CONFIG_TOTAL_LEN_DS4    (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
+#define CONFIG_TOTAL_LEN_XINPUT (TUD_CONFIG_DESC_LEN + TUD_XINPUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
+
+static uint8_t const desc_configuration_ds4[] = {
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN_DS4, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
 
     // DS4 HID Interface (0)
     TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_HID, 7, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report),
@@ -188,10 +227,25 @@ static uint8_t const desc_configuration[] = {
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
 };
 
+static uint8_t const desc_configuration_xinput[] = {
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN_XINPUT, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
+
+    // Xbox 360 XInput Interface (0)
+    TUD_XINPUT_DESCRIPTOR(ITF_NUM_GAMEPAD, 7, EPNUM_HID_IN, EPNUM_HID_OUT),
+
+    // UAC 2.0 Function 1: StadiaWave Headphone (Interfaces 1, 2)
+    TUD_AUDIO_SPK_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_SPK_CONTROL, 5, EPNUM_AUDIO_OUT, EPNUM_AUDIO_FB),
+
+    // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
+    TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
+};
+
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
 {
     (void)index;
-    return desc_configuration;
+    return (s_gamepad_mode == USB_GAMEPAD_MODE_XINPUT)
+               ? desc_configuration_xinput
+               : desc_configuration_ds4;
 }
 
 //--------------------------------------------------------------------+
@@ -214,6 +268,12 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     (void)langid;
     uint8_t chr_count;
+
+    if (index == 0xEE) {
+        // Microsoft OS 1.0 String Descriptor probe — uniquely sent by Windows hosts
+        usb_bridge_notify_windows_host();
+        return NULL;
+    }
 
     if (index == 0) {
         memcpy(&_desc_str[1], string_desc_arr[0], 2);
