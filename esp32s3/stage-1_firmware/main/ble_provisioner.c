@@ -570,7 +570,7 @@ static void run_provisioning_flow(void)
         goto cleanup;
     }
 
-    char *enc_passwd = encrypt_wifi_password(pub_item->valuestring, STADIA_SOFTAP_PASS);
+    char *enc_passwd = encrypt_wifi_password(pub_item->valuestring, wifi_ap_get_pass());
     cJSON_Delete(root);
     if (!enc_passwd) {
         goto cleanup;

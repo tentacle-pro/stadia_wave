@@ -427,12 +427,12 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const 
     uint8_t const itf = tu_u16_low(tu_le16toh(p_request->wIndex));
     uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
 
-    if (itf == ITF_NUM_AUDIO_STREAMING_SPK && alt == 0) {
+    if (itf == ITF_NUM_AUDIO_SPK_STREAMING && alt == 0) {
         s_spk_active = false;
         s_spk_primed = false;
         s_uac_last_rx_us = 0;
     }
-    if (itf == ITF_NUM_AUDIO_STREAMING_MIC && alt == 0) {
+    if (itf == ITF_NUM_AUDIO_MIC_STREAMING && alt == 0) {
         s_mic_active = false;
         s_mic_primed = false;
     }
@@ -445,26 +445,26 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
     uint8_t const itf = tu_u16_low(tu_le16toh(p_request->wIndex));
     uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
 
-    if (itf == ITF_NUM_AUDIO_STREAMING_SPK && alt != 0) {
+    if (itf == ITF_NUM_AUDIO_SPK_STREAMING && alt != 0) {
         spsc_reset(&s_spk_ring);
         s_spk_primed = false;
         s_uac_last_rx_us = 0;
         s_spk_active = true;
-        tud_audio_fb_set(48U << 16); // 48.000 kHz nominal (16.16 format)
+        tud_audio_n_fb_set(0, 48U << 16); // func_id=0 (Headphone), 48.000 kHz nominal (16.16 format)
         ESP_LOGI(TAG, "Speaker interface %d-%d opened (direct ISR SPSC)", itf, alt);
     }
 
-    if (itf == ITF_NUM_AUDIO_STREAMING_MIC && alt != 0) {
+    if (itf == ITF_NUM_AUDIO_MIC_STREAMING && alt != 0) {
         spsc_reset(&s_mic_ring);
         s_mic_primed = false;
         s_mic_active = true;
-        tu_fifo_t *in_ff = tud_audio_get_ep_in_ff();
+        tu_fifo_t *in_ff = tud_audio_n_get_ep_in_ff(1); // func_id=1 (Mic)
         if (in_ff != NULL) {
             static const uint8_t zeros[64] = {0};
             uint16_t want = tu_fifo_depth(in_ff) / 2;
             while (want > 0) {
                 uint16_t chunk = (want > sizeof(zeros)) ? (uint16_t)sizeof(zeros) : want;
-                if (tud_audio_write(zeros, chunk) != chunk) break;
+                if (tud_audio_n_write(1, zeros, chunk) != chunk) break;
                 want -= chunk;
             }
         }
@@ -600,12 +600,12 @@ static void audio_duplex_task(void *arg)
     void *dec_hd = NULL;
     esp_opus_enc_config_t enc_cfg = {
         .sample_rate = SAMPLE_RATE_HZ,
-        .channel = 1,
+        .channel = 2,
         .bits_per_sample = 16,
-        .bitrate = 96000,
+        .bitrate = 128000,
         .frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS,
-        .application_mode = ESP_OPUS_ENC_APPLICATION_AUDIO,
-        .complexity = 1,
+        .application_mode = ESP_OPUS_ENC_APPLICATION_LOWDELAY,
+        .complexity = 0,
         .enable_fec = false,
         .enable_dtx = false,
         .enable_vbr = false,
@@ -627,12 +627,11 @@ static void audio_duplex_task(void *arg)
     int in_sz = 0, out_sz = 0;
     esp_opus_enc_get_frame_size(enc_hd, &in_sz, &out_sz);
     uint8_t *spk_pcm = malloc(STEREO_PCM_BYTES);
-    int16_t *spk_mono = malloc(MONO_PCM_BYTES);
     uint8_t *spk_opus = malloc((size_t)out_sz);
     uint8_t *mic_opus = malloc(384);
     uint8_t *mic_pcm = malloc(MONO_PCM_BYTES);
 
-    ESP_LOGI(TAG, "Core 1 Opus Audio Bridge ready (enc=1ch %dB->%dB, dec=48kHz mono, lock-free SPSC)", in_sz, out_sz);
+    ESP_LOGI(TAG, "Core 1 Opus Audio Bridge ready (enc=2ch stereo %dB->%dB, dec=48kHz mono, lock-free SPSC)", in_sz, out_sz);
 
     TickType_t last_wake = xTaskGetTickCount();
     uint32_t slot = 0;
@@ -672,13 +671,14 @@ static void audio_duplex_task(void *arg)
                 }
                 spsc_read(&s_spk_ring, spk_pcm, STEREO_PCM_BYTES);
                 if (rtc_endpoint_is_srtp_ready()) {
-                    const int16_t *st = (const int16_t *)spk_pcm;
+                    int16_t *st = (int16_t *)spk_pcm;
                     int32_t gain = s_spk_muted ? 0 : s_spk_gain_q15;
-                    for (int i = 0; i < FRAME_SAMPLES; i++) {
-                        int32_t mono = ((int32_t)st[2 * i] + (int32_t)st[2 * i + 1]) >> 1;
-                        spk_mono[i] = (int16_t)((mono * gain) >> 15);
+                    if (gain != 32768) {
+                        for (int i = 0; i < FRAME_SAMPLES * 2; i++) {
+                            st[i] = (int16_t)(((int32_t)st[i] * gain) >> 15);
+                        }
                     }
-                    esp_audio_enc_in_frame_t inf = {.buffer = (uint8_t *)spk_mono, .len = MONO_PCM_BYTES};
+                    esp_audio_enc_in_frame_t inf = {.buffer = spk_pcm, .len = STEREO_PCM_BYTES};
                     esp_audio_enc_out_frame_t outf = {.buffer = spk_opus, .len = (uint32_t)out_sz};
                     int64_t t0 = esp_timer_get_time();
                     esp_audio_err_t eerr = esp_opus_enc_process(enc_hd, &inf, &outf);
@@ -739,12 +739,23 @@ static void audio_duplex_task(void *arg)
                          spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0);
             }
             if (mic_ok > 0 || mic_err > 0 || spk_tx > 0) {
-                ESP_LOGD(TAG, "Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
-                         (unsigned long)spk_tx,
-                         spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0,
-                         (unsigned long)mic_ok,
-                         mic_ok ? (double)dec_us_sum / mic_ok / 1000.0 : 0.0,
-                         (unsigned long)mic_err);
+                static int s_stereo_info_cnt = 2;
+                if (spk_tx >= 200 && s_stereo_info_cnt > 0) {
+                    s_stereo_info_cnt--;
+                    ESP_LOGI(TAG, "Stereo Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
+                             (unsigned long)spk_tx,
+                             spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0,
+                             (unsigned long)mic_ok,
+                             mic_ok ? (double)dec_us_sum / mic_ok / 1000.0 : 0.0,
+                             (unsigned long)mic_err);
+                } else {
+                    ESP_LOGD(TAG, "Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
+                             (unsigned long)spk_tx,
+                             spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0,
+                             (unsigned long)mic_ok,
+                             mic_ok ? (double)dec_us_sum / mic_ok / 1000.0 : 0.0,
+                             (unsigned long)mic_err);
+                }
             }
             spk_tx = mic_ok = mic_err = spk_reprime = spk_catchup = 0;
             enc_us_sum = dec_us_sum = 0;
