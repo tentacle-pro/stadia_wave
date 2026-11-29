@@ -402,6 +402,36 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count)
     return &s_xinput_driver;
 }
 
+// Microsoft OS 1.0 Extended Compat ID Descriptor: binds Interface 0 (MI_00) to Windows xusb22.sys
+static uint8_t const s_ms_os_compat_id_xusb10[40] = {
+    // Header (16 bytes)
+    0x28, 0x00, 0x00, 0x00, // dwLength = 40
+    0x00, 0x01,             // bcdVersion = 1.00
+    0x04, 0x00,             // wIndex = 0x0004 (Extended Compat ID)
+    0x01,                   // bCount = 1 function section
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // Function Section 0 (24 bytes): Interface 0 -> XUSB10
+    0x00,                   // bFirstInterfaceNumber = 0
+    0x01,                   // Reserved = 1
+    'X', 'U', 'S', 'B', '1', '0', 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+
+bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request)
+{
+    if (stage != CONTROL_STAGE_SETUP) {
+        return true;
+    }
+    if (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_XINPUT &&
+        request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR &&
+        request->bRequest == 0x01 && request->wIndex == 0x0004) {
+        return tud_control_xfer(rhport, request, (void *)(uintptr_t)s_ms_os_compat_id_xusb10,
+                                sizeof(s_ms_os_compat_id_xusb10));
+    }
+    return false;
+}
+
 static bool xinput_send_report(const xinput_report_t *rep)
 {
     if (!s_xinput_ep_in || usbd_edpt_busy(0, s_xinput_ep_in)) {

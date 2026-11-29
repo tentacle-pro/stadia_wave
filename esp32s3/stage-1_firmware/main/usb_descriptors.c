@@ -7,9 +7,10 @@
 #define DS4_VID    0x054C
 #define DS4_PID    0x09CC
 
-// Mode 1: Microsoft Xbox 360 Wired Controller — native xusb22.sys on Windows 10/11
-#define XINPUT_VID 0x045E
-#define XINPUT_PID 0x028E
+// Mode 1: Composite XInput + UAC 2.0 (uses distinct VID/PID so Windows usbccgp.sys splits
+// MI_00 -> xusb22.sys via MS OS 1.0 XUSB10 Compat ID, MI_01/MI_03 -> usbaudio2.sys)
+#define XINPUT_VID 0x1209
+#define XINPUT_PID 0x57A1
 
 static volatile usb_gamepad_mode_t s_gamepad_mode = USB_GAMEPAD_MODE_DS4;
 
@@ -271,6 +272,15 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 
     if (index == 0xEE) {
         // Microsoft OS 1.0 String Descriptor probe — uniquely sent by Windows hosts
+        if (s_gamepad_mode == USB_GAMEPAD_MODE_XINPUT) {
+            // Return "MSFT100" + vendor code 0x01 so Windows fetches XUSB10 Extended Compat ID
+            static uint16_t const ms_os_str_desc[] = {
+                (uint16_t)((TUSB_DESC_STRING << 8) | 18),
+                'M', 'S', 'F', 'T', '1', '0', '0',
+                0x0001 // bMS_VendorCode = 0x01, bPad = 0x00
+            };
+            return ms_os_str_desc;
+        }
         usb_bridge_notify_windows_host();
         return NULL;
     }
