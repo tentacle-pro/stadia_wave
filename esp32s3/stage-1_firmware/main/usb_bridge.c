@@ -592,12 +592,11 @@ static void usb_hid_task(void *arg)
     }
 }
 
-static void audio_duplex_task(void *arg)
+static void audio_spk_tx_task(void *arg)
 {
     (void)arg;
 
     void *enc_hd = NULL;
-    void *dec_hd = NULL;
     esp_opus_enc_config_t enc_cfg = {
         .sample_rate = SAMPLE_RATE_HZ,
         .channel = 2,
@@ -610,16 +609,9 @@ static void audio_duplex_task(void *arg)
         .enable_dtx = false,
         .enable_vbr = false,
     };
-    esp_opus_dec_cfg_t dec_cfg = {
-        .sample_rate = SAMPLE_RATE_HZ,
-        .channel = 1,
-        .frame_duration = ESP_OPUS_DEC_FRAME_DURATION_20_MS,
-        .self_delimited = false,
-    };
 
-    if (esp_opus_enc_open(&enc_cfg, sizeof(enc_cfg), &enc_hd) != ESP_AUDIO_ERR_OK ||
-        esp_opus_dec_open(&dec_cfg, sizeof(dec_cfg), &dec_hd) != ESP_AUDIO_ERR_OK) {
-        ESP_LOGE(TAG, "Failed to open Opus encoder/decoder");
+    if (esp_opus_enc_open(&enc_cfg, sizeof(enc_cfg), &enc_hd) != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "Failed to open Opus stereo encoder");
         vTaskDelete(NULL);
         return;
     }
@@ -628,28 +620,24 @@ static void audio_duplex_task(void *arg)
     esp_opus_enc_get_frame_size(enc_hd, &in_sz, &out_sz);
     uint8_t *spk_pcm = malloc(STEREO_PCM_BYTES);
     uint8_t *spk_opus = malloc((size_t)out_sz);
-    uint8_t *mic_opus = malloc(384);
-    uint8_t *mic_pcm = malloc(MONO_PCM_BYTES);
 
-    ESP_LOGI(TAG, "Core 1 Opus Audio Bridge ready (enc=2ch stereo %dB->%dB, dec=48kHz mono, lock-free SPSC)", in_sz, out_sz);
+    ESP_LOGI(TAG, "Core 1 Stereo Opus TX ready (2ch %dB->%dB, lock-free SPSC)", in_sz, out_sz);
 
     TickType_t last_wake = xTaskGetTickCount();
     uint32_t slot = 0;
     uint32_t spk_ts = 0;
-    uint32_t mic_ok = 0, mic_err = 0, spk_tx = 0, mic_queued = 0, spk_reprime = 0, spk_catchup = 0;
-    uint64_t enc_us_sum = 0, dec_us_sum = 0;
+    uint32_t spk_tx = 0, spk_reprime = 0, spk_catchup = 0;
+    uint64_t enc_us_sum = 0;
 
     while (1) {
-        // 1. Headset TX: maintain 60ms (3-frame) cushion locked via UAC 2.0 async feedback
+        // Headset TX: maintain 60ms (3-frame) cushion locked via UAC 2.0 async feedback
         uint32_t used = spsc_used(&s_spk_ring);
         if (s_spk_active) {
-            // Smooth proportional feedback (16.16 format, nominal 48.000 kHz = 48 << 16)
-            // Target fill = 3 frames (11520 B = 60 ms). Positive error -> request slightly faster rate.
             int32_t err = (int32_t)(STEREO_PCM_BYTES * 3) - (int32_t)used;
             int32_t delta = err / 4; // +/-3840B (+/-20ms) -> +/-960 (~+/-300 ppm)
             if (delta > 8192) delta = 8192;
             if (delta < -8192) delta = -8192;
-            tud_audio_fb_set((uint32_t)((int32_t)(48U << 16) + delta));
+            tud_audio_n_fb_set(0, (uint32_t)((int32_t)(48U << 16) + delta));
         }
 
         if (!s_spk_primed) {
@@ -693,36 +681,6 @@ static void audio_duplex_task(void *arg)
             }
         }
 
-        // 2. Mic RX: SRTP -> Opus Dec -> Lock-Free SPSC Mic Ring (48kHz mono, 60ms prime)
-        size_t mop_len = 0;
-        while (rtc_endpoint_recv_mic_opus(mic_opus, 384, &mop_len)) {
-            esp_audio_dec_in_raw_t raw = {.buffer = mic_opus, .len = (uint32_t)mop_len};
-            esp_audio_dec_out_frame_t decf = {.buffer = mic_pcm, .len = MONO_PCM_BYTES};
-            esp_audio_dec_info_t info = {0};
-            int64_t t0 = esp_timer_get_time();
-            esp_audio_err_t derr = esp_opus_dec_decode(dec_hd, &raw, &decf, &info);
-            dec_us_sum += (uint64_t)(esp_timer_get_time() - t0);
-            if (derr == ESP_AUDIO_ERR_OK) {
-                uint32_t out_bytes = decf.decoded_size > 0 ? decf.decoded_size : MONO_PCM_BYTES;
-                if (s_mic_mute_frames > 0) {
-                    s_mic_mute_frames--;
-                    memset(mic_pcm, 0, out_bytes);
-                }
-                if (spsc_write(&s_mic_ring, mic_pcm, out_bytes) == out_bytes) {
-                    mic_ok++;
-                    if (!s_mic_primed) {
-                        mic_queued++;
-                        if (mic_queued >= 3) {
-                            s_mic_primed = true;
-                            mic_queued = 0;
-                        }
-                    }
-                }
-            } else {
-                mic_err++;
-            }
-        }
-
         slot++;
         if ((slot % 250) == 0) {
             uint32_t drops = s_spk_rb_drops;
@@ -738,29 +696,67 @@ static void audio_duplex_task(void *arg)
                          (unsigned long)spsc_used(&s_spk_ring),
                          spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0);
             }
-            if (mic_ok > 0 || mic_err > 0 || spk_tx > 0) {
-                static int s_stereo_info_cnt = 2;
-                if (spk_tx >= 200 && s_stereo_info_cnt > 0) {
-                    s_stereo_info_cnt--;
-                    ESP_LOGI(TAG, "Stereo Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
-                             (unsigned long)spk_tx,
-                             spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0,
-                             (unsigned long)mic_ok,
-                             mic_ok ? (double)dec_us_sum / mic_ok / 1000.0 : 0.0,
-                             (unsigned long)mic_err);
-                } else {
-                    ESP_LOGD(TAG, "Audio 5s: SpkTX=%lu (%.1fms), MicOK=%lu (%.1fms), MicErr=%lu",
-                             (unsigned long)spk_tx,
-                             spk_tx ? (double)enc_us_sum / spk_tx / 1000.0 : 0.0,
-                             (unsigned long)mic_ok,
-                             mic_ok ? (double)dec_us_sum / mic_ok / 1000.0 : 0.0,
-                             (unsigned long)mic_err);
-                }
+            if (spk_tx > 0) {
+                ESP_LOGD(TAG, "SpkTX 5s: frames=%lu (%.1fms)",
+                         (unsigned long)spk_tx, (double)enc_us_sum / spk_tx / 1000.0);
             }
-            spk_tx = mic_ok = mic_err = spk_reprime = spk_catchup = 0;
-            enc_us_sum = dec_us_sum = 0;
+            spk_tx = spk_reprime = spk_catchup = 0;
+            enc_us_sum = 0;
         }
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(20));
+    }
+}
+
+static void audio_mic_rx_task(void *arg)
+{
+    (void)arg;
+
+    void *dec_hd = NULL;
+    esp_opus_dec_cfg_t dec_cfg = {
+        .sample_rate = SAMPLE_RATE_HZ,
+        .channel = 1,
+        .frame_duration = ESP_OPUS_DEC_FRAME_DURATION_20_MS,
+        .self_delimited = false,
+    };
+
+    if (esp_opus_dec_open(&dec_cfg, sizeof(dec_cfg), &dec_hd) != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "Failed to open Opus mic decoder");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    uint8_t *mic_opus = malloc(384);
+    uint8_t *mic_pcm = malloc(MONO_PCM_BYTES);
+    uint32_t mic_queued = 0;
+
+    ESP_LOGI(TAG, "Core 0 Mono Opus Mic RX ready (48kHz mono, cross-core lock-free SPSC)");
+
+    while (1) {
+        size_t mop_len = 0;
+        bool got_any = false;
+        while (rtc_endpoint_recv_mic_opus(mic_opus, 384, &mop_len)) {
+            got_any = true;
+            esp_audio_dec_in_raw_t raw = {.buffer = mic_opus, .len = (uint32_t)mop_len};
+            esp_audio_dec_out_frame_t decf = {.buffer = mic_pcm, .len = MONO_PCM_BYTES};
+            esp_audio_dec_info_t info = {0};
+            if (esp_opus_dec_decode(dec_hd, &raw, &decf, &info) == ESP_AUDIO_ERR_OK) {
+                uint32_t out_bytes = decf.decoded_size > 0 ? decf.decoded_size : MONO_PCM_BYTES;
+                if (s_mic_mute_frames > 0) {
+                    s_mic_mute_frames--;
+                    memset(mic_pcm, 0, out_bytes);
+                }
+                if (spsc_write(&s_mic_ring, mic_pcm, out_bytes) == out_bytes) {
+                    if (!s_mic_primed) {
+                        mic_queued++;
+                        if (mic_queued >= 3) {
+                            s_mic_primed = true;
+                            mic_queued = 0;
+                        }
+                    }
+                }
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(got_any ? 5 : 10));
     }
 }
 
@@ -819,8 +815,10 @@ esp_err_t usb_bridge_init(void)
 
     xTaskCreatePinnedToCoreWithCaps(usb_hid_task, "usb_hid", 4096, NULL, 4, NULL, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    xTaskCreatePinnedToCoreWithCaps(audio_duplex_task, "opus_duplex", 49152, NULL, 3, NULL, 1,
+    xTaskCreatePinnedToCoreWithCaps(audio_spk_tx_task, "opus_spk_tx", 36864, NULL, 3, NULL, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + Direct ISR SPSC UAC 2.0 + Core 1 Opus)");
+    xTaskCreatePinnedToCoreWithCaps(audio_mic_rx_task, "opus_mic_rx", 28672, NULL, 3, NULL, 0,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + Dual-Core Stereo Opus + Direct ISR SPSC UAC 2.0)");
     return ESP_OK;
 }
