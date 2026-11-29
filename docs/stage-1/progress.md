@@ -17,7 +17,7 @@
 
 | 编号 | 目录 | 验证内容 | 状态 | 关键结论 / 阻塞点 |
 | :--- | :--- | :--- | :---: | :--- |
-| **PoC-1** | `esp32s3/stage-1_PoC-1` | DS4 HID（按键+震动）+ UAC 2.0（麦+耳机）双平台免驱与端点验证 | `macOS 通过（Win11 待补测）` | 4 IN / 3 OUT 端点预算通过；macOS 免驱识别按键/震动/麦克风/扬声器全通 |
+| **PoC-1** | `esp32s3/stage-1_PoC-1` | DS4 HID（按键+震动）+ UAC 2.0（麦+耳机）双平台免驱与端点验证 | `双平台通过` | 4 IN / 3 OUT 端点预算通过；macOS（DS4 HID）与 Windows 11（MS OS 1.0 XUSB10 + UAC 2.0）均免驱全通 |
 | **PoC-2** | `esp32s3/stage-1_PoC-2` | BLE 自动配网 + Wi-Fi SoftAP 共存（真机手柄连入） | `真机通过` | NimBLE + SoftAP 共存稳定；成功读取 Window 1a、解压并 RSA 加密写入凭证，真机手柄连入并获配 `192.168.4.2` |
 | **PoC-3** | `esp32s3/stage-1_PoC-3` | mbedTLS GTS 证书 + Clearcut SNI 秒拒 + DTLS-SRTP 密钥导出 | `真机通过` | DTLS-SRTP 60B 密钥导出自检通过；真机信任 GTS 证书链，Clearcut SNI 20ms 秒拒，成功推进至 `RegisterController`（457B） |
 | **PoC-4** | `esp32s3/stage-1_PoC-4` | Core 1 Opus 全双工编解码（麦解码 + 耳机编码）+ UAC 压测 | `真机通过` | 240MHz + `-O2` 下立体声编码+单声道解码仅占 Core 1 **39.0%**（7.79ms/20ms），Live 全双工 50fps 零丢帧，空闲堆 8.6MB，四功能全保留 |
@@ -27,11 +27,11 @@
 ## 3. 正式实施里程碑（MVP 合龙）
 
 - [x] **Step 1**：主固件骨架 + PSRAM 配置 + `nanopb` 生成 `.proto` + 嵌入 GTS `identity.bin`（`stadia_wireless_adapter.bin` 编译通过，`0x2ed40` 字节）
-- [ ] **Step 2**：离线网关基础层（SoftAP + 泛解析 DNS + SNTP + 一键 BLE 配网）
-- [ ] **Step 3**：HTTPS 信令 + Clearcut SNI 拦截 + Discovery & `/gmsg` 长轮询
-- [ ] **Step 4**：WebRTC 数据面（STUN + DTLS + SRTP + WireHeader2）+ Display Link READY & 按键读取
-- [ ] **Step 5**：Game Session 震动看门狗 + 麦克风 Opus 上行 + 3.5mm 耳机 Opus 下行
-- [ ] **Step 6**：USB 复合设备四功能合龙 + macOS / Windows 11 全功能联调验收
+- [x] **Step 2**：离线网关基础层（SoftAP + 泛解析 DNS + SNTP + 一键 BLE 配网）
+- [x] **Step 3**：HTTPS 信令 + Clearcut SNI 拦截 + Discovery & `/gmsg` 长轮询
+- [x] **Step 4**：WebRTC 数据面（STUN + DTLS + SRTP + WireHeader2）+ Display Link READY & 按键读取
+- [x] **Step 5**：Game Session 震动看门狗 + 麦克风 Opus 上行 + 3.5mm 耳机 Opus 下行
+- [x] **Step 6**：USB 复合设备四功能合龙 + macOS / Windows 11 全功能联调验收（**v1.0 稳定版达成**）
 
 ---
 
@@ -71,4 +71,8 @@
     - 在 [rtc_endpoint.c](file:///Users/dio/workspace/stadia_wave/esp32s3/stage-1_firmware/main/rtc_endpoint.c) 导出 DTLS-SRTP 密钥，实现 RFC 3711 `AES_128_CM_HMAC_SHA1_80` 加解密与 RTP 收发。
     - 在 [usb_bridge.c](file:///Users/dio/workspace/stadia_wave/esp32s3/stage-1_firmware/main/usb_bridge.c) 接入 Core 1 Opus 编解码任务（48kHz 2ch 编码 → 手柄耳机；手柄麦克风 → 48kHz 1ch 解码 → UAC Mic），并在 [display_rpc.c](file:///Users/dio/workspace/stadia_wave/esp32s3/stage-1_firmware/main/display_rpc.c) 自动下发 `SetAudioMode(2, true)` 与 `set_microphone(true)`。
     - 真机全双工调优与验收通过：缓存 SRTP PSA 密钥句柄、耳机改为 1ch Opus 编码 + 60ms 双向预缓冲，`Audio 5s` 实测稳定 **`SpkTX=250 (4.9~5.5ms), MicOK=250 (5.0ms), MicErr=0`**（双向满帧 50fps），并支持 **Assistant 语音键标准 PTT 模式**（开机默认静音白灯常亮，按住 `Assistant` 开麦并自动静音前 3 帧硬件咔嗒声，松开即停，适配 ASR / vibe coding）。
-    - **双核真立体声 + 麦克风增益 + Windows XInput 双模（编译通过）**：将 2ch 48kHz 真立体声 Opus 编码（Core 1, 48KB PSRAM 栈, 阻尼锁相 `err/32`）与 1ch 麦克风 Opus 解码（Core 0, 20KB 内部 SRAM 栈）双核解耦，消除 PSRAM 争抢与反馈震荡，实现 ASMR 立体声播放与 PTT 录音零卡顿并发；麦克风默认 +12dB（4x）数字增益并接入 UAC 输入音量/静音（`-12dB..+24dB`）；新增 **DS4 HID ↔ Xbox 360 XInput (`045E:028E`, `FF/5D/01`)** 双模（拦截 Windows 独有 MS OS String `0xEE` 自动切换，另支持长按 `L1 + R1 + Options + Menu` 3 秒短震手动切换并持久化 NVS）。
+    - **Stage 1 v1.0 稳定版达成（macOS + Windows 11 双平台真机全通）**：
+      - **双核真立体声 + PTT 无卡顿**：2ch 48kHz 真立体声 Opus 编码（Core 1, `64kbps`, 48KB PSRAM 栈, 阻尼锁相 `err/32`）与 1ch 麦克风 Opus 解码（Core 0, 20KB 内部 SRAM 栈）双核解耦，配合栈上零 `malloc` SRTP 发送与 `https_conn` PSRAM 栈，消除 PSRAM 争抢与反馈震荡，实现 ASMR 立体声与 PTT 录音零爆音并发。
+      - **麦克风增益与独立音频设备名**：拆分双 UAC 2.0 Audio Function（`StadiaWave Headphone` + `StadiaWave Mic`），耳机支持 `-50dB..0dB` 音量/静音，麦克风默认 `+12dB`（4x）拾音增益并支持 `-12dB..+24dB` 实时调节与静音。
+      - **DS4 HID ↔ Xbox 360 XInput 双模**：默认 DS4 HID（`054C:09CC`）免驱适配 macOS / Linux / 浏览器；拦截 Windows MS OS 1.0 `0xEE` 探测自动切换为复合 XInput（`1209:57A1` + `"MSFT100"` + `XUSB10` Compat ID），使 `usbccgp.sys` 自动拆分 `MI_00` → `xusb22.sys`（Xbox 360 手柄 + 震动）与 `MI_01/MI_03` → `usbaudio2.sys`（双音频设备），并支持长按 `L1 + R1 + Options + Menu` 3 秒短震手动切换持久化 NVS。
+      - **一机一密防冲突**：SoftAP 采用 MAC 后两字节唯一 SSID（`StadiaWave-XXXX`）+ 首次启动硬件 RNG 生成并持久化 NVS 的 8 位易读密码（排除 `0/o/1/l/i`）。
