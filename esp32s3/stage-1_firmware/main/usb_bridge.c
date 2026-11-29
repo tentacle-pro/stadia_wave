@@ -817,8 +817,9 @@ esp_err_t usb_bridge_init(void)
 
     xTaskCreatePinnedToCoreWithCaps(usb_hid_task, "usb_hid", 4096, NULL, 4, NULL, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    // Keep Stereo Opus encoder stack in fast internal SRAM to cut encode time nearly in half
-    xTaskCreatePinnedToCore(audio_spk_tx_task, "opus_spk_tx", 28672, NULL, 3, NULL, 1);
+    // Keep 48KB stack in PSRAM (2ch Stereo Opus needs >32KB stack; leaves ~80KB internal SRAM for Wi-Fi/TLS)
+    xTaskCreatePinnedToCoreWithCaps(audio_spk_tx_task, "opus_spk_tx", 49152, NULL, 3, NULL, 1,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     xTaskCreatePinnedToCoreWithCaps(audio_mic_rx_task, "opus_mic_rx", 28672, NULL, 3, NULL, 0,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + Fast-SRAM Stereo Opus + Core 0 Mic + ISR SPSC UAC 2.0)");
