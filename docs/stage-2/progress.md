@@ -1,5 +1,6 @@
-# Stage 2 开发进度追踪看板
+# Stage 2 开发进度追踪看板（已结项）
 
+> **当前状态**：**Stage 2 已正式结项**，下一阶段进入 **Stage 2.5（[flasher-plan.md](./flasher-plan.md)）**。  
 > **锚定目标**：为 ESP32-S3 适配器新增 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0）**，并在 `StadiaWave Companion`（NSH `0.6.0`）中实现 USB 直连与「Gamepad ↔ Remote」一键切换，彻底取代 `Wave Bridge + Stadiacast`，无缝衔接按键编排与 Vibe Coding 语音工作流。  
 > 详细技术方案见同目录 [plan.md](./plan.md)。
 

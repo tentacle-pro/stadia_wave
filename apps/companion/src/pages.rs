@@ -194,6 +194,13 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                         .child(control().child(text("检查更新").text_size(px(12.0)))),
                 ),
         )
+        .child(
+            text(
+                "配合 StadiaWave USB 适配器，让每一支 Stadia 手柄重新焕发生命——在即插即用的游戏手柄与桌面遥控之间自由切换，通过高度个性化的按键功能编排与无线语音输入，释放这支如今最好玩的开源手柄的无限潜能。",
+            )
+            .text_size(px(12.5))
+            .text_color(rgb(MUTED)),
+        )
         .child(when(
             move || !update_notice.get().is_empty(),
             move || {
@@ -386,6 +393,17 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                             .text_color(rgb(MUTED))
                     },
                 )),
+        )
+        .child(
+            view()
+                .pt_1()
+                .child(
+                    text(
+                        "商标声明：Google、Stadia 及相关标识均为 Google LLC 的注册商标。Stadia Wave 为独立的开源社区项目，与 Google LLC 无任何关联，亦未获得其官方认可或赞助。",
+                    )
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED)),
+                ),
         )
 }
 
