@@ -209,6 +209,7 @@ pub fn mapping_scroll(dx: i32, dy: i32) {
 /// What macOS sees this process as. Privacy permissions (local network, accessibility)
 /// are granted to the app that launched the process tree, not to a helper it spawns,
 /// so the interface names that app instead of leaving the user guessing.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct Identity {
     /// Name of the running bundle, or "Wave Companion" outside a bundle.
@@ -219,11 +220,13 @@ pub struct Identity {
     pub launcher: String,
 }
 
+#[allow(dead_code)]
 pub fn identity() -> Identity {
     static IDENTITY: std::sync::OnceLock<Identity> = std::sync::OnceLock::new();
     IDENTITY.get_or_init(compute_identity).clone()
 }
 
+#[allow(dead_code)]
 fn compute_identity() -> Identity {
     let executable = std::env::current_exe().ok();
     let bundle = executable.as_deref().and_then(app_bundle);

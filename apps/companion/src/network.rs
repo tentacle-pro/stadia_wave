@@ -154,6 +154,7 @@ fn run_usb_worker(
     let mut voxtmini_rec_id: Option<String> = None;
     let mut mic_restore_at: Option<Instant> = None;
     let mut last_poll = Instant::now() - Duration::from_secs(1);
+    let mut last_gp_tel = Instant::now() - Duration::from_secs(2);
 
     loop {
         // 1. Drain any pending UI commands
@@ -573,6 +574,46 @@ fn run_usb_worker(
             if s.adapter_mode != mode {
                 s.adapter_mode = mode;
                 s.status = status_for_mode(mode, false);
+                if !mode.is_gamepad() {
+                    s.hardware = HardwareState::default();
+                    s.headset = false;
+                    s.mic_on = false;
+                    s.charging = false;
+                }
+            }
+            drop(s);
+
+            if mode.is_gamepad() && last_gp_tel.elapsed() >= Duration::from_secs(1) {
+                last_gp_tel = Instant::now();
+                if let Some(tel) = wave_adapter::read_gamepad_telemetry(&mut api, mode) {
+                    let mut s = state.lock().unwrap();
+                    s.headset = tel.headset;
+                    s.mic_on = tel.mic_on;
+                    s.charging = tel.charging;
+                    s.hardware = HardwareState {
+                        running: true,
+                        version: Some("USB Gamepad".into()),
+                        message: if tel.ready {
+                            "手柄已通过无线连接".into()
+                        } else {
+                            "等待手柄连接".into()
+                        },
+                        controllers: if tel.ready {
+                            vec![ControllerState {
+                                id: CONTROLLER_ID.into(),
+                                ready: true,
+                                battery_percent: tel.battery_percent,
+                                rumble_ready: tel.rumble_ready,
+                                held: vec![],
+                                device_id: Some("Stadia Wireless".into()),
+                                ip: None,
+                            }]
+                        } else {
+                            vec![]
+                        },
+                        network_blocked: false,
+                    };
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(40));

@@ -35,7 +35,7 @@ fn main() -> impl std::process::Termination {
             app_id: "dev.stadiawave.companion".to_owned(),
             #[cfg(target_os = "macos")]
             icon: app_icon(),
-            size: (1180, 820),
+            size: (1020, 520),
             ..Default::default()
         },
     )

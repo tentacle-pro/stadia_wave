@@ -4,7 +4,7 @@ use crate::{
     network::{Command, ViewState},
 };
 use base64::Engine;
-use nsh_base::button;
+use nsh_base::{button, tooltip};
 use nsh_core::element::{ImageSrc, Painter, canvas, image, input};
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
@@ -21,8 +21,75 @@ fn controller_image() -> nsh_core::element::Image {
     image(ImageSrc::from(uri.as_str()))
 }
 
+fn adapter_image() -> nsh_core::element::Image {
+    static ADAPTER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let uri = ADAPTER.get_or_init(|| {
+        let data = base64::engine::general_purpose::STANDARD
+            .encode(include_bytes!("../assets/adapter.png"));
+        format!("data:image/png;base64,{data}")
+    });
+    image(ImageSrc::from(uri.as_str()))
+}
+
+fn macbook_image() -> nsh_core::element::Image {
+    static MACBOOK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let uri = MACBOOK.get_or_init(|| {
+        let data = base64::engine::general_purpose::STANDARD
+            .encode(include_bytes!("../assets/macbook.png"));
+        format!("data:image/png;base64,{data}")
+    });
+    image(ImageSrc::from(uri.as_str()))
+}
+
 fn controller(width: f32) -> impl IntoElement {
     controller_image().w(px(width)).h(px(width / 2.0))
+}
+
+fn adapter_photo(width: f32) -> impl IntoElement {
+    adapter_image().w(px(width)).h(px(width * 89.0 / 360.0))
+}
+
+fn macbook_photo(width: f32) -> impl IntoElement {
+    macbook_image().w(px(width)).h(px(width * 246.0 / 380.0))
+}
+
+fn info_hint(tip: &'static str) -> impl IntoElement {
+    view()
+        .w(px(16.0))
+        .h(px(16.0))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .tooltip(
+            tooltip().delay(180.0).child(
+                view()
+                    .px_2()
+                    .py_1()
+                    .max_w(px(260.0))
+                    .rounded_md()
+                    .bg(rgb(0x1f2d2a))
+                    .text_color(rgb(0xf4f8f7))
+                    .text_size(px(11.5))
+                    .child(text(tip)),
+            ),
+        )
+        .child(text("ⓘ").text_size(px(12.0)).text_color(rgb(MUTED)))
+}
+
+fn compact_row(label: &'static str, value: String) -> impl IntoElement {
+    view()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .py_1()
+                .child(text(label).text_size(px(12.0)).text_color(rgb(MUTED)))
+                .child(text(value).text_size(px(12.0)).text_color(rgb(INK))),
+        )
+        .child(rule())
 }
 
 pub(crate) const INK: u32 = 0x172321;
@@ -41,10 +108,6 @@ pub(crate) fn rule() -> impl IntoElement {
     view().h(px(1.0)).flex_none().bg(rgb(RULE))
 }
 
-fn vertical_rule() -> impl IntoElement {
-    view().w(px(1.0)).flex_none().bg(rgb(RULE))
-}
-
 pub(crate) fn control() -> nsh_core::element::View {
     view()
         .py_1()
@@ -53,19 +116,6 @@ pub(crate) fn control() -> nsh_core::element::View {
         .border(px(1.0))
         .border_color(rgb(0xb9cbc5))
         .bg(rgb(SURFACE))
-}
-
-fn row(label: &'static str, value: String) -> impl IntoElement {
-    view()
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .py_2()
-                .child(text(label).w(px(80.0)).flex_none().text_color(rgb(MUTED)))
-                .child(text(value).flex_1()),
-        )
-        .child(rule())
 }
 
 fn link(label: &'static str, url: &'static str) -> impl IntoElement {
@@ -83,50 +133,6 @@ fn link(label: &'static str, url: &'static str) -> impl IntoElement {
 // forwards to the same pane and keeps the anchor, which the system resolves.
 const ACCESSIBILITY_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-
-fn shorten_path(path: &str) -> String {
-    const LIMIT: usize = 38;
-    if path.chars().count() <= LIMIT {
-        return path.to_string();
-    }
-    let tail: String = path
-        .chars()
-        .skip(path.chars().count() - (LIMIT - 1))
-        .collect();
-    format!("…{tail}")
-}
-
-fn permission_row(
-    label: &'static str,
-    status: impl Fn() -> String + 'static,
-    settings: &'static str,
-    hint: &'static str,
-) -> impl IntoElement {
-    view()
-        .gap_1()
-        .py_1()
-        .child(text(label).text_size(px(12.0)).text_color(rgb(MUTED)))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(text(status).flex_1().text_size(px(13.0)))
-                .child(
-                    button()
-                        .on_press(move || {
-                            spawn(async move {
-                                let _ = open_url(settings).await;
-                            });
-                        })
-                        .child(control().child(text("打开"))),
-                ),
-        )
-        .child(when(
-            move || !hint.is_empty(),
-            move || text(hint).text_size(px(11.0)).text_color(rgb(MUTED)),
-        ))
-}
 
 pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement {
     let licenses = std::env::current_exe().ok().and_then(|executable| {
@@ -288,37 +294,137 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
         )
 }
 
-fn connection(
-    label: impl Fn() -> &'static str + 'static,
+fn usb_c_plug(pointing_right: bool, active: bool) -> impl IntoElement {
+    let body = rgb(if active { 0x2c4b43 } else { 0x8f9e99 });
+    let metal = rgb(if active { 0x8ba39c } else { 0xbcc7c3 });
+    let stroke = rgb(if active { 0x5aa795 } else { RULE });
+    let mut p = Painter::new();
+    if pointing_right {
+        // Strain relief -> plug body -> silver Type-C tongue pointing right
+        p = p
+            .fill_style(stroke)
+            .begin_path()
+            .rect(bounds(point(px(0.0), px(7.0)), size(px(4.0), px(4.0))))
+            .fill()
+            .fill_style(body)
+            .begin_path()
+            .rect(bounds(point(px(4.0), px(4.0)), size(px(11.0), px(10.0))))
+            .fill()
+            .fill_style(metal)
+            .begin_path()
+            .rect(bounds(point(px(15.0), px(6.0)), size(px(7.0), px(6.0))))
+            .fill();
+    } else {
+        // Silver Type-C tongue pointing left -> plug body -> strain relief
+        p = p
+            .fill_style(metal)
+            .begin_path()
+            .rect(bounds(point(px(0.0), px(6.0)), size(px(7.0), px(6.0))))
+            .fill()
+            .fill_style(body)
+            .begin_path()
+            .rect(bounds(point(px(7.0), px(4.0)), size(px(11.0), px(10.0))))
+            .fill()
+            .fill_style(stroke)
+            .begin_path()
+            .rect(bounds(point(px(18.0), px(7.0)), size(px(4.0), px(4.0))))
+            .fill();
+    }
+    canvas(p).w(px(22.0)).h(px(18.0)).flex_none()
+}
+
+fn usb_c_cable(
+    label: impl Fn() -> String + 'static,
     active: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     view()
         .flex_1()
+        .flex_row()
         .items_center()
-        .gap_2()
+        .child(dynamic(move || usb_c_plug(false, active())))
+        .child(
+            view()
+                .flex_1()
+                .h(px(2.0))
+                .bg(move || rgb(if active() { 0x5aa795 } else { RULE })),
+        )
         .child(
             view()
                 .flex_row()
-                .gap_2()
                 .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_full()
+                .border_1()
+                .border_color(move || rgb(if active() { 0xb8ddd4 } else { RULE }))
+                .bg(move || rgb(if active() { 0xedf7f4 } else { 0xf2f5f4 }))
                 .child(
                     view()
-                        .w(px(8.0))
-                        .h(px(8.0))
+                        .w(px(6.0))
+                        .h(px(6.0))
                         .rounded_full()
-                        .bg(move || rgb(if active() { MINT } else { 0x82948d })),
+                        .bg(move || rgb(if active() { MINT } else { 0x94a49e })),
                 )
                 .child(
                     text(label)
-                        .text_size(px(12.0))
+                        .text_size(px(11.0))
                         .text_color(move || rgb(if active() { MINT } else { MUTED })),
                 ),
         )
         .child(
             view()
-                .h(px(1.0))
-                .w_full()
+                .flex_1()
+                .h(px(2.0))
                 .bg(move || rgb(if active() { 0x5aa795 } else { RULE })),
+        )
+        .child(dynamic(move || usb_c_plug(true, active())))
+}
+
+fn connection(
+    label: impl Fn() -> String + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            view()
+                .flex_1()
+                .h(px(1.0))
+                .bg(move || rgb(if active() { 0x6cb5a3 } else { RULE })),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_full()
+                .border_1()
+                .border_color(move || rgb(if active() { 0xb8ddd4 } else { RULE }))
+                .bg(move || rgb(if active() { 0xedf7f4 } else { 0xf2f5f4 }))
+                .child(
+                    view()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(move || rgb(if active() { MINT } else { 0x94a49e })),
+                )
+                .child(
+                    text(label)
+                        .text_size(px(11.0))
+                        .text_color(move || rgb(if active() { MINT } else { MUTED })),
+                ),
+        )
+        .child(
+            view()
+                .flex_1()
+                .h(px(1.0))
+                .bg(move || rgb(if active() { 0x6cb5a3 } else { RULE })),
         )
 }
 
@@ -326,11 +432,11 @@ pub fn overview(
     model: Signal<ViewState>,
     provider: Signal<String>,
     endpoint: Signal<String>,
+    page: Signal<usize>,
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
 ) -> impl IntoElement {
     let authorized = signal(desktop::authorized());
     let stats = signal(crate::statistics::read());
-    let identity = desktop::identity();
     set_interval(std::time::Duration::from_millis(750), move || {
         let next = desktop::authorized();
         if next != authorized.get() {
@@ -356,393 +462,510 @@ pub fn overview(
     let cmd_to_remote = commands.clone();
     let cmd_ble = commands;
     view()
-        .gap_5()
+        .flex_1()
+        .p_5()
+        .gap_4()
         .text_color(rgb(INK))
-        .text_size(px(14.0))
+        .text_size(px(12.5))
         .child(
-            view().gap_1().child(heading("概览", 33.0)).child(
-                text(move || model.get().status).text_color(rgb(MUTED)),
-            ),
-        )
-        .child(
+            // Top bar: compact 19px title + info tooltip on left, status pill on right (draggable)
             view()
-                .pt_5()
-                .gap_4()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .window_drag(true)
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_3()
-                        .child(controller(120.0))
-                        .child(connection(
-                            move || {
-                                if controller_ready() {
-                                    "Wi-Fi 已连接"
-                                } else if is_remote() {
-                                    "等待手柄"
-                                } else {
-                                    "手柄模式"
-                                }
-                            },
-                            move || controller_ready() || model.get().adapter_mode.is_gamepad(),
-                        ))
-                        .child(node_icon(false))
-                        .child(connection(
-                            move || {
-                                if is_remote() {
-                                    "USB 遥控"
-                                } else if adapter_present() {
-                                    "USB 手柄"
-                                } else {
-                                    "未插入"
-                                }
-                            },
-                            adapter_present,
-                        ))
-                        .child(node_icon(true)),
+                        .gap_2()
+                        .child(heading("概览", 19.0))
+                        .child(info_hint(
+                            "StadiaWave 通过专用 USB 适配器无线连接 Stadia 手柄：默认免驱手柄模式即插即玩；切入遥控模式后激活按键编排与语音输入。",
+                        )),
                 )
                 .child(
                     view()
                         .flex_row()
-                        .gap_5()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(move || {
+                            rgb(if is_remote() && controller_ready() {
+                                0xdcf0ea
+                            } else if adapter_present() {
+                                0xeaf2ef
+                            } else {
+                                0xedf0ef
+                            })
+                        })
                         .child(
                             view()
-                                .flex_1()
-                                .gap_2()
-                                .child(heading("Stadia 手柄", 20.0))
-                                .child(dynamic(move || {
-                                    let state = model.get();
-                                    if !state.adapter_mode.is_remote() {
-                                        return vec![
-                                            view().p_2().child(
-                                                text(if state.adapter_mode.is_gamepad() {
-                                                    "当前为免驱手柄模式，遥测信息在遥控模式下可用。"
-                                                } else {
-                                                    "请先插入 StadiaWave USB 适配器。"
-                                                })
-                                                .text_color(rgb(MUTED)),
-                                            ),
-                                        ];
-                                    }
-                                    let controllers = state.hardware.controllers;
-                                    if controllers.is_empty() {
-                                        return vec![
-                                            view()
-                                                .p_2()
-                                                .child(text("等待手柄无线连接…").text_color(rgb(MUTED))),
-                                        ];
-                                    }
-                                    controllers
-                                        .into_iter()
-                                        .map(|device| {
-                                            let batt = match device.battery_percent {
-                                                Some(v) if state.charging => format!("{v}%（充电中）"),
-                                                Some(v) => format!("{v}%"),
-                                                None => "未知".into(),
-                                            };
-                                            view()
-                                                .child(row("名称", "Stadia Controller".into()))
-                                                .child(row("电量", batt))
-                                                .child(row(
-                                                    "3.5mm 耳机",
-                                                    if state.headset { "已插入" } else { "未插入" }
-                                                        .into(),
-                                                ))
-                                                .child(row(
-                                                    "麦克风",
-                                                    if state.mic_on { "收音中" } else { "待机" }
-                                                        .into(),
-                                                ))
-                                        })
-                                        .collect::<Vec<_>>()
-                                }))
-                                .child(when(
-                                    move || {
-                                        model
-                                            .get()
-                                            .hardware
-                                            .controllers
-                                            .iter()
-                                            .any(|c| c.rumble_ready)
-                                    },
-                                    move || {
-                                        let cmd = cmd_rumble.clone();
-                                        view().pt_1().child(
-                                            button()
-                                                .on_press(move || {
-                                                    let _ = cmd.send(Command::Rumble {
-                                                        left: 180,
-                                                        right: 180,
-                                                        duration_ms: 280,
-                                                    });
-                                                })
-                                                .child(control().child(text("测试震动"))),
-                                        )
-                                    },
-                                ))
-                                .child(link(
-                                    "如何刷 282115 稳定版 Wi-Fi 固件",
-                                    "https://github.com/luigimannoni/stadia-controller-flasher",
-                                )),
+                                .w(px(7.0))
+                                .h(px(7.0))
+                                .rounded_full()
+                                .bg(move || {
+                                    rgb(if adapter_present() { MINT } else { 0x94a49e })
+                                }),
                         )
-                        .child(vertical_rule())
                         .child(
-                            view()
-                                .flex_1()
-                                .gap_2()
-                                .child(heading("StadiaWave USB 适配器", 20.0))
-                                .child(dynamic(move || {
-                                    let state = model.get();
-                                    let audio_text = if state.adapter_mode.is_connected() {
-                                        "StadiaWave Headphone + Mic".into()
-                                    } else {
-                                        "—".into()
-                                    };
-                                    let fallback_text = if state.adapter_mode.is_remote() {
-                                        if state.fallback_xinput {
-                                            "Xbox 360 (XInput)"
-                                        } else {
-                                            "DS4 HID"
-                                        }
-                                        .into()
-                                    } else {
-                                        "—".into()
-                                    };
-                                    view()
-                                        .child(row("当前模式", state.adapter_mode.label().into()))
-                                        .child(row("USB 音频", audio_text))
-                                        .child(row("回退模式", fallback_text))
-                                }))
-                                .child(
-                                    view()
-                                        .pt_2()
-                                        .gap_2()
-                                        .child(
-                                            text("工作模式切换")
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::SEMIBOLD),
-                                        )
-                                        .child(
-                                            view()
-                                                .flex_row()
-                                                .gap_2()
-                                                .flex_wrap()
-                                                .child(
-                                                    button()
-                                                        .disabled(move || {
-                                                            let s = model.get();
-                                                            s.switching_mode
-                                                                || !s.adapter_mode.is_remote()
-                                                        })
-                                                        .on_press(move || {
-                                                            let _ = cmd_to_gamepad
-                                                                .send(Command::SwitchToGamepad);
-                                                        })
-                                                        .child(
-                                                            view()
-                                                                .px_3()
-                                                                .py_2()
-                                                                .rounded_md()
-                                                                .border_1()
-                                                                .border_color(rgb(RULE))
-                                                                .bg(move || {
-                                                                    rgb(if model
-                                                                        .get()
-                                                                        .adapter_mode
-                                                                        .is_gamepad()
-                                                                    {
-                                                                        0xc3e6df
-                                                                    } else {
-                                                                        0xf0f4f2
-                                                                    })
-                                                                })
-                                                                .child(text("手柄模式")),
-                                                        ),
-                                                )
-                                                .child(
-                                                    button()
-                                                        .disabled(move || {
-                                                            let s = model.get();
-                                                            s.switching_mode
-                                                                || !s.adapter_mode.is_gamepad()
-                                                        })
-                                                        .on_press(move || {
-                                                            let _ = cmd_to_remote
-                                                                .send(Command::SwitchToRemote);
-                                                        })
-                                                        .child(
-                                                            view()
-                                                                .px_3()
-                                                                .py_2()
-                                                                .rounded_md()
-                                                                .border_1()
-                                                                .border_color(rgb(RULE))
-                                                                .bg(move || {
-                                                                    rgb(if model
-                                                                        .get()
-                                                                        .adapter_mode
-                                                                        .is_remote()
-                                                                    {
-                                                                        0xc3e6df
-                                                                    } else {
-                                                                        0xf0f4f2
-                                                                    })
-                                                                })
-                                                                .child(text("遥控模式")),
-                                                        ),
-                                                ),
-                                        )
-                                        .child(
-                                            text(
-                                                "遥控模式仅临时生效（不写入设备 NVS），退出 Companion 后自动切回手柄模式。",
-                                            )
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(MUTED)),
-                                        )
-                                        .child(when(
-                                            move || !model.get().command_result.is_empty(),
-                                            move || {
-                                                text(move || model.get().command_result)
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(MINT))
-                                            },
-                                        ))
-                                        .child(
-                                            view()
-                                                .pt_1()
-                                                .gap_1()
-                                                .child(
-                                                    text("手柄按键与摇杆测试请在「手柄模式」下前往浏览器测试：")
-                                                        .text_size(px(12.0))
-                                                        .text_color(rgb(MUTED)),
-                                                )
-                                                .child(link(
-                                                    "打开 Hardware Tester (Gamepad)",
-                                                    "https://hardwaretester.com/gamepad",
-                                                )),
-                                        )
-                                        .child(when(is_remote, move || {
-                                            let cmd = cmd_ble.clone();
-                                            view().pt_1().child(
-                                                button()
-                                                    .on_press(move || {
-                                                        let _ = cmd.send(Command::TriggerBleProv);
-                                                    })
-                                                    .child(control().child(text("触发 BLE 配网"))),
-                                            )
-                                        })),
-                                ),
-                        )
-                        .child(vertical_rule())
-                        .child(
-                            view()
-                                .flex_1()
-                                .gap_2()
-                                .child(heading("Wave Companion", 20.0))
-                                .child(dynamic(move || {
-                                    let p = provider.get();
-                                    let label = if p == asr::VOXTMINI_ID {
-                                        "VoxtMini（外部触发）".into()
-                                    } else {
-                                        format!(
-                                            "{} · {}",
-                                            asr::provider_by_id(&p).label,
-                                            endpoint.get()
-                                        )
-                                    };
-                                    row("语音识别", label)
-                                }))
-                                .child(dynamic(move || {
-                                    row(
-                                        "状态",
-                                        if model.get().recording.is_some() {
-                                            "正在录音"
-                                        } else {
-                                            "等待语音输入"
-                                        }
-                                        .into(),
-                                    )
-                                }))
-                                .child(row("运行身份", identity.name.clone()))
-                                .child(row("位置", shorten_path(&identity.path)))
-                                .child(row("启动方", identity.launcher.clone()))
-                                .child(
-                                    view()
-                                        .pt_3()
-                                        .gap_2()
-                                        .child(heading("系统权限", 16.0))
-                                        .child(permission_row(
-                                            "设备控制和数据访问",
-                                            move || {
-                                                if authorized.get() {
-                                                    "已授权".into()
-                                                } else {
-                                                    "未授权".into()
-                                                }
-                                            },
-                                            ACCESSIBILITY_SETTINGS,
-                                            "",
-                                        ))
-                                        .child(
-                                            text("授权对象是上方「运行身份」，用于遥控模式下模拟键盘与鼠标输入。")
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(MUTED)),
-                                        ),
-                                ),
+                            text(move || {
+                                let s = model.get();
+                                if s.switching_mode {
+                                    "正在切换模式…"
+                                } else if s.adapter_mode.is_remote() && controller_ready() {
+                                    "遥控模式已就绪"
+                                } else if s.adapter_mode.is_remote() {
+                                    "遥控模式 · 等待手柄"
+                                } else {
+                                    s.adapter_mode.label()
+                                }
+                            })
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || {
+                                rgb(if adapter_present() { MINT } else { MUTED })
+                            }),
                         ),
                 ),
         )
         .child(rule())
         .child(
+            // Hardware topology studio strip: Left MacBook Pro --(Type-C Cable)-- Center Slim Adapter --(Wi-Fi)-- Right Controller
             view()
+                .flex_row()
+                .items_center()
+                .px_2()
+                .py_1()
+                .gap_2()
+                .child(macbook_photo(106.0))
+                .child(usb_c_cable(
+                    move || {
+                        let m = model.get().adapter_mode;
+                        if m.is_remote() {
+                            "USB 遥控".into()
+                        } else if m.is_gamepad() {
+                            "USB 手柄".into()
+                        } else {
+                            "未插入".into()
+                        }
+                    },
+                    adapter_present,
+                ))
+                .child(adapter_photo(136.0))
+                .child(connection(
+                    move || {
+                        let s = model.get();
+                        if let Some(c) = s.hardware.controllers.iter().find(|c| c.ready) {
+                            if let Some(pct) = c.battery_percent {
+                                format!("Wi-Fi · {pct}%")
+                            } else {
+                                "Wi-Fi 已连接".into()
+                            }
+                        } else if s.adapter_mode.is_connected() {
+                            "等待手柄".into()
+                        } else {
+                            "未连接".into()
+                        }
+                    },
+                    controller_ready,
+                ))
+                .child(controller(110.0)),
+        )
+        .child(
+            // 3-Column info row: Left Companion | Center HERO Adapter Card | Right Stadia Controller
+            view()
+                .flex_row()
+                .items_start()
                 .gap_4()
                 .child(
+                    // Left column: Companion essentials (clean, no redundant title)
                     view()
-                        .flex_row()
-                        .items_center()
-                        .gap_4()
-                        .child(heading("使用统计", 22.0))
-                        .child(text("累计 · 本机").text_color(rgb(MUTED))),
+                        .flex_1()
+                        .gap_1()
+                        .pt_3()
+                        .child(
+                            view()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .py_1()
+                                        .child(
+                                            text("辅助功能权限")
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(MUTED)),
+                                        )
+                                        .child(
+                                            button()
+                                                .on_press(move || {
+                                                    spawn(async move {
+                                                        let _ =
+                                                            open_url(ACCESSIBILITY_SETTINGS).await;
+                                                    });
+                                                })
+                                                .child(
+                                                    text(move || {
+                                                        if authorized.get() {
+                                                            "✓ 已授权"
+                                                        } else {
+                                                            "未授权 · 去开启 ↗"
+                                                        }
+                                                    })
+                                                    .text_size(px(12.0))
+                                                    .text_color(move || {
+                                                        rgb(if authorized.get() {
+                                                            MINT
+                                                        } else {
+                                                            0xb45309
+                                                        })
+                                                    }),
+                                                ),
+                                        ),
+                                )
+                                .child(rule()),
+                        )
+                        .child(
+                            view()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .py_1()
+                                        .child(
+                                            text("语音识别")
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(MUTED)),
+                                        )
+                                        .child(
+                                            button()
+                                                .on_press(move || page.set(2))
+                                                .child(
+                                                    text(move || {
+                                                        let p = provider.get();
+                                                        if p == asr::VOXTMINI_ID {
+                                                            "VoxtMini ↗"
+                                                        } else if !endpoint.get().is_empty() {
+                                                            "自定义 ASR ↗"
+                                                        } else {
+                                                            "去配置 ↗"
+                                                        }
+                                                    })
+                                                    .text_size(px(12.0))
+                                                    .text_color(rgb(MINT)),
+                                                ),
+                                        ),
+                                )
+                                .child(rule()),
+                        ),
                 )
                 .child(
+                    // Center column: HERO elevated white card for StadiaWave Adapter & Mode Switch
                     view()
-                        .flex_row()
-                        .gap_4()
-                        .child(metric("已接收录音", move || {
-                            stats.get().received.to_string()
+                        .w(px(292.0))
+                        .flex_none()
+                        .p_3()
+                        .gap_2()
+                        .rounded_lg()
+                        .bg(rgb(0xffffff))
+                        .border_1()
+                        .border_color(rgb(0xb8ddd4))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(heading("StadiaWave 适配器", 13.5))
+                                .child(info_hint(
+                                    "遥控模式仅临时生效（不写入设备 NVS），退出 Companion 后自动切回手柄模式；手柄上长按 L1+R1+Options+Menu 3秒可切换 DS4 / Xbox 360。",
+                                )),
+                        )
+                        .child(
+                            // Segmented Mode Switch Pill
+                            view()
+                                .flex_row()
+                                .p_1()
+                                .gap_1()
+                                .rounded_full()
+                                .bg(rgb(0xedf4f2))
+                                .border_1()
+                                .border_color(rgb(0xd7e6e1))
+                                .child(
+                                    button()
+                                        .flex_1()
+                                        .disabled(move || {
+                                            let s = model.get();
+                                            s.switching_mode || !s.adapter_mode.is_remote()
+                                        })
+                                        .on_press(move || {
+                                            let _ = cmd_to_gamepad.send(Command::SwitchToGamepad);
+                                        })
+                                        .child(
+                                            view()
+                                                .h(px(28.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_full()
+                                                .bg(move || {
+                                                    rgb(if model.get().adapter_mode.is_gamepad() {
+                                                        MINT
+                                                    } else {
+                                                        0xedf4f2
+                                                    })
+                                                })
+                                                .child(
+                                                    text("手柄模式")
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(move || {
+                                                            rgb(if model
+                                                                .get()
+                                                                .adapter_mode
+                                                                .is_gamepad()
+                                                            {
+                                                                0xffffff
+                                                            } else {
+                                                                INK
+                                                            })
+                                                        }),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    button()
+                                        .flex_1()
+                                        .disabled(move || {
+                                            let s = model.get();
+                                            s.switching_mode || !s.adapter_mode.is_gamepad()
+                                        })
+                                        .on_press(move || {
+                                            let _ = cmd_to_remote.send(Command::SwitchToRemote);
+                                        })
+                                        .child(
+                                            view()
+                                                .h(px(28.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_full()
+                                                .bg(move || {
+                                                    rgb(if model.get().adapter_mode.is_remote() {
+                                                        MINT
+                                                    } else {
+                                                        0xedf4f2
+                                                    })
+                                                })
+                                                .child(
+                                                    text("✦ 遥控模式")
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(move || {
+                                                            rgb(if model
+                                                                .get()
+                                                                .adapter_mode
+                                                                .is_remote()
+                                                            {
+                                                                0xffffff
+                                                            } else {
+                                                                INK
+                                                            })
+                                                        }),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .child(dynamic(move || {
+                            let audio = if model.get().adapter_mode.is_connected() {
+                                "Headphone + Mic"
+                            } else {
+                                "—"
+                            };
+                            compact_row("音频", audio.into())
                         }))
-                        .child(vertical_rule())
-                        .child(metric("转写成功", move || {
-                            stats.get().success.to_string()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .pt_1()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            button()
+                                                .on_press(move || {
+                                                    spawn(async move {
+                                                        let _ = open_url(
+                                                            "https://hardwaretester.com/gamepad",
+                                                        )
+                                                        .await;
+                                                    });
+                                                })
+                                                .child(
+                                                    text("在浏览器测试按键 ↗")
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(MINT)),
+                                                ),
+                                        )
+                                        .child(info_hint(
+                                            "请在「手柄模式」下前往 Hardware Tester 测试全部按键与摇杆。",
+                                        )),
+                                )
+                                .child(when(is_remote, move || {
+                                    let cmd = cmd_ble.clone();
+                                    button()
+                                        .on_press(move || {
+                                            let _ = cmd.send(Command::TriggerBleProv);
+                                        })
+                                        .child(
+                                            text("BLE 配网")
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(MUTED)),
+                                        )
+                                })),
+                        )
+                        .child(when(
+                            move || !model.get().command_result.is_empty(),
+                            move || {
+                                text(move || model.get().command_result)
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MINT))
+                            },
+                        )),
+                )
+                .child(
+                    // Right column: Stadia Controller
+                    view()
+                        .flex_1()
+                        .gap_1()
+                        .pt_2()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .pb_1()
+                                .child(heading("Stadia 手柄", 13.5))
+                                .child(info_hint(
+                                    "手柄需刷入 282115 稳定版 Wi-Fi 固件；手柄模式与遥控模式均支持实时电量、耳机与麦克风状态上报。",
+                                )),
+                        )
+                        .child(dynamic(move || {
+                            let state = model.get();
+                            let ctrl = state.hardware.controllers.into_iter().find(|c| c.ready);
+                            let Some(device) = ctrl else {
+                                return view()
+                                    .gap_2()
+                                    .child(
+                                        text(if state.adapter_mode.is_connected() {
+                                            "等待手柄无线连接…"
+                                        } else {
+                                            "请先插入 USB 适配器"
+                                        })
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED)),
+                                    )
+                                    .child(
+                                        button()
+                                            .on_press(move || {
+                                                spawn(async move {
+                                                    let _ = open_url(
+                                                        "https://github.com/luigimannoni/stadia-controller-flasher",
+                                                    )
+                                                    .await;
+                                                });
+                                            })
+                                            .child(
+                                                text("刷写 Wi-Fi 固件指引 ↗")
+                                                    .text_size(px(11.5))
+                                                    .text_color(rgb(MINT)),
+                                            ),
+                                    );
+                            };
+                            let batt = match device.battery_percent {
+                                Some(v) if state.charging => format!("{v}%（充电中）"),
+                                Some(v) => format!("{v}%"),
+                                None => "—".into(),
+                            };
+                            view()
+                                .child(compact_row("电量", batt))
+                                .child(compact_row(
+                                    "3.5mm 耳机",
+                                    if state.headset { "已插入" } else { "未插入" }.into(),
+                                ))
+                                .child(compact_row(
+                                    "麦克风",
+                                    if state.mic_on { "收音中" } else { "待机" }.into(),
+                                ))
                         }))
-                        .child(vertical_rule())
-                        .child(metric("转写失败", move || {
-                            stats.get().failure.to_string()
-                        }))
-                        .child(vertical_rule())
-                        .child(metric("录音时长", move || {
-                            let seconds = stats.get().seconds.round() as u64;
-                            format!("{} 分 {} 秒", seconds / 60, seconds % 60)
-                        })),
+                        .child(when(
+                            move || {
+                                is_remote()
+                                    && model
+                                        .get()
+                                        .hardware
+                                        .controllers
+                                        .iter()
+                                        .any(|c| c.rumble_ready)
+                            },
+                            move || {
+                                let cmd = cmd_rumble.clone();
+                                view().pt_2().child(
+                                    button()
+                                        .on_press(move || {
+                                            let _ = cmd.send(Command::Rumble {
+                                                left: 180,
+                                                right: 180,
+                                                duration_ms: 280,
+                                            });
+                                        })
+                                        .child(
+                                            control()
+                                                .w_full()
+                                                .items_center()
+                                                .child(text("测试震动").text_size(px(11.5))),
+                                        ),
+                                )
+                            },
+                        )),
                 ),
         )
+        .child(view().flex_1())
         .child(rule())
         .child(
-            text("切入遥控模式后，按住 Assistant 说话，松开后检查浮窗：A 粘贴，B 丢弃重说。")
-                .text_color(rgb(MUTED)),
+            // Single sleek hairline footer strip
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text(move || {
+                        let s = stats.get();
+                        let sec = s.seconds.round() as u64;
+                        format!(
+                            "录音 {} · 成功 {} · {} 分 {} 秒",
+                            s.received,
+                            s.success,
+                            sec / 60,
+                            sec % 60
+                        )
+                    })
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED)),
+                )
+                .child(
+                    text("按住 Assistant 说话 · A 粘贴 / B 丢弃")
+                        .text_size(px(11.0))
+                        .text_color(rgb(MUTED)),
+                ),
         )
-}
-
-fn metric(label: &'static str, value: impl Fn() -> String + 'static) -> impl IntoElement {
-    view()
-        .flex_1()
-        .gap_1()
-        .child(
-            text(value)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(24.0)),
-        )
-        .child(text(label).text_color(rgb(MUTED)))
 }
 
 pub(crate) fn asr_settings(
@@ -764,7 +987,7 @@ pub(crate) fn asr_settings(
         .child(
             view()
                 .gap_1()
-                .child(heading("ASR 服务", 22.0))
+                .child(heading("ASR 服务", 15.0))
                 .child(
                     text(move || asr::provider_by_id(&provider.get()).summary.to_string())
                         .text_size(px(12.0))
@@ -1078,7 +1301,7 @@ pub(crate) fn asr_test(
         .gap_3()
         .text_size(px(14.0))
         .text_color(rgb(INK))
-        .child(heading("ASR 测试与最近录音", 22.0))
+        .child(heading("ASR 测试与最近录音", 15.0))
         .child(
             text(move || {
                 let p = provider.get();
@@ -1207,28 +1430,6 @@ pub(crate) fn asr_test(
                     )
             })
         }))
-}
-
-fn node_icon(laptop: bool) -> impl IntoElement {
-    let mut drawing = Painter::new().stroke_style(rgb(0x253b33)).line_width(2.0);
-    if laptop {
-        drawing = drawing
-            .begin_path()
-            .rect(bounds(point(px(24.0), px(12.0)), size(px(64.0), px(40.0))))
-            .stroke()
-            .begin_path()
-            .move_to(15.0, 58.0)
-            .line_to(97.0, 58.0)
-            .stroke();
-    } else {
-        for y in [12.0, 38.0] {
-            drawing = drawing
-                .begin_path()
-                .rect(bounds(point(px(24.0), px(y)), size(px(64.0), px(20.0))))
-                .stroke();
-        }
-    }
-    canvas(drawing).w(px(112.0)).h(px(74.0))
 }
 
 pub(crate) fn nav_icon(index: usize, selected: bool) -> impl IntoElement {

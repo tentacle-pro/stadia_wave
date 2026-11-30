@@ -12,7 +12,9 @@ mod voxtmini;
 
 use base64::Engine;
 use nsh_base::button;
-use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
+use nsh_core::desktop::{
+    TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind, WindowPosition,
+};
 use nsh_core::element::desktop::{
     MenuItem, current_window, on_app_quit, quit, set_tray, tray, window as desktop_window,
 };
@@ -47,6 +49,14 @@ pub fn App() -> impl IntoElement {
     let main_window = current_window();
     let mut window_options = WindowAttributes::default();
     window_options.close_on_press = Some(false);
+    #[cfg(target_os = "macos")]
+    {
+        let mut title_bar = TitleBarOptions::default();
+        title_bar.style = TitleBarStyle::Hidden;
+        title_bar.height = Some(px(38.0));
+        title_bar.controls_offset = Some(Point::new(px(14.0), px(12.0)));
+        window_options.title_bar = Some(title_bar);
+    }
     main_window.set(window_options);
     let hide_window = main_window.clone();
     main_window.on_close_press(move |_| hide_window.hide());
@@ -281,29 +291,51 @@ pub fn App() -> impl IntoElement {
                 .flex_1()
                 .child(
                     view()
-                        .w(px(206.0))
+                        .w(px(150.0))
                         .flex_none()
                         .p_3()
-                        .pt_6()
-                        .gap_2()
-                        .bg(rgb(0xe0f0ed))
+                        .pt_2()
+                        .gap_1()
+                        .bg(rgb(0xe4f1ee))
                         .text_color(rgb(pages::INK))
+                        .child(
+                            // Draggable top strip so macOS traffic lights float cleanly on the sidebar
+                            view()
+                                .h(px(if cfg!(target_os = "macos") { 28.0 } else { 8.0 }))
+                                .w_full()
+                                .window_drag(true),
+                        )
                         .child(
                             view()
                                 .flex_row()
-                                .items_center()
+                                .items_start()
                                 .gap_2()
-                                .p_2()
-                                .pb_5()
-                                .child(image(wave_mark).w(px(24.0)).h(px(24.0)).flex_none())
+                                .px_1()
+                                .pb_4()
+                                .window_drag(true)
                                 .child(
-                                    text("Stadia Wave")
-                                        .text_size(px(20.0))
-                                        .font_weight(FontWeight::SEMIBOLD),
+                                    image(wave_mark)
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .mt_1()
+                                        .flex_none(),
+                                )
+                                .child(
+                                    view()
+                                        .child(
+                                            text("Stadia Wave")
+                                                .text_size(px(14.5))
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(
+                                            text("Companion")
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(pages::MUTED)),
+                                        ),
                                 ),
                         )
                         .children(
-                            ["概览", "按键映射", "设置", "关于"]
+                            ["概览", "编排", "设置", "关于"]
                                 .into_iter()
                                 .enumerate()
                                 .map(|(index, label)| {
@@ -322,21 +354,21 @@ pub fn App() -> impl IntoElement {
                                             view()
                                                 .flex_row()
                                                 .items_center()
-                                                .gap_3()
-                                                .px_3()
-                                                .h(px(40.0))
+                                                .gap_2()
+                                                .px_2()
+                                                .h(px(34.0))
                                                 .rounded_md()
                                                 .bg(move || {
                                                     rgb(if page.get() == index {
-                                                        0xc3e6df
+                                                        0xc8e6df
                                                     } else {
-                                                        0xe0f0ed
+                                                        0xe4f1ee
                                                     })
                                                 })
                                                 .child(dynamic(move || {
                                                     pages::nav_icon(index, page.get() == index)
                                                 }))
-                                                .child(text(label).text_size(px(15.0))),
+                                                .child(text(label).text_size(px(13.0))),
                                         )
                                 })
                                 .collect::<Vec<_>>(),
@@ -348,10 +380,12 @@ pub fn App() -> impl IntoElement {
                                 .gap_2()
                                 .items_center()
                                 .justify_between()
-                                .pt_3()
+                                .px_1()
+                                .pt_2()
                                 .child(
-                                    text(concat!("版本 ", env!("CARGO_PKG_VERSION")))
-                                        .text_size(px(12.0)),
+                                    text(concat!("v", env!("CARGO_PKG_VERSION")))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(pages::MUTED)),
                                 )
                                 .child(
                                     button()
@@ -366,64 +400,84 @@ pub fn App() -> impl IntoElement {
                                         })
                                         .child(
                                             pages::control()
-                                                .child(text("检查更新").text_size(px(11.0))),
+                                                .px_2()
+                                                .py_1()
+                                                .child(text("检查更新").text_size(px(10.5))),
                                         ),
                                 ),
                         ),
                 )
                 .child(
-                    scroll().flex_1().child(
-                        view()
-                            .p_6()
-                            .gap_4()
-                            .child(when(
-                                move || page.get() == 0,
-                                move || {
-                                    pages::overview(
-                                        model,
-                                        provider,
-                                        endpoint,
-                                        adapter_commands.clone(),
-                                    )
-                                },
-                            ))
-                            .child(when(
-                                move || page.get() == 1,
-                                move || mapping_page::page(model, mapping_dirty, mapping_notice),
-                            ))
-                            .child(when(
-                                move || page.get() == 2,
-                                move || {
+                    view()
+                        .flex_1()
+                        .child(when(
+                            move || page.get() == 0,
+                            move || {
+                                pages::overview(
+                                    model,
+                                    provider,
+                                    endpoint,
+                                    page,
+                                    adapter_commands.clone(),
+                                )
+                            },
+                        ))
+                        .child(when(
+                            move || page.get() != 0,
+                            move || {
+                                let settings_dictation = dictation.clone();
+                                let about_icon = about_mark.clone();
+                                scroll().flex_1().child(
                                     view()
-                                        .gap_5()
-                                        .child(
-                                            text("设置")
-                                                .text_size(px(33.0))
-                                                .font_weight(FontWeight::SEMIBOLD),
-                                        )
-                                        .child(pages::rule())
-                                        .child(pages::asr_settings(
-                                            provider,
-                                            endpoint,
-                                            api_key,
-                                            language,
-                                            dictation.clone(),
+                                        .p_5()
+                                        .gap_4()
+                                        .child(when(
+                                            move || page.get() == 1,
+                                            move || {
+                                                mapping_page::page(
+                                                    model,
+                                                    mapping_dirty,
+                                                    mapping_notice,
+                                                )
+                                            },
                                         ))
-                                        .child(pages::rule())
-                                        .child(pages::asr_test(
-                                            model,
-                                            provider,
-                                            endpoint,
-                                            api_key,
-                                            language,
+                                        .child(when(
+                                            move || page.get() == 2,
+                                            move || {
+                                                view()
+                                                    .gap_4()
+                                                    .child(
+                                                        text("设置")
+                                                            .text_size(px(19.0))
+                                                            .font_weight(FontWeight::SEMIBOLD),
+                                                    )
+                                                    .child(pages::rule())
+                                                    .child(pages::asr_settings(
+                                                        provider,
+                                                        endpoint,
+                                                        api_key,
+                                                        language,
+                                                        settings_dictation.clone(),
+                                                    ))
+                                                    .child(pages::rule())
+                                                    .child(pages::asr_test(
+                                                        model,
+                                                        provider,
+                                                        endpoint,
+                                                        api_key,
+                                                        language,
+                                                    ))
+                                            },
                                         ))
-                                },
-                            ))
-                            .child(when(
-                                move || page.get() == 3,
-                                move || pages::about(about_mark.clone(), update_notice),
-                            )),
-                    ),
+                                        .child(when(
+                                            move || page.get() == 3,
+                                            move || {
+                                                pages::about(about_icon.clone(), update_notice)
+                                            },
+                                        )),
+                                )
+                            },
+                        )),
                 ),
         )
 }

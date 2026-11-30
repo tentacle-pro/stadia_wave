@@ -198,6 +198,78 @@ pub fn detect_mode(api: &mut HidApi) -> AdapterMode {
     AdapterMode::Disconnected
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GamepadTelemetry {
+    pub ready: bool,
+    pub headset: bool,
+    pub mic_on: bool,
+    pub charging: bool,
+    pub rumble_ready: bool,
+    pub battery_percent: Option<u8>,
+}
+
+fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
+    // payload starts at "SWAV" magic: [0..4]="SWAV", [4]=ver, [5]=cur_mode, [6]=fallback, [7]=flags, [8]=battery_pct
+    if payload.len() < 9 || &payload[0..4] != SWAV_MAGIC {
+        return None;
+    }
+    let flags = payload[7];
+    let batt = payload[8];
+    Some(GamepadTelemetry {
+        ready: (flags & 0x01) != 0,
+        headset: (flags & 0x02) != 0,
+        mic_on: (flags & 0x04) != 0,
+        charging: (flags & 0x08) != 0,
+        rumble_ready: (flags & 0x10) != 0,
+        battery_percent: (batt <= 100).then_some(batt),
+    })
+}
+
+/// Low-frequency (1Hz) non-intrusive telemetry read while in Gamepad mode:
+/// - DS4 mode: HID Feature Report `0xF0`
+/// - Windows XInput mode: WinUSB Interface 5 Vendor Control IN `bRequest=0x57, wValue=0x0002`
+pub fn read_gamepad_telemetry(api: &mut HidApi, mode: AdapterMode) -> Option<GamepadTelemetry> {
+    match mode {
+        AdapterMode::GamepadDs4 => {
+            let info = api.device_list().find(|info| is_stadiawave_ds4(info))?;
+            let dev = info.open_device(api).ok()?;
+            let mut buf = [0u8; 64];
+            buf[0] = REPORT_ID_FEATURE_CTRL;
+            let n = dev.get_feature_report(&mut buf).ok()?;
+            if n < 10 {
+                return None;
+            }
+            // hidapi preserves Report ID at buf[0]
+            let payload = if buf[0] == REPORT_ID_FEATURE_CTRL {
+                &buf[1..n]
+            } else {
+                &buf[..n]
+            };
+            parse_status_payload(payload)
+        }
+        AdapterMode::GamepadXInput => {
+            let info = nusb::list_devices()
+                .ok()?
+                .find(|d| d.vendor_id() == VID_STADIAWAVE && d.product_id() == PID_XINPUT)?;
+            let dev = info.open().ok()?;
+            let itf = dev.claim_interface(5).ok()?;
+            let ctrl = nusb::transfer::Control {
+                control_type: nusb::transfer::ControlType::Vendor,
+                recipient: nusb::transfer::Recipient::Interface,
+                request: 0x57,
+                value: 0x0002,
+                index: 5,
+            };
+            let mut buf = [0u8; 16];
+            let n = itf
+                .control_in_blocking(ctrl, &mut buf, Duration::from_millis(500))
+                .ok()?;
+            parse_status_payload(&buf[..n])
+        }
+        _ => None,
+    }
+}
+
 /// Wake a StadiaWave adapter from DS4 or XInput Gamepad mode into Remote HID (`1209:57A2`).
 pub fn enter_remote_mode(api: &mut HidApi) -> Result<()> {
     match detect_mode(api) {

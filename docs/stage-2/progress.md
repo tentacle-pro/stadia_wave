@@ -28,6 +28,7 @@
 - **2026-11-30**：
   - 确立「三模式语音架构」：外部托管采麦（macOS 首选 **VoxtMini**，借助 `voxtmini-ctl` 复用其模型管理、词典与大模型纠错）、上传音频文件（全平台 OpenAI 兼容服务）、实时流式传输（二期按需扩展）。
   - 解决离座 Man-in-the-Loop 交互与双浮窗防冲突：录音阶段由 VoxtMini 展示录音态（支持按 `B` 调 `cancel` 中途取消），传 `--deliver clipboard` 禁止 VoxtMini 自动盲打，松手后通过 `stop --wait --json` 取回纠错文本并弹出 StadiaWave `A 粘贴 · B 丢弃` 确认浮窗。
+  - 完成 `Wave Companion` `1020 × 520` 精致化重构：全局精调 macOS 原生字号层级、新增去底透明产品图（`adapter.png` / `macbook.png`）、中央「StadiaWave 适配器」浮起卡片 + 分段切换胶囊、`nsh_base::tooltip` `ⓘ` 悬停提示、一屏零滚动概览页；并同步打通手柄模式 1Hz 遥测（ESP32 固件 Feature `0xF0` & WinUSB `0x57/0x02` + `crates/adapter`）。
 
 - **2026-11-29**：
   - 确立三态产品架构：接充电头预留「智能家居语音中控」（持久化 NVS）；接电脑默认「Gamepad 免驱模式」；打开 Companion 后可一键切换为「Remote 遥控模式」（不持久化 NVS，方案 A：正常退出切回 Gamepad，异常闪退重新插拔或重启 Companion 恢复）。

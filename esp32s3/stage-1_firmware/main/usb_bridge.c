@@ -524,6 +524,20 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
             trigger_remote_switch(true);
             return tud_control_status(rhport, request);
         }
+        // Windows Companion 1Hz telemetry query on WinUSB Interface 5: bRequest=0x57, wValue=0x0002
+        if (request->bRequest == 0x57 && request->wValue == 0x0002) {
+            static uint8_t status_buf[16];
+            memset(status_buf, 0, sizeof(status_buf));
+            memcpy(status_buf, "SWAV", 4);
+            status_buf[4] = 0x01;
+            status_buf[5] = (uint8_t)usb_descriptors_get_mode();
+            status_buf[6] = (uint8_t)s_last_gamepad_mode;
+            portENTER_CRITICAL(&s_lock);
+            status_buf[7] = s_remote_report.flags;
+            status_buf[8] = s_remote_report.battery_pct;
+            portEXIT_CRITICAL(&s_lock);
+            return tud_control_xfer(rhport, request, status_buf, sizeof(status_buf));
+        }
     }
     return false;
 }
@@ -614,6 +628,10 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
         buffer[4] = 0x01; // proto_ver
         buffer[5] = (uint8_t)usb_descriptors_get_mode();
         buffer[6] = (uint8_t)s_last_gamepad_mode;
+        portENTER_CRITICAL(&s_lock);
+        buffer[7] = s_remote_report.flags;
+        buffer[8] = s_remote_report.battery_pct;
+        portEXIT_CRITICAL(&s_lock);
         return 63;
     }
     return 0;
