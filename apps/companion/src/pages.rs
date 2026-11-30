@@ -552,6 +552,7 @@ pub fn overview(
     let stats = signal(crate::statistics::read());
     let default_output = signal(wave_adapter::audio::default_output_device_name());
     let ble_wizard = signal(false);
+    let flash_wizard = signal(false);
     set_interval(std::time::Duration::from_millis(750), move || {
         let next = desktop::authorized();
         if next != authorized.get() {
@@ -969,33 +970,15 @@ pub fn overview(
                             let state = model.get();
                             let ctrl = state.hardware.controllers.into_iter().find(|c| c.ready);
                             let Some(device) = ctrl else {
-                                return view()
-                                    .gap_2()
-                                    .child(
-                                        text(if state.adapter_mode.is_connected() {
-                                            "等待手柄无线连接…"
-                                        } else {
-                                            "请先插入 USB 适配器"
-                                        })
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(MUTED)),
-                                    )
-                                    .child(
-                                        button()
-                                            .on_press(move || {
-                                                spawn(async move {
-                                                    let _ = open_url(
-                                                        "https://github.com/luigimannoni/stadia-controller-flasher",
-                                                    )
-                                                    .await;
-                                                });
-                                            })
-                                            .child(
-                                                text("刷写 Wi-Fi 固件指引 ↗")
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgb(MINT)),
-                                            ),
-                                    );
+                                return view().gap_2().child(
+                                    text(if state.adapter_mode.is_connected() {
+                                        "等待手柄无线连接…"
+                                    } else {
+                                        "请先插入 USB 适配器"
+                                    })
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(MUTED)),
+                                );
                             };
                             let batt = match device.battery_percent {
                                 Some(v) if state.charging => format!("{v}%（充电中）"),
@@ -1077,7 +1060,18 @@ pub fn overview(
                                         ),
                                 )
                             },
-                        )),
+                        ))
+                        .child(
+                            view().pt_1().child(
+                                button()
+                                    .on_press(move || flash_wizard.set(true))
+                                    .child(
+                                        text("刷写官方 Wi-Fi / 蓝牙固件")
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(MINT)),
+                                    ),
+                            ),
+                        ),
                 ),
         )
         .child(view().flex_1())
@@ -1287,6 +1281,7 @@ pub fn overview(
                 )
             },
         ))
+        .child(crate::flasher_modal::wizard(flash_wizard, ble_wizard))
 }
 
 fn saved_endpoint_for(p: &asr::Provider) -> String {

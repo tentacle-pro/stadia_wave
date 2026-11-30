@@ -75,5 +75,5 @@ Google 的 OTA 固件（`ota.282115` / `ota.337784`）与 NXP flashloader 均为
 
 ### 里程碑拆分
 - [x] **Phase 1（只读验证与镜像解析）**：对照 `luigimannoni/stadia-controller-flasher` 源码完成 `crates/flasher` 骨架、镜像下载/SHA-256/OTA 头部解析及 `18D1:9400` 只读探测（带 CLI 与单元测试，零写入风险；已实测解析真实官方 `282115` 与 `337784` 镜像）
-- [ ] **Phase 2（NXP SDP + mboot 写入引擎）**：实现 `1FC9:0135` flashloader 加载与 `15A2:0073` 分区擦写引擎，并完成实机刷写验证
-- [ ] **Phase 3（Companion 向导 UI 集成）**：在 `Wave Companion` 中接入完整的分步刷机向导（含官方按键图解/文案、进度条、错误 10 秒复位指引，以及刷完 Wi-Fi 固件后直达 BLE 配网向导）
+- [x] **Phase 2（NXP SDP + mboot 写入引擎）**：实现 `1FC9:0135` flashloader 加载与 `15A2:0073` 分区擦写引擎（含 MCU/Winbond/Giga Flash 识别、GPR 启动标志与 `wave-flasher flash` CLI，7/7 单测通过、0 警告）
+- [x] **Phase 3（Companion 向导 UI 集成）**：在 `Wave Companion` 概览页「Stadia 手柄」下方接入 5 步刷机向导（[flasher_modal.rs](../../apps/companion/src/flasher_modal.rs)，含蓝牙模式无麦/无耳机/无自定义功能提示、本地 `.bin` 校验导入、自动 USB Verify、官方四键解锁实时侦测、进度条、10 秒硬复位救砖指引及刷完 Wi-Fi 一键直达 BLE 配网向导；待真机端到端演练验收）

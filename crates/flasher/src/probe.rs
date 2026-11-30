@@ -53,7 +53,7 @@ impl FirmwareMode {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyReport {
     pub serial_number: String,
     pub hardware: HardwareRevision,

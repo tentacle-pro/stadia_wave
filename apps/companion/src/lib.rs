@@ -3,6 +3,7 @@ mod asr_stream;
 mod behaviors;
 mod desktop;
 mod dictation;
+mod flasher_modal;
 mod mapping;
 mod mapping_page;
 pub mod network;
