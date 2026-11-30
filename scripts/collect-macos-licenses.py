@@ -73,6 +73,10 @@ def main():
             # The published crate grants the Apache-2.0 option in its README.
             files[Path("README.md")] = source_dir / "README.md"
             files[Path("LICENSE-APACHE.txt")] = destination / "Stadia-Wave-LICENSE.txt"
+        if label == "dasp_sample-0.11.0":
+            # The published crate declares "MIT OR Apache-2.0" in Cargo.toml without bundling a LICENSE file.
+            files[Path("Cargo.toml")] = source_dir / "Cargo.toml"
+            files[Path("LICENSE-APACHE.txt")] = destination / "Stadia-Wave-LICENSE.txt"
         if not files:
             sys.exit(f"{label}: no license files found. Add the upstream notices before packaging.")
         for relative, path in sorted(files.items()):
