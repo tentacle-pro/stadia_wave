@@ -4112,6 +4112,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wave-flasher"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "directories",
+ "hex",
+ "hidapi",
+ "log",
+ "nusb",
+ "reqwest",
+ "serde",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "wave-protocol"
 version = "0.1.0"
 dependencies = [

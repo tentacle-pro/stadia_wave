@@ -1,0 +1,17 @@
+[package]
+name = "wave-flasher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+directories.workspace = true
+hex.workspace = true
+hidapi = "2.6"
+log = "0.4"
+nusb = "0.1"
+reqwest.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tokio.workspace = true

@@ -74,6 +74,6 @@ Google 的 OTA 固件（`ota.282115` / `ota.337784`）与 NXP flashloader 均为
   - `src/lib.rs`：统一状态机与进度回调流（供 `Wave Companion` UI 与 CLI 测试共用）
 
 ### 里程碑拆分
-- [ ] **Phase 1（只读验证与镜像解析）**：对照 `luigimannoni/stadia-controller-flasher` 源码完成 `crates/flasher` 骨架、镜像下载/SHA-256/OTA 头部解析及 `18D1:9400` 只读探测（带 CLI 与单元测试，零写入风险）
+- [x] **Phase 1（只读验证与镜像解析）**：对照 `luigimannoni/stadia-controller-flasher` 源码完成 `crates/flasher` 骨架、镜像下载/SHA-256/OTA 头部解析及 `18D1:9400` 只读探测（带 CLI 与单元测试，零写入风险；已实测解析真实官方 `282115` 与 `337784` 镜像）
 - [ ] **Phase 2（NXP SDP + mboot 写入引擎）**：实现 `1FC9:0135` flashloader 加载与 `15A2:0073` 分区擦写引擎，并完成实机刷写验证
 - [ ] **Phase 3（Companion 向导 UI 集成）**：在 `Wave Companion` 中接入完整的分步刷机向导（含官方按键图解/文案、进度条、错误 10 秒复位指引，以及刷完 Wi-Fi 固件后直达 BLE 配网向导）
