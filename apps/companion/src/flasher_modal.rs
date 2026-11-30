@@ -8,8 +8,9 @@ use nsh_base::{button, dialog};
 use nsh_core::element::input;
 use nsh_core::prelude::*;
 use wave_flasher::{
-    FirmwareTarget, UsbDeviceState, VerifyReport, detect_usb_state, flash_unlocked_controller,
-    load_local_firmware, prepare_local_bundle, prepare_target_bundle, verify_oem_controller,
+    FirmwareMode, FirmwareTarget, UsbDeviceState, VerifyReport, classify_build, detect_usb_state,
+    flash_unlocked_controller, load_local_firmware, prepare_local_bundle, prepare_target_bundle,
+    verify_oem_controller,
 };
 
 use crate::pages::{INK, MINT, MUTED, RULE, control, rule};
@@ -77,6 +78,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
     let local_path = signal(String::new());
     let local_summary = signal(String::new());
     let local_error = signal(String::new());
+    let local_is_wifi = signal(true);
     let local_bytes: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
 
     let usb_state = signal(UsbDeviceState::Disconnected);
@@ -348,6 +350,8 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .flex_1()
                                                             .on_press(move || {
                                                                 source.set(SelectedSource::Wifi282115);
+                                                                local_summary.set(String::new());
+                                                                local_error.set(String::new());
                                                             })
                                                             .child(
                                                                 view()
@@ -406,6 +410,8 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .flex_1()
                                                             .on_press(move || {
                                                                 source.set(SelectedSource::Bluetooth337784);
+                                                                local_summary.set(String::new());
+                                                                local_error.set(String::new());
                                                             })
                                                             .child(
                                                                 view()
@@ -509,11 +515,14 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                         }
                                                                         match load_local_firmware(&PathBuf::from(trimmed)) {
                                                                             Ok((bytes, info, _)) => {
+                                                                                let mode = classify_build(info.build_id_high);
+                                                                                local_is_wifi.set(mode == FirmwareMode::WifiGotham);
                                                                                 *l_load.lock().unwrap() = Some(bytes);
                                                                                 local_error.set(String::new());
                                                                                 local_summary.set(format!(
-                                                                                    "✓ 已验证：Build {} · {} (0x{:08X})",
+                                                                                    "✓ 已选中本地镜像：Build {} ({}) · {} (0x{:08X})",
                                                                                     info.build_id_high,
+                                                                                    mode.label(),
                                                                                     info.partition.name,
                                                                                     info.partition.offset
                                                                                 ));
@@ -557,8 +566,30 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                             .child(
                                                 view()
                                                     .flex_row()
-                                                    .justify_end()
+                                                    .items_center()
+                                                    .justify_between()
                                                     .gap_2()
+                                                    .child(
+                                                        text(move || match source.get() {
+                                                            SelectedSource::Wifi282115 => {
+                                                                "当前将刷入：在线拉取 Wi-Fi 官方稳定版 (282115)".into()
+                                                            }
+                                                            SelectedSource::Bluetooth337784 => {
+                                                                "当前将刷入：在线拉取蓝牙官方版 (337784)".into()
+                                                            }
+                                                            SelectedSource::LocalBin => {
+                                                                let kind = if local_is_wifi.get() {
+                                                                    "Wi-Fi"
+                                                                } else {
+                                                                    "蓝牙"
+                                                                };
+                                                                format!("当前将刷入：本地 {kind} 镜像 (.bin)")
+                                                            }
+                                                        })
+                                                        .text_size(px(11.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(MINT)),
+                                                    )
                                                     .child(
                                                         button()
                                                             .on_press(move || {
@@ -590,7 +621,11 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                         let target_opt = move || match source.get() {
                                             SelectedSource::Wifi282115 => Some(FirmwareTarget::WifiGotham282115),
                                             SelectedSource::Bluetooth337784 => Some(FirmwareTarget::BluetoothBruce337784),
-                                            SelectedSource::LocalBin => None,
+                                            SelectedSource::LocalBin => Some(if local_is_wifi.get() {
+                                                FirmwareTarget::WifiGotham282115
+                                            } else {
+                                                FirmwareTarget::BluetoothBruce337784
+                                            }),
                                         };
                                         let can_proceed = move || {
                                             if matches!(
@@ -862,7 +897,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                 "✓ 已检测到 NXP Flashloader 模式 (15A2:0073)，可以开始刷写！"
                                                             }
                                                             UsbDeviceState::OemController { .. } => {
-                                                                "当前仍为普通模式 (18D1:9400)：请先拔线关机，再按住 Options (•••) 插线。"
+                                                                "已检测到手柄接入 (18D1:9400)：若状态灯保持不亮，请直接继续第 3 步同时按住 Options(•••) + Assistant + A + Y；若灯已亮起，请拔线关机后重做第 2 步。"
                                                             }
                                                             UsbDeviceState::Disconnected => {
                                                                 "⏳ 正在等待手柄解锁进入刷机模式…"
@@ -972,14 +1007,53 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .text_color(rgb(0xb91c1c)),
                                                         )
                                                         .child(
-                                                            text("别慌，手柄没有变砖：请拔掉 USB 线 → 长按 Stadia 键 10 秒硬复位 → 返回「按键解锁」重新开始即可。")
+                                                            text("别慌，手柄没有变砖：若为刷写中断，请拔掉 USB 线 → 长按 Stadia 键 10 秒硬复位 → 返回解锁步骤重试；若为网络无法访问 GitHub，可点下方链接手动下载固件后返回第 1 步从本地导入。")
                                                                 .text_size(px(11.5))
                                                                 .text_color(rgb(INK)),
                                                         )
                                                         .child(
                                                             view()
                                                                 .flex_row()
+                                                                .items_center()
+                                                                .gap_3()
+                                                                .flex_wrap()
+                                                                .child(
+                                                                    button()
+                                                                        .on_press(move || {
+                                                                            let url = match source.get() {
+                                                                                SelectedSource::Bluetooth337784 => {
+                                                                                    FirmwareTarget::BluetoothBruce337784.entry().urls[0]
+                                                                                }
+                                                                                _ => FirmwareTarget::WifiGotham282115.entry().urls[0],
+                                                                            };
+                                                                            spawn(async move {
+                                                                                let _ = open_url(url).await;
+                                                                            });
+                                                                        })
+                                                                        .child(
+                                                                            text(move || match source.get() {
+                                                                                SelectedSource::Bluetooth337784 => {
+                                                                                    "手动下载蓝牙官方固件 (337784) ↗"
+                                                                                }
+                                                                                _ => "手动下载 Wi-Fi 官方固件 (282115) ↗",
+                                                                            })
+                                                                            .text_size(px(11.5))
+                                                                            .text_color(rgb(MINT)),
+                                                                        ),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .flex_row()
                                                                 .gap_2()
+                                                                .child(
+                                                                    button()
+                                                                        .on_press(move || {
+                                                                            flash_error.set(String::new());
+                                                                            step.set(0);
+                                                                        })
+                                                                        .child(control().child(text("返回第 1 步导入本地 .bin").text_size(px(11.5)))),
+                                                                )
                                                                 .child(
                                                                     button()
                                                                         .on_press(move || {
@@ -1004,7 +1078,11 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                     move || {
                                         let close_done = close_done.clone();
                                         let close_to_ble = close_to_ble.clone();
-                                        let is_wifi = source.get() != SelectedSource::Bluetooth337784;
+                                        let is_wifi = match source.get() {
+                                            SelectedSource::Wifi282115 => true,
+                                            SelectedSource::Bluetooth337784 => false,
+                                            SelectedSource::LocalBin => local_is_wifi.get(),
+                                        };
                                         view()
                                             .gap_3()
                                             .child(
@@ -1030,6 +1108,14 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                         move || is_wifi,
                                                         move || {
                                                             text("2. 提示：刷回 Wi-Fi 固件后首次配网注册时，若白灯一直闪动且按键仅震动，长按 Stadia 键关机再开机，第二次启动即可正常秒连适配器！")
+                                                                .text_size(px(11.5))
+                                                                .text_color(rgb(MUTED))
+                                                        },
+                                                    ))
+                                                    .child(when(
+                                                        move || !is_wifi,
+                                                        move || {
+                                                            text("2. 蓝牙配对提示：同时按住 Y + Stadia 键 2 秒至橙色灯闪动，即可在手机或电脑的系统蓝牙列表中搜索并连接「Stadia Controller」。")
                                                                 .text_size(px(11.5))
                                                                 .text_color(rgb(MUTED))
                                                         },
