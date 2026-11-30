@@ -1,4 +1,5 @@
 mod asr;
+mod asr_stream;
 mod behaviors;
 mod desktop;
 mod dictation;
@@ -81,39 +82,55 @@ pub fn App() -> impl IntoElement {
         }),
         MenuItem::new("退出 Stadia Wave").on_select(quit),
     ]));
-    let provider = signal(
-        std::env::var("WAVE_ASR_PROVIDER")
+    let provider = signal({
+        let raw = std::env::var("WAVE_ASR_PROVIDER")
             .ok()
             .or_else(|| Storage::get_item("asr.provider"))
-            .unwrap_or_else(|| asr::default_provider().id.into()),
-    );
+            .unwrap_or_else(|| asr::default_provider().id.into());
+        asr::provider_by_id(&raw).id.to_owned()
+    });
     let endpoint = signal({
-        let configured = std::env::var("WAVE_ASR_URL")
-            .ok()
-            .or_else(|| Storage::get_item("asr.endpoint").filter(|value| !value.trim().is_empty()));
         let current = asr::provider_by_id(&provider.get());
-        match configured {
-            // An explicitly configured address wins; the default is only a guess,
-            // and Voxt picks its port dynamically, so look for the live one first.
-            Some(value) if value.trim() != dictation::DEFAULT_ENDPOINT => value,
-            _ if current.discovery => asr::connector_for(current.id)
-                .discover()
-                .unwrap_or_else(|| dictation::DEFAULT_ENDPOINT.into()),
-            _ => String::new(),
-        }
+        std::env::var("WAVE_ASR_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                Storage::get_item(&asr::endpoint_storage_key(current.id))
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .or_else(|| {
+                current
+                    .is_custom
+                    .then(|| Storage::get_item("asr.endpoint"))
+                    .flatten()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .unwrap_or_else(|| current.default_endpoint.into())
+    });
+    let asr_model = signal({
+        let current = asr::provider_by_id(&provider.get());
+        std::env::var("WAVE_ASR_MODEL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                Storage::get_item(&asr::model_storage_key(current.id))
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .unwrap_or_else(|| current.default_model.into())
     });
     let api_key = signal(
         std::env::var("WAVE_ASR_API_KEY")
             .ok()
             .or_else(|| {
                 let current = asr::provider_by_id(&provider.get());
-                current
-                    .secret
-                    .then(|| asr::stored_api_key(current.id))
-                    .flatten()
+                asr::stored_api_key(current.id)
             })
             .unwrap_or_default(),
     );
+    let app_id = signal({
+        let current = asr::provider_by_id(&provider.get());
+        Storage::get_item(&asr::app_id_storage_key(current.id)).unwrap_or_default()
+    });
     let language = signal(
         std::env::var("WAVE_ASR_LANGUAGE")
             .ok()
@@ -124,7 +141,9 @@ pub fn App() -> impl IntoElement {
         asr::Target {
             provider: provider.get(),
             endpoint: endpoint.get(),
+            model: asr_model.get(),
             api_key: api_key.get(),
+            app_id: app_id.get(),
         },
         language.get(),
     );
@@ -446,26 +465,15 @@ pub fn App() -> impl IntoElement {
                                             move || {
                                                 view()
                                                     .gap_4()
-                                                    .child(
-                                                        text("设置")
-                                                            .text_size(px(19.0))
-                                                            .font_weight(FontWeight::SEMIBOLD),
-                                                    )
-                                                    .child(pages::rule())
                                                     .child(pages::asr_settings(
-                                                        provider,
-                                                        endpoint,
-                                                        api_key,
-                                                        language,
-                                                        settings_dictation.clone(),
-                                                    ))
-                                                    .child(pages::rule())
-                                                    .child(pages::asr_test(
                                                         model,
                                                         provider,
                                                         endpoint,
+                                                        asr_model,
                                                         api_key,
+                                                        app_id,
                                                         language,
+                                                        settings_dictation.clone(),
                                                     ))
                                             },
                                         ))

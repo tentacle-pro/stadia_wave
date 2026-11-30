@@ -8,10 +8,6 @@ project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_dir"
 identity=${WAVE_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-}}
 notarize=${WAVE_NOTARIZE:-0}
-stadiacast_dir="$project_dir/stadiacast-1.3.0-macos-arm64"
-stadiacast=${WAVE_STADIACAST_BINARY:-"$stadiacast_dir/stadiacast"}
-stadiacast_provision=${WAVE_STADIACAST_PROVISION_BINARY:-"$stadiacast_dir/stadiacast-provision"}
-stadiacast_licenses=${WAVE_STADIACAST_LICENSE_DIR:-"$stadiacast_dir"}
 destination=${WAVE_PACKAGE_OUTPUT:-"$project_dir/target/macos"}
 
 [ "$(uname -s)" = Darwin ] || die 'This script requires macOS.'
@@ -61,29 +57,9 @@ fi
 
 rust_target=$(rustc -vV | awk '/^host:/ { print $2 }')
 case "$rust_target" in
-    aarch64-apple-darwin) mac_arch=arm64 ;;
-    x86_64-apple-darwin) mac_arch=x86_64 ;;
+    aarch64-apple-darwin|x86_64-apple-darwin) ;;
     *) die "Unsupported macOS build target: $rust_target" ;;
 esac
-[ -f "$stadiacast_licenses/LICENSE" ] && [ -f "$stadiacast_licenses/NOTICE" ] ||
-    die "Missing LICENSE or NOTICE in $stadiacast_licenses."
-if [ "$notarize" = 1 ]; then
-    [ -d "$stadiacast_licenses/THIRD-PARTY-LICENSES" ] ||
-        die 'Include the notices for dependencies bundled inside Stadiacast in THIRD-PARTY-LICENSES.'
-fi
-
-for binary in "$stadiacast" "$stadiacast_provision"; do
-    [ -f "$binary" ] && [ -x "$binary" ] || die "Missing executable: $binary"
-    lipo -verify_arch "$mac_arch" "$binary" || die "Expected $mac_arch binary: $binary"
-    codesign --verify --strict "$binary"
-    if [ "$notarize" = 1 ]; then
-        signature=$(codesign --display --verbose=4 "$binary" 2>&1)
-        printf '%s\n' "$signature" | grep -q '^Authority=Developer ID Application:' &&
-            printf '%s\n' "$signature" | grep -Eq '^CodeDirectory .*flags=.*\(runtime([,)]|$)' &&
-            printf '%s\n' "$signature" | grep -q '^Timestamp=' ||
-            die "Use a Developer ID signed build with hardened runtime and a secure timestamp: $binary"
-    fi
-done
 
 sign() {
     if [ "$notarize" = 1 ]; then
@@ -94,7 +70,7 @@ sign() {
 }
 
 target_dir="$project_dir/target"
-env -u CARGO_BUILD_TARGET cargo build --release --locked --target-dir "$target_dir" -p wave-bridge -p wave-companion
+env -u CARGO_BUILD_TARGET cargo build --release --locked --target-dir "$target_dir" -p wave-companion
 
 mkdir -p "$destination"
 stage=$(mktemp -d "$destination/.package.XXXXXXXX")
@@ -113,9 +89,8 @@ trap 'exit 1' HUP INT TERM
 bundle="$stage/Wave Companion.app"
 contents="$bundle/Contents"
 licenses="$contents/Resources/Licenses"
-mkdir -p "$contents/MacOS" "$contents/Helpers" "$licenses"
+mkdir -p "$contents/MacOS" "$licenses"
 install -m 755 "$target_dir/release/wave-companion" "$contents/MacOS/wave-companion"
-install -m 755 "$target_dir/release/wave-bridge" "$contents/Helpers/wave-bridge"
 cp apps/companion/assets/StadiaWave.icns "$contents/Resources/"
 cp scripts/companion-Info.plist "$contents/Info.plist"
 cp LICENSE "$licenses/Stadia-Wave-LICENSE.txt"
@@ -129,16 +104,6 @@ cargo metadata --locked --format-version 1 --filter-platform "$rust_target" > "$
 version=$(python3 scripts/collect-macos-licenses.py "$licenses" < "$stage/cargo-metadata.json")
 plutil -replace CFBundleShortVersionString -string "$version" "$contents/Info.plist"
 
-install -m 755 "$stadiacast" "$contents/Helpers/stadiacast"
-install -m 755 "$stadiacast_provision" "$contents/Helpers/stadiacast-provision"
-mkdir "$licenses/Stadiacast"
-cp "$stadiacast_licenses/LICENSE" "$stadiacast_licenses/NOTICE" "$licenses/Stadiacast/"
-if [ -d "$stadiacast_licenses/THIRD-PARTY-LICENSES" ]; then
-    ditto "$stadiacast_licenses/THIRD-PARTY-LICENSES" "$licenses/Stadiacast/THIRD-PARTY-LICENSES"
-fi
-codesign --verify --strict "$contents/Helpers/stadiacast"
-codesign --verify --strict "$contents/Helpers/stadiacast-provision"
-sign --identifier dev.stadiawave.bridge "$contents/Helpers/wave-bridge"
 sign "$bundle"
 codesign --verify --deep --strict "$bundle"
 
@@ -157,11 +122,9 @@ if [ "$notarize" = 1 ]; then
     ditto -c -k --keepParent "$bundle" "$archive"
 fi
 
-cp "$contents/Helpers/wave-bridge" "$stage/wave-bridge"
 if [ -e "$published_app" ]; then
     mv "$published_app" "$stage/previous.app"
 fi
 mv "$bundle" "$published_app"
-mv -f "$stage/wave-bridge" "$destination/wave-bridge"
 mv -f "$archive" "$destination/"
 printf '%s\n' "$destination"

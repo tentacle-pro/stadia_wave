@@ -16,7 +16,7 @@ def main():
     roots = {
         packages[package_id]["name"]: package_id
         for package_id in metadata["workspace_members"]
-        if packages[package_id]["name"] in {"wave-bridge", "wave-companion"}
+        if packages[package_id]["name"] == "wave-companion"
     }
     pending = list(roots.values())
     visited = set()

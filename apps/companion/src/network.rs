@@ -153,7 +153,7 @@ fn run_usb_worker(
     let mut conn: Option<RemoteConnection> = None;
     let mut gp_conn: Option<GamepadConnection> = None;
     let mut prev_buttons: u32 = 0;
-    let mut active_rec: Option<(String, ActiveRecording)> = None;
+    let mut active_rec: Option<(String, ActiveRecording, bool)> = None;
     let mut voxtmini_rec_id: Option<String> = None;
     let mut mic_restore_at: Option<Instant> = None;
     let mut last_poll = Instant::now() - Duration::from_secs(1);
@@ -214,10 +214,14 @@ fn run_usb_worker(
                     }
                 }
                 Command::SwitchToGamepad => {
-                    if let Some((rec_id, rec)) = active_rec.take() {
+                    if let Some((rec_id, rec, is_streaming)) = active_rec.take() {
                         drop(rec);
                         if let Some(d) = &dictation {
-                            d.recording_cancelled(&rec_id);
+                            if is_streaming {
+                                d.discard(&rec_id);
+                            } else {
+                                d.recording_cancelled(&rec_id);
+                            }
                         }
                     }
                     if let Some(rec_id) = voxtmini_rec_id.take() {
@@ -285,10 +289,14 @@ fn run_usb_worker(
                 }
                 Command::Shutdown(ack) => {
                     drop(gp_conn.take());
-                    if let Some((rec_id, rec)) = active_rec.take() {
+                    if let Some((rec_id, rec, is_streaming)) = active_rec.take() {
                         drop(rec);
                         if let Some(d) = &dictation {
-                            d.recording_cancelled(&rec_id);
+                            if is_streaming {
+                                d.discard(&rec_id);
+                            } else {
+                                d.recording_cancelled(&rec_id);
+                            }
                         }
                     }
                     if let Some(rec_id) = voxtmini_rec_id.take() {
@@ -345,18 +353,22 @@ fn run_usb_worker(
                             std::thread::spawn(|| {
                                 let _ = crate::voxtmini::cancel_session();
                             });
-                        } else if let Some((rec_id, rec)) = active_rec.take() {
+                        } else if let Some((rec_id, rec, is_streaming)) = active_rec.take() {
                             drop(rec);
                             let _ = remote.set_mic_mode(0);
                             let _ = remote.set_mic_mode(2);
                             state.lock().unwrap().recording = None;
                             if let Some(d) = &dictation {
-                                d.recording_cancelled(&rec_id);
+                                if is_streaming {
+                                    d.discard(&rec_id);
+                                } else {
+                                    d.recording_cancelled(&rec_id);
+                                }
                             }
                         }
                     }
 
-                    // Handle Assistant PTT (VoxtMini external trigger on macOS, or local WAV upload)
+                    // Handle Assistant PTT (VoxtMini external trigger on macOS, WebSocket streaming, or local WAV upload)
                     if pressed.iter().any(|b| b == "assistant")
                         && active_rec.is_none()
                         && voxtmini_rec_id.is_none()
@@ -397,6 +409,41 @@ fn run_usb_worker(
                                     }
                                 });
                             }
+                        } else if dictation.as_ref().is_some_and(Dictation::uses_streaming) {
+                            let pcm_tx = dictation.as_ref().and_then(|d| {
+                                d.start_streaming(
+                                    rec_id.clone(),
+                                    CONTROLLER_ID.to_owned(),
+                                    USB_BRIDGE_ID.to_owned(),
+                                )
+                            });
+                            if let Some(tx) = pcm_tx {
+                                match ActiveRecording::start_with_stream(Some(Box::new(
+                                    move |chunk| {
+                                        let _ = tx.send(chunk);
+                                    },
+                                ))) {
+                                    Ok(rec) => {
+                                        log::info!(
+                                            "Assistant PTT pressed -> streaming {} on {}",
+                                            rec_id,
+                                            rec.device_name()
+                                        );
+                                        state.lock().unwrap().recording = Some(rec_id.clone());
+                                        active_rec = Some((rec_id, rec, true));
+                                    }
+                                    Err(err) => {
+                                        let _ = remote.set_mic_mode(2);
+                                        if let Some(d) = &dictation {
+                                            d.discard(&rec_id);
+                                        }
+                                        state.lock().unwrap().command_result =
+                                            format!("启动麦克风流式录音失败：{err:#}");
+                                    }
+                                }
+                            } else {
+                                let _ = remote.set_mic_mode(2);
+                            }
                         } else {
                             match ActiveRecording::start() {
                                 Ok(rec) => {
@@ -409,7 +456,7 @@ fn run_usb_worker(
                                         d.recording_started(rec_id.clone());
                                     }
                                     state.lock().unwrap().recording = Some(rec_id.clone());
-                                    active_rec = Some((rec_id, rec));
+                                    active_rec = Some((rec_id, rec, false));
                                 }
                                 Err(err) => {
                                     let _ = remote.set_mic_mode(2);
@@ -457,14 +504,14 @@ fn run_usb_worker(
                                     }
                                 });
                             }
-                        } else if let Some((rec_id, rec)) = active_rec.take() {
+                        } else if let Some((rec_id, rec, is_streaming)) = active_rec.take() {
                             let _ = remote.set_mic_mode(2);
                             let dir = recordings_dir();
                             match rec.stop_and_save(&dir, &rec_id) {
                                 Ok((path, seconds)) => {
                                     crate::statistics::update(|stats| stats.received += 1);
                                     let received = ReceivedRecording {
-                                        id: rec_id,
+                                        id: rec_id.clone(),
                                         path,
                                         seconds,
                                     };
@@ -474,11 +521,15 @@ fn run_usb_worker(
                                         s.audio = Some(received.clone());
                                     }
                                     if let Some(d) = &dictation {
-                                        d.received(
-                                            received,
-                                            CONTROLLER_ID.to_owned(),
-                                            USB_BRIDGE_ID.to_owned(),
-                                        );
+                                        if is_streaming {
+                                            d.attach_recording_path(&rec_id, received);
+                                        } else {
+                                            d.received(
+                                                received,
+                                                CONTROLLER_ID.to_owned(),
+                                                USB_BRIDGE_ID.to_owned(),
+                                            );
+                                        }
                                     }
                                 }
                                 Err(err) => {
@@ -486,7 +537,11 @@ fn run_usb_worker(
                                     state.lock().unwrap().command_result =
                                         format!("录音结束：{err:#}");
                                     if let Some(d) = &dictation {
-                                        d.recording_cancelled(&rec_id);
+                                        if is_streaming {
+                                            d.discard(&rec_id);
+                                        } else {
+                                            d.recording_cancelled(&rec_id);
+                                        }
                                     }
                                 }
                             }
@@ -562,10 +617,14 @@ fn run_usb_worker(
                 Ok(None) => {}
                 Err(err) => {
                     log::warn!("Remote HID read error (device disconnected?): {err}");
-                    if let Some((rec_id, rec)) = active_rec.take() {
+                    if let Some((rec_id, rec, is_streaming)) = active_rec.take() {
                         drop(rec);
                         if let Some(d) = &dictation {
-                            d.recording_cancelled(&rec_id);
+                            if is_streaming {
+                                d.discard(&rec_id);
+                            } else {
+                                d.recording_cancelled(&rec_id);
+                            }
                         }
                     }
                     conn = None;

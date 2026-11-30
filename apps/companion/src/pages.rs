@@ -654,13 +654,13 @@ pub fn overview(
                                                 .on_press(move || page.set(2))
                                                 .child(
                                                     text(move || {
-                                                        let p = provider.get();
-                                                        if p == asr::VOXTMINI_ID {
-                                                            "VoxtMini ↗"
-                                                        } else if !endpoint.get().is_empty() {
-                                                            "自定义 ASR ↗"
+                                                        let p = asr::provider_by_id(&provider.get());
+                                                        if p.id == asr::VOXTMINI_ID {
+                                                            "VoxtMini ↗".to_string()
+                                                        } else if !endpoint.get().trim().is_empty() {
+                                                            format!("{} ↗", p.label)
                                                         } else {
-                                                            "去配置 ↗"
+                                                            "去配置 ↗".to_string()
                                                         }
                                                     })
                                                     .text_size(px(12.0))
@@ -1179,243 +1179,1043 @@ pub fn overview(
         ))
 }
 
-pub(crate) fn asr_settings(
+fn saved_endpoint_for(p: &asr::Provider) -> String {
+    Storage::get_item(&asr::endpoint_storage_key(p.id))
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            p.is_custom
+                .then(|| Storage::get_item("asr.endpoint"))
+                .flatten()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .unwrap_or_else(|| p.default_endpoint.into())
+}
+
+fn saved_model_for(p: &asr::Provider) -> String {
+    Storage::get_item(&asr::model_storage_key(p.id))
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| p.default_model.into())
+}
+
+fn saved_app_id_for(p: &asr::Provider) -> String {
+    Storage::get_item(&asr::app_id_storage_key(p.id)).unwrap_or_default()
+}
+
+fn is_provider_configured(p: &asr::Provider) -> bool {
+    let ep = saved_endpoint_for(p);
+    let key = asr::stored_api_key(p.id).unwrap_or_default();
+    p.is_configured(&ep, &key)
+}
+
+fn status_dot(color_hex: u32) -> impl IntoElement {
+    view()
+        .w(px(7.0))
+        .h(px(7.0))
+        .rounded_full()
+        .flex_none()
+        .bg(rgb(color_hex))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activate_provider(
+    p: &'static asr::Provider,
     provider: Signal<String>,
     endpoint: Signal<String>,
+    asr_model: Signal<String>,
     api_key: Signal<String>,
+    app_id: Signal<String>,
+    dictation: &Dictation,
+) {
+    let ep = saved_endpoint_for(p);
+    let mdl = saved_model_for(p);
+    let key = asr::stored_api_key(p.id).unwrap_or_default();
+    let aid = saved_app_id_for(p);
+    provider.set(p.id.into());
+    endpoint.set(ep.clone());
+    asr_model.set(mdl.clone());
+    api_key.set(key.clone());
+    app_id.set(aid.clone());
+    let _ = Storage::set_item("asr.provider", p.id);
+    dictation.provider(p.id.into());
+    dictation.endpoint(ep);
+    dictation.model(mdl);
+    dictation.api_key(key);
+    dictation.app_id(aid);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn asr_settings(
+    model: Signal<ViewState>,
+    provider: Signal<String>,
+    endpoint: Signal<String>,
+    asr_model: Signal<String>,
+    api_key: Signal<String>,
+    app_id: Signal<String>,
     language: Signal<String>,
     dictation: Dictation,
 ) -> impl IntoElement {
-    let picker = dictation.clone();
-    let change_endpoint = dictation.clone();
-    let detect = dictation.clone();
-    let key_dictation = dictation.clone();
-    let language_dictation = dictation.clone();
-    let notice = signal(String::new());
-    let key_notice = signal(String::new());
+    let editing: Signal<Option<&'static str>> = signal(None);
+    let draft_key = signal(String::new());
+    let draft_app_id = signal(String::new());
+    let draft_model = signal(String::new());
+    let draft_endpoint = signal(String::new());
+    let draft_notice = signal(String::new());
+    let draft_ok = signal(true);
+    let draft_checking = signal(false);
+    let config_version = signal(0u64);
+    let advanced_open = signal(false);
+
+    let check_pending = Arc::new(Mutex::new(None::<(bool, String)>));
+    let check_poll = check_pending.clone();
+    set_interval(std::time::Duration::from_millis(100), move || {
+        if let Some((ok, msg)) = check_poll.lock().unwrap().take() {
+            draft_ok.set(ok);
+            draft_notice.set(msg);
+            draft_checking.set(false);
+        }
+    });
+
+    let test_result = signal(String::new());
+    let test_busy = signal(false);
+    let test_pending = Arc::new(Mutex::new(None::<String>));
+    let test_poll = test_pending.clone();
+    set_interval(std::time::Duration::from_millis(100), move || {
+        if let Some(msg) = test_poll.lock().unwrap().take() {
+            test_result.set(msg);
+            test_busy.set(false);
+        }
+    });
+
+    let open_editor = move |p: &'static asr::Provider| {
+        draft_endpoint.set(saved_endpoint_for(p));
+        draft_model.set(saved_model_for(p));
+        draft_key.set(asr::stored_api_key(p.id).unwrap_or_default());
+        draft_app_id.set(saved_app_id_for(p));
+        draft_notice.set(String::new());
+        draft_ok.set(true);
+        draft_checking.set(false);
+        editing.set(Some(p.id));
+    };
+
+    let preset_rows: Vec<Vec<&'static asr::Provider>> = asr::remote_presets()
+        .collect::<Vec<_>>()
+        .chunks(2)
+        .map(|chunk| chunk.to_vec())
+        .collect();
+
+    let voxt_dict = dictation.clone();
+    let grid_dict = dictation.clone();
+    let custom_dict = dictation.clone();
+    let lang_dict = dictation.clone();
+    let modal_dict = dictation.clone();
+
     view()
-        .gap_3()
+        .gap_4()
         .child(
+            // Header row
             view()
-                .gap_1()
-                .child(heading("ASR 服务", 15.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
                 .child(
-                    text(move || asr::provider_by_id(&provider.get()).summary.to_string())
-                        .text_size(px(12.0))
-                        .text_color(rgb(MUTED)),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text("设置")
+                                .text_size(px(19.0))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(info_hint(
+                            "选择语音识别引擎；遥控模式下按住手柄 Assistant 键说话，松手后在悬浮窗按 A 粘贴 / B 丢弃。",
+                        )),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(rgb(0xeaf2ef))
+                        .border_1()
+                        .border_color(rgb(0xcbe2db))
+                        .child(status_dot(MINT))
+                        .child(
+                            text(move || {
+                                format!("当前：{}", asr::provider_by_id(&provider.get()).label)
+                            })
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(INK)),
+                        ),
                 ),
         )
-        .child(dynamic(move || {
-            asr::PROVIDERS
-                .iter()
-                .map(|item| {
-                    let selected = provider.get() == item.id;
-                    let dictation = picker.clone();
+        .child(rule())
+        .child(voxtmini_section(
+            provider,
+            endpoint,
+            asr_model,
+            api_key,
+            app_id,
+            voxt_dict,
+        ))
+        .child(
+            // Remote Services section (2-column card grid, VoxtMini style)
+            view()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(heading("远程服务", 14.0))
+                        .child(info_hint(
+                            "支持「流式」实时边说边出字与「上传」转写；配置 API Key 即可使用，密钥加密保存在系统钥匙串中。",
+                        )),
+                )
+                .children(
+                    preset_rows
+                        .into_iter()
+                        .map(|row| {
+                            let need_spacer = row.len() == 1;
+                            let cards = row
+                                .into_iter()
+                                .map(|p| {
+                                    remote_provider_card(
+                                        p,
+                                        provider,
+                                        endpoint,
+                                        asr_model,
+                                        api_key,
+                                        app_id,
+                                        config_version,
+                                        grid_dict.clone(),
+                                        open_editor,
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            let container = view().flex_row().gap_3().children(cards);
+                            if need_spacer {
+                                container.child(view().flex_1())
+                            } else {
+                                container
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+        )
+        .child(
+            // Collapsible "> 高级" section (custom OpenAI-compatible + language + recent recording test)
+            view()
+                .gap_3()
+                .pt_1()
+                .child(
                     button()
-                        .on_press(move || {
-                            provider.set(item.id.into());
-                            let _ = Storage::set_item("asr.provider", item.id);
-                            dictation.provider(item.id.into());
-                            if asr::validate(item.id, &endpoint.get()).is_err() {
-                                endpoint.set(String::new());
-                                dictation.endpoint(String::new());
-                                let _ = Storage::set_item("asr.endpoint", "");
-                            }
-                            let key = if item.secret {
-                                asr::stored_api_key(item.id).unwrap_or_default()
-                            } else {
-                                String::new()
-                            };
-                            api_key.set(key.clone());
-                            dictation.api_key(key);
-                            notice.set(String::new());
-                            key_notice.set(String::new());
-                        })
+                        .on_press(move || advanced_open.set(!advanced_open.get()))
                         .child(
-                            control()
-                                .bg(if selected { rgb(0xeaf2ef) } else { rgb(SURFACE) })
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .py_1()
                                 .child(
-                                    text(item.label)
-                                        .text_color(if selected { rgb(MINT) } else { rgb(INK) }),
+                                    text(move || if advanced_open.get() { "⌄" } else { "›" })
+                                        .text_size(px(14.0))
+                                        .text_color(rgb(MUTED)),
+                                )
+                                .child(
+                                    text("高级")
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(INK)),
                                 ),
-                        )
-                })
-                .collect::<Vec<_>>()
-        }))
-        .child(when(
-            move || provider.get() == asr::VOXTMINI_ID,
-            move || voxtmini_card(),
-        ))
-        .child(when(
-            move || !asr::provider_by_id(&provider.get()).address_label.is_empty(),
-            move || {
-                let change_endpoint = change_endpoint.clone();
-                let detect = detect.clone();
-                view()
-                    .gap_2()
-                    .child(
-                        text(move || {
-                            asr::provider_by_id(&provider.get())
-                                .address_label
-                                .to_string()
-                        })
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
+                        ),
+                )
+                .child(when(
+                    move || advanced_open.get(),
+                    move || {
+                        let custom_p = asr::provider_by_id(asr::CUSTOM_ID);
+                        let custom_dict = custom_dict.clone();
+                        let lang_dict = lang_dict.clone();
+                        let test_pending = test_pending.clone();
                         view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
+                            .gap_3()
                             .child(
-                                input()
-                                    .value(move || endpoint.get())
-                                    .placeholder(move || {
-                                        asr::provider_by_id(&provider.get())
-                                            .address_placeholder
-                                            .to_string()
-                                    })
-                                    .on_change(move |value: &str| {
-                                        endpoint.set(value.to_owned());
-                                        change_endpoint.endpoint(value.to_owned());
-                                        if asr::validate(&provider.get(), value).is_ok() {
-                                            let _ = Storage::set_item("asr.endpoint", value.trim());
-                                        }
-                                    })
-                                    .flex_1()
-                                    .h(px(38.0))
-                                    .p_2()
-                                    .rounded_md()
-                                    .border(px(1.0))
-                                    .border_color(rgb(RULE)),
+                                view()
+                                    .flex_row()
+                                    .gap_3()
+                                    .child(remote_provider_card(
+                                        custom_p,
+                                        provider,
+                                        endpoint,
+                                        asr_model,
+                                        api_key,
+                                        app_id,
+                                        config_version,
+                                        custom_dict,
+                                        open_editor,
+                                    ))
+                                    .child(
+                                        // Recognition language card paired alongside Custom card
+                                        view()
+                                            .flex_1()
+                                            .p_3()
+                                            .gap_2()
+                                            .rounded_lg()
+                                            .bg(rgb(0xffffff))
+                                            .border_1()
+                                            .border_color(rgb(0xdde8e4))
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        text("识别语言")
+                                                            .text_size(px(13.0))
+                                                            .font_weight(FontWeight::SEMIBOLD),
+                                                    )
+                                                    .child(
+                                                        text("远程服务生效")
+                                                            .text_size(px(11.0))
+                                                            .text_color(rgb(MUTED)),
+                                                    ),
+                                            )
+                                            .child(
+                                                input()
+                                                    .value(move || language.get())
+                                                    .placeholder("留空自动识别（如 zh / en）")
+                                                    .on_change(move |value: &str| {
+                                                        language.set(value.to_owned());
+                                                        lang_dict.language(value.to_owned());
+                                                        let _ = Storage::set_item(
+                                                            "asr.language",
+                                                            value.trim(),
+                                                        );
+                                                    })
+                                                    .h(px(32.0))
+                                                    .px_2()
+                                                    .rounded_md()
+                                                    .border(px(1.0))
+                                                    .border_color(rgb(RULE)),
+                                            ),
+                                    ),
                             )
-                            .child(when(
-                                move || asr::provider_by_id(&provider.get()).discovery,
-                                move || {
-                                    let detect = detect.clone();
-                                    button()
-                                        .on_press(move || {
-                                            match asr::connector_for(&provider.get()).discover() {
-                                                Some(found) => {
-                                                    endpoint.set(found.clone());
-                                                    detect.endpoint(found.clone());
-                                                    let _ =
-                                                        Storage::set_item("asr.endpoint", &found);
-                                                    notice.set(format!("已找到 {found}"));
-                                                }
-                                                None => notice.set(
-                                                    "未找到运行中的 qwen3_asr_server".into(),
+                            .child(
+                                // Recent WAV recording diagnostic strip
+                                view()
+                                    .p_3()
+                                    .gap_2()
+                                    .rounded_lg()
+                                    .bg(rgb(0xf4f8f7))
+                                    .border_1()
+                                    .border_color(rgb(0xdde8e4))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                text("最近一次录音诊断")
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(INK)),
+                                            )
+                                            .child(
+                                                text(move || {
+                                                    if let Some(audio) = model.get().audio {
+                                                        format!(
+                                                            "{:.2} 秒 · 16kHz WAV",
+                                                            audio.seconds
+                                                        )
+                                                    } else {
+                                                        "暂无本地录音（使用远程服务录音后生成）"
+                                                            .into()
+                                                    }
+                                                })
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(MUTED)),
+                                            ),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .child(
+                                                button()
+                                                    .disabled(move || {
+                                                        test_busy.get()
+                                                            || model.get().audio.is_none()
+                                                            || provider.get() == asr::VOXTMINI_ID
+                                                    })
+                                                    .on_press(move || {
+                                                        let Some(audio) = model.get().audio else {
+                                                            return;
+                                                        };
+                                                        test_busy.set(true);
+                                                        test_result.set("正在测试转写…".into());
+                                                        let pending = test_pending.clone();
+                                                        let target = asr::Target {
+                                                            provider: provider.get(),
+                                                            endpoint: endpoint.get(),
+                                                            model: asr_model.get(),
+                                                            api_key: api_key.get(),
+                                                            app_id: app_id.get(),
+                                                        };
+                                                        let lang = language.get();
+                                                        std::thread::spawn(move || {
+                                                            let started = std::time::Instant::now();
+                                                            let model_override =
+                                                                std::env::var("WAVE_ASR_MODEL")
+                                                                    .ok();
+                                                            let message =
+                                                                tokio::runtime::Runtime::new()
+                                                                    .map_err(anyhow::Error::from)
+                                                                    .and_then(|rt| {
+                                                                        rt.block_on(
+                                                                            asr::transcribe(
+                                                                                &target,
+                                                                                model_override
+                                                                                    .as_deref(),
+                                                                                &lang,
+                                                                                &audio.path,
+                                                                            ),
+                                                                        )
+                                                                    });
+                                                            *pending.lock().unwrap() = Some(
+                                                                match message {
+                                                                    Ok(val) => format!(
+                                                                        "转写成功（{:.2} 秒）：{val}",
+                                                                        started
+                                                                            .elapsed()
+                                                                            .as_secs_f64()
+                                                                    ),
+                                                                    Err(err) => format!("{err:#}"),
+                                                                },
+                                                            );
+                                                        });
+                                                    })
+                                                    .child(
+                                                        control().child(
+                                                            text("测试转写").text_size(px(12.0)),
+                                                        ),
+                                                    ),
+                                            )
+                                            .child(
+                                                button()
+                                                    .disabled(move || model.get().audio.is_none())
+                                                    .on_press(move || {
+                                                        if let Some(audio) = model.get().audio {
+                                                            spawn(async move {
+                                                                let _ = open_path(audio.path).await;
+                                                            });
+                                                        }
+                                                    })
+                                                    .child(
+                                                        control().child(
+                                                            text("播放录音").text_size(px(12.0)),
+                                                        ),
+                                                    ),
+                                            )
+                                            .child(
+                                                button()
+                                                    .disabled(move || model.get().audio.is_none())
+                                                    .on_press(move || {
+                                                        if let Some(audio) = model.get().audio
+                                                            && let Some(dir) = audio.path.parent()
+                                                        {
+                                                            let dir = dir.to_path_buf();
+                                                            spawn(async move {
+                                                                let _ = open_path(dir).await;
+                                                            });
+                                                        }
+                                                    })
+                                                    .child(
+                                                        control().child(
+                                                            text("打开位置").text_size(px(12.0)),
+                                                        ),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(when(
+                                        move || !test_result.get().is_empty(),
+                                        move || {
+                                            view()
+                                                .p_2()
+                                                .rounded_md()
+                                                .bg(rgb(0xeaf2ef))
+                                                .child(
+                                                    text(move || test_result.get())
+                                                        .text_size(px(12.0)),
+                                                )
+                                        },
+                                    )),
+                            )
+                    },
+                )),
+        )
+        .child(when(
+            move || editing.get().is_some(),
+            move || {
+                let Some(pid) = editing.get() else {
+                    return dialog().child(view());
+                };
+                let p = asr::provider_by_id(pid);
+                let check_pending = check_pending.clone();
+                let save_dict = modal_dict.clone();
+                let key_url = p.key_url;
+                let key_optional = p.key_optional;
+                let has_app_id = p.has_app_id;
+                let suggested = p.suggested_models;
+                dialog().on_cancel(move || editing.set(None)).child(
+                    view()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x17232155))
+                        .child(
+                            view()
+                                .w(px(460.0))
+                                .p_5()
+                                .gap_3()
+                                .rounded_lg()
+                                .bg(rgb(0xffffff))
+                                .border_1()
+                                .border_color(rgb(0xb8ddd4))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            text(format!("配置 {}", p.label))
+                                                .text_size(px(15.5))
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(
+                                            button()
+                                                .on_press(move || editing.set(None))
+                                                .child(
+                                                    text("✕")
+                                                        .text_size(px(13.0))
+                                                        .text_color(rgb(MUTED)),
                                                 ),
-                                            }
-                                        })
-                                        .child(control().child(text("检测")))
-                                },
-                            )),
-                    )
-                    .child(when(
-                        move || !notice.get().is_empty(),
-                        move || {
-                            text(move || notice.get())
-                                .text_size(px(13.0))
-                                .text_color(rgb(MINT))
-                        },
-                    ))
-                    .child(
-                        text(move || {
-                            if asr::provider_by_id(&provider.get()).discovery {
-                                "端口由本机服务动态分配；点「检测」读取当前监听端口，或用 WAVE_ASR_URL 覆盖。"
-                                    .to_string()
-                            } else {
-                                "地址填到 API 根（含 /v1 也可以）；密钥保存在钥匙串。".to_string()
-                            }
-                        })
-                        .text_size(px(13.0))
-                        .text_color(rgb(MUTED)),
-                    )
-            },
-        ))
-        .child(when(
-            move || asr::provider_by_id(&provider.get()).secret,
-            move || {
-                let dictation = key_dictation.clone();
-                view()
-                    .gap_2()
-                    .pt_2()
-                    .child(text("API key").font_weight(FontWeight::SEMIBOLD))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                input()
-                                    .value(move || api_key.get())
-                                    .placeholder("sk-…")
-                                    .masked(true)
-                                    .on_change(move |value: &str| {
-                                        api_key.set(value.to_owned());
-                                        dictation.api_key(value.to_owned());
-                                    })
-                                    .flex_1()
-                                    .h(px(38.0))
-                                    .p_2()
-                                    .rounded_md()
-                                    .border(px(1.0))
-                                    .border_color(rgb(RULE)),
-                            )
-                            .child(
-                                button()
-                                    .on_press(move || {
-                                        let id = provider.get();
-                                        match asr::store_api_key(&id, &api_key.get()) {
-                                            Ok(()) => {
-                                                key_notice.set("密钥已保存到钥匙串".into())
-                                            }
-                                            Err(error) => key_notice.set(format!("{error:#}")),
-                                        }
-                                    })
-                                    .child(control().child(text("保存密钥"))),
-                            ),
-                    )
-                    .child(when(
-                        move || !key_notice.get().is_empty(),
-                        move || {
-                            text(move || key_notice.get())
-                                .text_size(px(13.0))
-                                .text_color(rgb(MINT))
-                        },
-                    ))
-            },
-        ))
-        .child(when(
-            move || asr::provider_by_id(&provider.get()).language,
-            move || {
-                let dictation = language_dictation.clone();
-                view()
-                    .gap_2()
-                    .pt_2()
-                    .child(text("识别语言").font_weight(FontWeight::SEMIBOLD))
-                    .child(
-                        input()
-                            .value(move || language.get())
-                            .placeholder("留空自动识别")
-                            .on_change(move |value: &str| {
-                                language.set(value.to_owned());
-                                dictation.language(value.to_owned());
-                                let _ = Storage::set_item("asr.language", value.trim());
-                            })
-                            .w(px(180.0))
-                            .h(px(38.0))
-                            .p_2()
-                            .rounded_md()
-                            .border(px(1.0))
-                            .border_color(rgb(RULE)),
-                    )
+                                        ),
+                                )
+                                .child(
+                                    text(p.summary)
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED)),
+                                )
+                                .child(rule())
+                                .child(
+                                    // API Key field
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    text(if key_optional {
+                                                        "API Key（可选）"
+                                                    } else {
+                                                        "API Key"
+                                                    })
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM),
+                                                )
+                                                .child(when(
+                                                    move || !key_url.is_empty(),
+                                                    move || {
+                                                        button()
+                                                            .on_press(move || {
+                                                                spawn(async move {
+                                                                    let _ = open_url(key_url).await;
+                                                                });
+                                                            })
+                                                            .child(
+                                                                text("获取密钥 ↗")
+                                                                    .text_size(px(11.5))
+                                                                    .text_color(rgb(MINT)),
+                                                            )
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            input()
+                                                .value(move || draft_key.get())
+                                                .placeholder(if key_optional {
+                                                    "留空表示免鉴权，或填入 sk-…"
+                                                } else if has_app_id {
+                                                    "新版控制台填 API Key；旧版填 Access Token"
+                                                } else {
+                                                    "sk-…"
+                                                })
+                                                .masked(true)
+                                                .on_change(move |val: &str| {
+                                                    draft_key.set(val.to_owned());
+                                                })
+                                                .h(px(34.0))
+                                                .px_2()
+                                                .rounded_md()
+                                                .border(px(1.0))
+                                                .border_color(rgb(RULE)),
+                                        ),
+                                )
+                                .child(when(
+                                    move || has_app_id,
+                                    move || {
+                                        view()
+                                            .gap_1()
+                                            .child(
+                                                text("App ID（可选）")
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM),
+                                            )
+                                            .child(
+                                                input()
+                                                    .value(move || draft_app_id.get())
+                                                    .placeholder("使用旧版控制台 Access Token 时填写，新版 API Key 留空")
+                                                    .on_change(move |val: &str| {
+                                                        draft_app_id.set(val.to_owned());
+                                                    })
+                                                    .h(px(34.0))
+                                                    .px_2()
+                                                    .rounded_md()
+                                                    .border(px(1.0))
+                                                    .border_color(rgb(RULE)),
+                                            )
+                                    },
+                                ))
+                                .child(
+                                    // Model field + suggested chips
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            text("模型")
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(
+                                            input()
+                                                .value(move || draft_model.get())
+                                                .placeholder(if p.default_model.is_empty() {
+                                                    "填写服务端支持的模型名（如 whisper-1）"
+                                                } else {
+                                                    p.default_model
+                                                })
+                                                .on_change(move |val: &str| {
+                                                    draft_model.set(val.to_owned());
+                                                })
+                                                .h(px(34.0))
+                                                .px_2()
+                                                .rounded_md()
+                                                .border(px(1.0))
+                                                .border_color(rgb(RULE)),
+                                        )
+                                        .child(when(
+                                            move || !suggested.is_empty(),
+                                            move || {
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .flex_wrap()
+                                                    .pt_1()
+                                                    .children(
+                                                        suggested
+                                                            .iter()
+                                                            .map(|&m| {
+                                                                button()
+                                                                    .on_press(move || {
+                                                                        draft_model.set(m.into());
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .px_2()
+                                                                            .py_1()
+                                                                            .rounded_sm()
+                                                                            .bg(move || {
+                                                                                rgb(if draft_model
+                                                                                    .get()
+                                                                                    .trim()
+                                                                                    == m
+                                                                                {
+                                                                                    0xd5ece6
+                                                                                } else {
+                                                                                    0xf0f5f3
+                                                                                })
+                                                                            })
+                                                                            .child(
+                                                                                text(m)
+                                                                                    .text_size(px(
+                                                                                        11.0,
+                                                                                    ))
+                                                                                    .text_color(
+                                                                                        move || {
+                                                                                            rgb(if draft_model.get().trim() == m {
+                                                                                                MINT
+                                                                                            } else {
+                                                                                                MUTED
+                                                                                            })
+                                                                                        },
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                            })
+                                                            .collect::<Vec<_>>(),
+                                                    )
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    // Endpoint field
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            text("接口地址 (Endpoint)")
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(
+                                            input()
+                                                .value(move || draft_endpoint.get())
+                                                .placeholder("https://…/v1/audio/transcriptions")
+                                                .on_change(move |val: &str| {
+                                                    draft_endpoint.set(val.to_owned());
+                                                })
+                                                .h(px(34.0))
+                                                .px_2()
+                                                .rounded_md()
+                                                .border(px(1.0))
+                                                .border_color(rgb(RULE)),
+                                        ),
+                                )
+                                .child(when(
+                                    move || !draft_notice.get().is_empty(),
+                                    move || {
+                                        view()
+                                            .p_2()
+                                            .rounded_md()
+                                            .bg(move || {
+                                                rgb(if draft_ok.get() {
+                                                    0xeaf2ef
+                                                } else {
+                                                    0xfdf2f2
+                                                })
+                                            })
+                                            .child(
+                                                text(move || draft_notice.get())
+                                                    .text_size(px(11.5))
+                                                    .text_color(move || {
+                                                        rgb(if draft_ok.get() {
+                                                            MINT
+                                                        } else {
+                                                            0xb91c1c
+                                                        })
+                                                    }),
+                                            )
+                                    },
+                                ))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .pt_1()
+                                        .child(
+                                            button()
+                                                .disabled(move || draft_checking.get())
+                                                .on_press(move || {
+                                                    draft_checking.set(true);
+                                                    draft_ok.set(true);
+                                                    draft_notice
+                                                        .set("正在验证接口与密钥连通性…".into());
+                                                    let pending = check_pending.clone();
+                                                    let target = asr::Target {
+                                                        provider: p.id.into(),
+                                                        endpoint: draft_endpoint.get(),
+                                                        model: draft_model.get(),
+                                                        api_key: draft_key.get(),
+                                                        app_id: draft_app_id.get(),
+                                                    };
+                                                    std::thread::spawn(move || {
+                                                        let res = tokio::runtime::Runtime::new()
+                                                            .map_err(anyhow::Error::from)
+                                                            .and_then(|rt| {
+                                                                rt.block_on(asr::check(&target))
+                                                            });
+                                                        *pending.lock().unwrap() = Some(match res {
+                                                            Ok(msg) => (true, msg),
+                                                            Err(err) => (false, format!("{err:#}")),
+                                                        });
+                                                    });
+                                                })
+                                                .child(control().child(
+                                                    text(move || {
+                                                        if draft_checking.get() {
+                                                            "检查中…"
+                                                        } else {
+                                                            "检查连通"
+                                                        }
+                                                    })
+                                                    .text_size(px(12.0)),
+                                                )),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .gap_2()
+                                                .child(
+                                                    button()
+                                                        .on_press(move || editing.set(None))
+                                                        .child(
+                                                            control().child(
+                                                                text("取消").text_size(px(12.0)),
+                                                            ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    button()
+                                                        .on_press(move || {
+                                                            let ep = draft_endpoint
+                                                                .get()
+                                                                .trim()
+                                                                .to_owned();
+                                                            let mdl =
+                                                                draft_model.get().trim().to_owned();
+                                                            let key =
+                                                                draft_key.get().trim().to_owned();
+                                                            let aid = draft_app_id
+                                                                .get()
+                                                                .trim()
+                                                                .to_owned();
+                                                            if let Err(err) = p.validate(&ep) {
+                                                                draft_ok.set(false);
+                                                                draft_notice
+                                                                    .set(format!("{err:#}"));
+                                                                return;
+                                                            }
+                                                            if !p.key_optional && key.is_empty() {
+                                                                draft_ok.set(false);
+                                                                draft_notice
+                                                                    .set("请先填写 API Key".into());
+                                                                return;
+                                                            }
+                                                            if let Err(err) =
+                                                                asr::store_api_key(p.id, &key)
+                                                            {
+                                                                draft_ok.set(false);
+                                                                draft_notice
+                                                                    .set(format!("{err:#}"));
+                                                                return;
+                                                            }
+                                                            let _ = Storage::set_item(
+                                                                &asr::endpoint_storage_key(p.id),
+                                                                &ep,
+                                                            );
+                                                            let _ = Storage::set_item(
+                                                                &asr::model_storage_key(p.id),
+                                                                &mdl,
+                                                            );
+                                                            if p.has_app_id {
+                                                                let _ = Storage::set_item(
+                                                                    &asr::app_id_storage_key(p.id),
+                                                                    &aid,
+                                                                );
+                                                            }
+                                                            let _ = Storage::set_item(
+                                                                "asr.provider",
+                                                                p.id,
+                                                            );
+                                                            provider.set(p.id.into());
+                                                            endpoint.set(ep.clone());
+                                                            asr_model.set(mdl.clone());
+                                                            api_key.set(key.clone());
+                                                            app_id.set(aid.clone());
+                                                            save_dict.provider(p.id.into());
+                                                            save_dict.endpoint(ep);
+                                                            save_dict.model(mdl);
+                                                            save_dict.api_key(key);
+                                                            save_dict.app_id(aid);
+                                                            config_version
+                                                                .set(config_version.get() + 1);
+                                                            editing.set(None);
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .px_4()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .bg(rgb(MINT))
+                                                                .child(
+                                                                    text("保存并启用")
+                                                                        .text_size(px(12.0))
+                                                                        .font_weight(
+                                                                            FontWeight::MEDIUM,
+                                                                        )
+                                                                        .text_color(rgb(0xffffff)),
+                                                                ),
+                                                        ),
+                                                ),
+                                        ),
+                                ),
+                        ),
+                )
             },
         ))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn remote_provider_card(
+    p: &'static asr::Provider,
+    provider: Signal<String>,
+    endpoint: Signal<String>,
+    asr_model: Signal<String>,
+    api_key: Signal<String>,
+    app_id: Signal<String>,
+    config_version: Signal<u64>,
+    dictation: Dictation,
+    open_editor: impl Fn(&'static asr::Provider) + Copy + 'static,
+) -> impl IntoElement {
+    let activate_dict = dictation.clone();
+    let is_stream = p.is_streaming();
+    view()
+        .flex_1()
+        .p_3()
+        .gap_2()
+        .rounded_lg()
+        .bg(rgb(0xffffff))
+        .border_1()
+        .border_color(move || {
+            rgb(if provider.get() == p.id {
+                MINT
+            } else {
+                0xdde8e4
+            })
+        })
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    button()
+                        .flex_1()
+                        .on_press(move || {
+                            if is_provider_configured(p) {
+                                activate_provider(
+                                    p,
+                                    provider,
+                                    endpoint,
+                                    asr_model,
+                                    api_key,
+                                    app_id,
+                                    &activate_dict,
+                                );
+                            } else {
+                                open_editor(p);
+                            }
+                        })
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(dynamic(move || {
+                                    let _ = config_version.get();
+                                    let active = provider.get() == p.id;
+                                    let configured = is_provider_configured(p);
+                                    status_dot(if active {
+                                        MINT
+                                    } else if configured {
+                                        0x8ecfc0
+                                    } else {
+                                        0xc7d0cd
+                                    })
+                                }))
+                                .child(
+                                    text(p.label)
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(INK)),
+                                ),
+                        ),
+                )
+                .child(
+                    button()
+                        .on_press(move || open_editor(p))
+                        .child(
+                            view()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(rgb(0xf4f8f7))
+                                .child(
+                                    text("•••")
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(MUTED)),
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    view()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(if is_stream { 0xdcf1eb } else { 0xedf4f2 }))
+                        .child(
+                            text(p.mode_tag)
+                                .text_size(px(10.5))
+                                .text_color(rgb(if is_stream { MINT } else { MUTED })),
+                        ),
+                )
+                .child(
+                    text(move || {
+                        let _ = config_version.get();
+                        let m = saved_model_for(p);
+                        if !m.is_empty() {
+                            m
+                        } else if p.is_custom {
+                            let ep = saved_endpoint_for(p);
+                            if ep.is_empty() {
+                                "点击 ••• 配置".into()
+                            } else {
+                                ep
+                            }
+                        } else {
+                            p.default_model.into()
+                        }
+                    })
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED)),
+                ),
+        )
+}
+
 #[cfg(target_os = "macos")]
-fn voxtmini_card() -> impl IntoElement {
+fn voxtmini_section(
+    provider: Signal<String>,
+    endpoint: Signal<String>,
+    asr_model: Signal<String>,
+    api_key: Signal<String>,
+    app_id: Signal<String>,
+    dictation: Dictation,
+) -> impl IntoElement {
     let status = signal(crate::voxtmini::check_status());
     let checking = signal(false);
     let pending = Arc::new(Mutex::new(None::<crate::voxtmini::VoxtMiniStatus>));
@@ -1426,221 +2226,216 @@ fn voxtmini_card() -> impl IntoElement {
             checking.set(false);
         }
     });
+    let voxt_p = asr::provider_by_id(asr::VOXTMINI_ID);
+    let activate_dict = dictation.clone();
+
     view()
-        .gap_3()
-        .p_4()
-        .rounded_md()
-        .bg(rgb(0xeaf2ef))
-        .border_1()
-        .border_color(rgb(RULE))
-        .child(
-            text("推荐使用 VoxtMini（macOS 开源语音输入）")
-                .text_size(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(
-            text(
-                "VoxtMini 专注语音识别本身，内置本地/云端模型管理、热词词典与大模型文本纠错，术业有专攻。\n\
-                 与 StadiaWave 遥控模式搭配时：按住手柄 Assistant 键由 VoxtMini 实时采集 StadiaWave Mic 并纠错，松手后将结果回传至 StadiaWave 确认浮窗（A 粘贴上屏 / B 丢弃；录音中按 B 可直接取消），避免离座时误上屏。",
-            )
-            .text_size(px(13.0))
-            .text_color(rgb(MUTED)),
-        )
+        .gap_2()
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .gap_3()
-                .flex_wrap()
+                .gap_2()
+                .child(heading("本地协同（macOS 推荐）", 14.0))
+                .child(info_hint(
+                    "VoxtMini 专注语音识别本身，内置本地/云端模型管理、热词词典与大模型文本纠错；按住 Assistant 键实时采麦，松手后在 StadiaWave 悬浮窗按 A 粘贴 / B 丢弃。",
+                )),
+        )
+        .child(
+            view()
+                .p_4()
+                .gap_2()
+                .rounded_lg()
+                .bg(move || {
+                    rgb(if provider.get() == asr::VOXTMINI_ID {
+                        0xf4faf8
+                    } else {
+                        0xffffff
+                    })
+                })
+                .border_1()
+                .border_color(move || {
+                    rgb(if provider.get() == asr::VOXTMINI_ID {
+                        MINT
+                    } else {
+                        0xdde8e4
+                    })
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(dynamic(move || {
+                                    let active = provider.get() == asr::VOXTMINI_ID;
+                                    status_dot(if active && status.get().is_ready() {
+                                        MINT
+                                    } else if active {
+                                        0xd97706
+                                    } else {
+                                        0xc7d0cd
+                                    })
+                                }))
+                                .child(
+                                    text("VoxtMini")
+                                        .text_size(px(14.5))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    view()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .bg(rgb(0xd7efe8))
+                                        .child(
+                                            text("推荐")
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(MINT)),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .bg(rgb(0xedf4f2))
+                                        .child(
+                                            text("托管采麦")
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(MUTED)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    button()
+                                        .disabled(move || checking.get())
+                                        .on_press(move || {
+                                            checking.set(true);
+                                            let pending = pending.clone();
+                                            std::thread::spawn(move || {
+                                                *pending.lock().unwrap() =
+                                                    Some(crate::voxtmini::check_status());
+                                            });
+                                        })
+                                        .child(control().child(
+                                            text(move || {
+                                                if checking.get() {
+                                                    "检测中…"
+                                                } else {
+                                                    "重新检测"
+                                                }
+                                            })
+                                            .text_size(px(11.5)),
+                                        )),
+                                )
+                                .child(
+                                    button()
+                                        .disabled(move || provider.get() == asr::VOXTMINI_ID)
+                                        .on_press(move || {
+                                            activate_provider(
+                                                voxt_p,
+                                                provider,
+                                                endpoint,
+                                                asr_model,
+                                                api_key,
+                                                app_id,
+                                                &activate_dict,
+                                            );
+                                        })
+                                        .child(
+                                            view()
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_md()
+                                                .bg(move || {
+                                                    rgb(if provider.get() == asr::VOXTMINI_ID {
+                                                        0xd7efe8
+                                                    } else {
+                                                        MINT
+                                                    })
+                                                })
+                                                .child(
+                                                    text(move || {
+                                                        if provider.get() == asr::VOXTMINI_ID {
+                                                            "✓ 当前使用"
+                                                        } else {
+                                                            "设为当前"
+                                                        }
+                                                    })
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || {
+                                                        rgb(if provider.get() == asr::VOXTMINI_ID {
+                                                            MINT
+                                                        } else {
+                                                            0xffffff
+                                                        })
+                                                    }),
+                                                ),
+                                        ),
+                                ),
+                        ),
+                )
                 .child(
                     text(move || status.get().summary())
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(move || {
                             rgb(if status.get().is_ready() { MINT } else { INK })
                         }),
                 )
                 .child(
-                    button()
-                        .disabled(move || checking.get())
-                        .on_press(move || {
-                            checking.set(true);
-                            let pending = pending.clone();
-                            std::thread::spawn(move || {
-                                *pending.lock().unwrap() = Some(crate::voxtmini::check_status());
-                            });
-                        })
-                        .child(control().child(text(move || {
-                            if checking.get() { "检测中…" } else { "重新检测" }
-                        }))),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            text(
+                                "请在 VoxtMini「设置 → 开发与集成」开启「允许外部应用触发」。",
+                            )
+                            .text_size(px(11.5))
+                            .text_color(rgb(MUTED)),
+                        )
+                        .child(
+                            button()
+                                .on_press(move || {
+                                    spawn(async move {
+                                        let _ = open_url(crate::voxtmini::REPO_URL).await;
+                                    });
+                                })
+                                .child(
+                                    text("下载 VoxtMini ↗")
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(MINT)),
+                                ),
+                        ),
                 ),
         )
-        .child(
-            text(
-                "配置提示：请先在 VoxtMini 内完成语音模型配置并确保可正常转写，随后打开 VoxtMini「设置 → 开发与集成」，开启「允许外部应用触发」。",
-            )
-            .text_size(px(12.0))
-            .text_color(rgb(MUTED)),
-        )
-        .child(link("了解并下载 VoxtMini", crate::voxtmini::REPO_URL))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn voxtmini_card() -> impl IntoElement {
-    view()
-}
-
-pub(crate) fn asr_test(
-    model: Signal<ViewState>,
-    provider: Signal<String>,
-    endpoint: Signal<String>,
-    api_key: Signal<String>,
-    language: Signal<String>,
+fn voxtmini_section(
+    _provider: Signal<String>,
+    _endpoint: Signal<String>,
+    _asr_model: Signal<String>,
+    _api_key: Signal<String>,
+    _app_id: Signal<String>,
+    _dictation: Dictation,
 ) -> impl IntoElement {
-    let result = signal(String::new());
-    let busy = signal(false);
-    let pending = Arc::new(Mutex::new(None::<String>));
-    let poll = pending.clone();
-    set_interval(std::time::Duration::from_millis(100), move || {
-        if let Some(message) = poll.lock().unwrap().take() {
-            result.set(message);
-            busy.set(false);
-        }
-    });
-    let health = pending.clone();
     view()
-        .gap_3()
-        .text_size(px(14.0))
-        .text_color(rgb(INK))
-        .child(heading("ASR 测试与最近录音", 15.0))
-        .child(
-            text(move || {
-                let p = provider.get();
-                if p == asr::VOXTMINI_ID {
-                    "VoxtMini · 外部触发（请直接按住手柄 Assistant 键说话测试）".into()
-                } else {
-                    format!("{} · {}", asr::provider_by_id(&p).label, endpoint.get())
-                }
-            })
-            .text_color(rgb(MUTED)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    button()
-                        .disabled(move || busy.get())
-                        .on_press(move || {
-                            busy.set(true);
-                            result.set("正在检查服务…".into());
-                            let pending = health.clone();
-                            let target = asr::Target {
-                                provider: provider.get(),
-                                endpoint: endpoint.get(),
-                                api_key: api_key.get(),
-                            };
-                            std::thread::spawn(move || {
-                                let message = tokio::runtime::Runtime::new()
-                                    .map_err(anyhow::Error::from)
-                                    .and_then(|runtime| runtime.block_on(asr::check(&target)));
-                                *pending.lock().unwrap() =
-                                    Some(message.unwrap_or_else(|error| format!("{error:#}")));
-                            });
-                        })
-                        .child(control().child(text("检查服务"))),
-                )
-                .child(
-                    button()
-                        .disabled(move || busy.get() || model.get().audio.is_none())
-                        .on_press(move || {
-                            let Some(audio) = model.get().audio else {
-                                return;
-                            };
-                            busy.set(true);
-                            result.set("正在测试转写…".into());
-                            let pending = pending.clone();
-                            let target = asr::Target {
-                                provider: provider.get(),
-                                endpoint: endpoint.get(),
-                                api_key: api_key.get(),
-                            };
-                            let language = language.get();
-                            std::thread::spawn(move || {
-                                let started = std::time::Instant::now();
-                                let model_id = std::env::var("WAVE_ASR_MODEL").ok();
-                                let message = tokio::runtime::Runtime::new()
-                                    .map_err(anyhow::Error::from)
-                                    .and_then(|runtime| {
-                                        runtime.block_on(asr::transcribe(
-                                            &target,
-                                            model_id.as_deref(),
-                                            &language,
-                                            &audio.path,
-                                        ))
-                                    });
-                                *pending.lock().unwrap() = Some(match message {
-                                    Ok(value) => format!(
-                                        "最近转写  {:.2} 秒\n{value}",
-                                        started.elapsed().as_secs_f64()
-                                    ),
-                                    Err(error) => format!("{error:#}"),
-                                });
-                            });
-                        })
-                        .child(control().child(text("测试转写"))),
-                ),
-        )
-        .child(when(
-            move || !result.get().is_empty(),
-            move || {
-                view()
-                    .p_2()
-                    .rounded_md()
-                    .bg(rgb(0xeaf2ef))
-                    .child(text(move || result.get()))
-            },
-        ))
-        .child(dynamic(move || {
-            model.get().audio.map(|audio| {
-                let folder = audio.path.parent().map(std::path::Path::to_path_buf);
-                let recording = audio.path;
-                view()
-                    .gap_2()
-                    .pt_2()
-                    .child(
-                        text(format!("最近一次录音  {:.2} 秒 · 16kHz WAV", audio.seconds))
-                            .text_color(rgb(MUTED)),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap_2()
-                            .child(
-                                button()
-                                    .on_press(move || {
-                                        let path = recording.clone();
-                                        spawn(async move {
-                                            let _ = open_path(path).await;
-                                        });
-                                    })
-                                    .child(control().child(text("播放录音"))),
-                            )
-                            .child(
-                                button()
-                                    .on_press(move || {
-                                        if let Some(path) = folder.clone() {
-                                            spawn(async move {
-                                                let _ = open_path(path).await;
-                                            });
-                                        }
-                                    })
-                                    .child(control().child(text("打开位置"))),
-                            ),
-                    )
-            })
-        }))
 }
 
 pub(crate) fn nav_icon(index: usize, selected: bool) -> impl IntoElement {

@@ -23,6 +23,9 @@ env_logger = "0.11"
 log = "0.4"
 base64 = "0.22"
 reqwest.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+flate2 = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.6.0", default-features = false }

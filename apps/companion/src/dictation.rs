@@ -41,8 +41,6 @@ struct Job {
     language: String,
 }
 
-pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:58078";
-
 #[derive(Clone, Copy)]
 enum Action {
     Paste,
@@ -143,8 +141,16 @@ impl Dictation {
         self.inner.lock().unwrap().target.endpoint = endpoint;
     }
 
+    pub fn model(&self, model: String) {
+        self.inner.lock().unwrap().target.model = model;
+    }
+
     pub fn api_key(&self, api_key: String) {
         self.inner.lock().unwrap().target.api_key = api_key;
+    }
+
+    pub fn app_id(&self, app_id: String) {
+        self.inner.lock().unwrap().target.app_id = app_id;
     }
 
     pub fn language(&self, language: String) {
@@ -159,6 +165,117 @@ impl Dictation {
         #[cfg(not(target_os = "macos"))]
         {
             false
+        }
+    }
+
+    pub fn uses_streaming(&self) -> bool {
+        asr::provider_by_id(&self.inner.lock().unwrap().target.provider).is_streaming()
+    }
+
+    /// Open a real-time WebSocket streaming ASR session immediately on PTT press.
+    /// Returns an unbounded sender for 16 kHz mono PCM16 chunks; dropping the
+    /// sender signals end-of-speech and finalizes the transcript.
+    pub fn start_streaming(
+        &self,
+        id: String,
+        controller: String,
+        bridge: String,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>> {
+        let frontmost = desktop::frontmost_target();
+        let (target, language) = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.state.draft.is_some() {
+                inner.state.notice = "已有待处理草稿，请先按 A 粘贴或按 B 丢弃。".into();
+                return None;
+            }
+            inner.state.notice.clear();
+            inner.state.draft = Some(Draft {
+                recording: ReceivedRecording {
+                    id: id.clone(),
+                    path: std::path::PathBuf::new(),
+                    seconds: 0.0,
+                },
+                controller,
+                bridge,
+                target: frontmost,
+                phase: Phase::Working,
+                text: String::new(),
+            });
+            (inner.target.clone(), inner.language.clone())
+        };
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let shared = Arc::downgrade(&self.inner);
+        std::thread::spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(error) => {
+                    if let Some(inner) = shared.upgrade() {
+                        let mut guard = inner.lock().unwrap();
+                        if let Some(draft) = guard.state.draft.as_mut()
+                            && draft.id() == id
+                        {
+                            draft.phase = Phase::Error(format!("无法启动流式转写：{error}"));
+                        }
+                    }
+                    return;
+                }
+            };
+            let shared_partial = shared.clone();
+            let id_partial = id.clone();
+            let result = runtime.block_on(crate::asr_stream::run_stream(
+                &target,
+                &language,
+                rx,
+                move |partial| {
+                    if let Some(inner) = shared_partial.upgrade() {
+                        let mut guard = inner.lock().unwrap();
+                        if let Some(draft) = guard.state.draft.as_mut()
+                            && draft.id() == id_partial
+                            && draft.phase == Phase::Working
+                        {
+                            draft.text = partial;
+                        }
+                    }
+                },
+            ));
+            let Some(inner) = shared.upgrade() else { return };
+            let mut guard = inner.lock().unwrap();
+            let Some(draft) = guard.state.draft.as_mut() else {
+                return;
+            };
+            if draft.id() != id {
+                return;
+            }
+            match result {
+                Ok(text) if !text.trim().is_empty() => {
+                    crate::statistics::update(|stats| stats.success += 1);
+                    draft.text = text;
+                    draft.phase = Phase::Ready;
+                }
+                Ok(_) => {
+                    crate::statistics::update(|stats| stats.failure += 1);
+                    draft.phase = Phase::Error("没有识别到语音内容".into());
+                }
+                Err(error) => {
+                    crate::statistics::update(|stats| stats.failure += 1);
+                    draft.phase = Phase::Error(format!("{error:#}"));
+                }
+            }
+        });
+        Some(tx)
+    }
+
+    /// Attach the locally saved WAV file to an active streaming draft so Retry works.
+    pub fn attach_recording_path(&self, id: &str, recording: ReceivedRecording) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(draft) = inner.state.draft.as_mut()
+            && draft.id() == id
+        {
+            draft.recording = recording;
         }
     }
 
@@ -466,9 +583,11 @@ mod tests {
                     ..State::default()
                 },
                 target: asr::Target {
-                    provider: "local-openai".into(),
-                    endpoint: DEFAULT_ENDPOINT.into(),
+                    provider: "custom".into(),
+                    endpoint: "http://127.0.0.1:58078".into(),
+                    model: "whisper-1".into(),
                     api_key: String::new(),
+                    app_id: String::new(),
                 },
                 language: "zh".into(),
             })),
@@ -503,9 +622,11 @@ mod tests {
                     ..State::default()
                 },
                 target: asr::Target {
-                    provider: "local-openai".into(),
-                    endpoint: DEFAULT_ENDPOINT.into(),
+                    provider: "custom".into(),
+                    endpoint: "http://127.0.0.1:58078".into(),
+                    model: "whisper-1".into(),
                     api_key: String::new(),
+                    app_id: String::new(),
                 },
                 language: "zh".into(),
             })),
@@ -519,7 +640,7 @@ mod tests {
         dictation.received(recording.clone(), "c0".into(), "bridge".into());
         assert_eq!(
             queue.borrow().as_ref().unwrap().target.endpoint,
-            DEFAULT_ENDPOINT
+            "http://127.0.0.1:58078"
         );
 
         dictation

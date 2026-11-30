@@ -9,6 +9,8 @@ use cpal::{SampleFormat, Stream};
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const MAX_RECORDING_SECS: f64 = 60.0;
+/// 100 ms of 16 kHz mono 16-bit PCM = 1600 samples = 3200 bytes.
+const STREAM_CHUNK_BYTES: usize = 3200;
 
 /// Return the friendly name of the current OS default audio output device,
 /// if available (e.g. `"StadiaWave Headphone"` or `"MacBook Pro Speakers"`).
@@ -16,6 +18,71 @@ pub fn default_output_device_name() -> Option<String> {
     let host = cpal::default_host();
     let dev = host.default_output_device()?;
     dev.name().ok()
+}
+
+/// Incremental linear resampler from `source_rate` f32 mono samples to
+/// 16 kHz mono 16-bit little-endian PCM chunks of `STREAM_CHUNK_BYTES`.
+struct LivePcmStreamer {
+    ratio: f64,
+    phase: f64,
+    prev: f32,
+    has_prev: bool,
+    pending: Vec<u8>,
+    on_chunk: Box<dyn FnMut(Vec<u8>) + Send + 'static>,
+}
+
+impl LivePcmStreamer {
+    fn new(source_rate: u32, on_chunk: Box<dyn FnMut(Vec<u8>) + Send + 'static>) -> Self {
+        Self {
+            ratio: source_rate as f64 / TARGET_SAMPLE_RATE as f64,
+            phase: 0.0,
+            prev: 0.0,
+            has_prev: false,
+            pending: Vec::with_capacity(STREAM_CHUNK_BYTES * 2),
+            on_chunk,
+        }
+    }
+
+    fn push_sample(&mut self, sample: f32) {
+        if !self.has_prev {
+            self.prev = sample;
+            self.has_prev = true;
+            self.emit_i16(float_to_i16(sample));
+            self.phase = self.ratio;
+            return;
+        }
+        // Step forward by 1 source sample; emit any output samples whose
+        // position falls in [0, 1) between `prev` and `sample`.
+        while self.phase <= 1.0 {
+            let frac = self.phase as f32;
+            let interp = self.prev + (sample - self.prev) * frac;
+            self.emit_i16(float_to_i16(interp));
+            self.phase += self.ratio;
+        }
+        self.phase -= 1.0;
+        self.prev = sample;
+    }
+
+    fn emit_i16(&mut self, s: i16) {
+        self.pending.extend_from_slice(&s.to_le_bytes());
+        if self.pending.len() >= STREAM_CHUNK_BYTES {
+            let chunk = self.pending.drain(..STREAM_CHUNK_BYTES).collect();
+            (self.on_chunk)(chunk);
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.pending.is_empty() {
+            let chunk = std::mem::take(&mut self.pending);
+            (self.on_chunk)(chunk);
+        }
+    }
+}
+
+impl Drop for LivePcmStreamer {
+    fn drop(&mut self) {
+        self.flush();
+    }
 }
 
 pub struct ActiveRecording {
@@ -30,6 +97,16 @@ impl ActiveRecording {
     /// Start capturing audio from the `StadiaWave Mic` UAC input device
     /// (falling back to the system default input device if not found).
     pub fn start() -> Result<Self> {
+        Self::start_with_stream(None)
+    }
+
+    /// Start capturing audio while optionally emitting real-time 16 kHz mono
+    /// 16-bit little-endian PCM chunks (100 ms / 3200 bytes each) to `on_pcm`.
+    /// When `ActiveRecording` is stopped or dropped, any trailing PCM bytes are
+    /// flushed and `on_pcm` is dropped (closing any captured channel sender).
+    pub fn start_with_stream(
+        on_pcm: Option<Box<dyn FnMut(Vec<u8>) + Send + 'static>>,
+    ) -> Result<Self> {
         let host = cpal::default_host();
         let device = host
             .input_devices()
@@ -58,20 +135,23 @@ impl ActiveRecording {
         )));
         let max_samples = (source_rate as f64 * MAX_RECORDING_SECS) as usize;
         let buf = samples.clone();
+        let mut streamer = on_pcm.map(|cb| LivePcmStreamer::new(source_rate, cb));
 
         let err_fn = |err| log::warn!("StadiaWave Mic capture error: {err}");
 
         let stream = match sample_format {
             SampleFormat::F32 => device.build_input_stream(
                 &config,
-                move |data: &[f32], _| push_downmixed(&buf, data, channels, max_samples, |s| s),
+                move |data: &[f32], _| {
+                    push_downmixed(&buf, &mut streamer, data, channels, max_samples, |s| s)
+                },
                 err_fn,
                 None,
             )?,
             SampleFormat::I16 => device.build_input_stream(
                 &config,
                 move |data: &[i16], _| {
-                    push_downmixed(&buf, data, channels, max_samples, |s| {
+                    push_downmixed(&buf, &mut streamer, data, channels, max_samples, |s| {
                         s as f32 / 32768.0
                     })
                 },
@@ -81,7 +161,7 @@ impl ActiveRecording {
             SampleFormat::U16 => device.build_input_stream(
                 &config,
                 move |data: &[u16], _| {
-                    push_downmixed(&buf, data, channels, max_samples, |s| {
+                    push_downmixed(&buf, &mut streamer, data, channels, max_samples, |s| {
                         (s as f32 - 32768.0) / 32768.0
                     })
                 },
@@ -140,6 +220,7 @@ impl ActiveRecording {
 
 fn push_downmixed<T: Copy>(
     buf: &Arc<Mutex<Vec<f32>>>,
+    streamer: &mut Option<LivePcmStreamer>,
     data: &[T],
     channels: usize,
     max_samples: usize,
@@ -158,7 +239,11 @@ fn push_downmixed<T: Copy>(
         for &s in frame {
             sum += to_f32(s);
         }
-        guard.push(sum / ch as f32);
+        let mono = sum / ch as f32;
+        guard.push(mono);
+        if let Some(s) = streamer.as_mut() {
+            s.push_sample(mono);
+        }
     }
 }
 

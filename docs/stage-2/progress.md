@@ -19,7 +19,9 @@
 - [x] **Step 2**：实现跨平台 USB 驱动 crate `crates/adapter`（`hidapi` + `nusb` 发现与模式切换、100Hz 事件流、震动/麦控、本地 `cpal` `StadiaWave Mic` 16kHz WAV 录音采集）
 - [x] **Step 3**：`Wave Companion`（NSH）接入硬件直连与概览页「手柄模式 ↔ 遥控模式」切换开关（退出自动切回 Gamepad，不写 NVS）；移除独立「诊断」页，手柄测试入口放至概览页（`hardwaretester.com/gamepad`），ASR 测试迁至「设置」页
 - [x] **Step 4**：衔接语音工作流（macOS 默认集成开源 **VoxtMini** 外部触发 + `--deliver clipboard` 回传草稿至 StadiaWave 浮窗 `A 粘贴 / B 丢弃`；跨平台保留 OpenAI 兼容上传）与按键编排引擎（`mapping.rs` / `crates/behavior`），解除对旧 `wave-bridge` / `stadiacast` 强依赖
-- [ ] **Step 5**：macOS 真机联调 VoxtMini 语音闭环，以及后续多语音动作映射（转录 / 翻译 / 润色）与 Windows 平台联调
+- [x] **Step 5（Stage 2 收尾）**：macOS 真机全链路验证通过（Remote 切换、VoxtMini 语音闭环、手柄模式 1Hz 遥测、非独占 IOKit 防崩溃、1020×520 概览页与 BLE 配网向导）；完成设置页 ASR 完整架构（macOS 顶部 VoxtMini 推荐卡 + 全平台 7 张双列远程服务卡片：豆包 / 阿里云百炼 / Google Gemini 流式 WebSocket + OpenAI / 阶跃星辰 / 智谱 GLM-ASR / 小米 MiMo 上传 + 折叠高级区）；清理 `scripts/package-macos.sh` 与 `collect-macos-licenses.py` 移除旧版 `wave-bridge` / `stadiacast` 打包依赖并验证 `--release --locked` 构建与许可证收集通过
+- [ ] **Stage 2.5**：新增独立模块 `crates/flasher`（Stadia 手柄 USB 直连 Wi-Fi `282115` ↔ 蓝牙 `337784` 固件互刷向导，详见 [flasher-plan.md](./flasher-plan.md)）
+- [ ] **Stage 2.6**：按键编排引擎与 ChatBot / 快捷动作工作流深度对接
 
 ---
 
@@ -28,7 +30,10 @@
 - **2026-11-30**：
   - 确立「三模式语音架构」：外部托管采麦（macOS 首选 **VoxtMini**，借助 `voxtmini-ctl` 复用其模型管理、词典与大模型纠错）、上传音频文件（全平台 OpenAI 兼容服务）、实时流式传输（二期按需扩展）。
   - 解决离座 Man-in-the-Loop 交互与双浮窗防冲突：录音阶段由 VoxtMini 展示录音态（支持按 `B` 调 `cancel` 中途取消），传 `--deliver clipboard` 禁止 VoxtMini 自动盲打，松手后通过 `stop --wait --json` 取回纠错文本并弹出 StadiaWave `A 粘贴 · B 丢弃` 确认浮窗。
-  - 完成 `Wave Companion` `1020 × 520` 精致化重构：全局精调 macOS 原生字号层级、新增去底透明产品图（`adapter.png` / `macbook.png`）、中央「StadiaWave 适配器」浮起卡片 + 分段切换胶囊、`nsh_base::tooltip` `ⓘ` 悬停提示、一屏零滚动概览页；并同步打通手柄模式 1Hz 遥测（ESP32 固件 Feature `0xF0` & WinUSB `0x57/0x02` + `crates/adapter`）。
+  - 完成 `Wave Companion` `1020 × 520` 精致化重构（macOS 透明标题栏交通灯悬浮、左电脑/中狭长适配器/右手柄拓扑、Type-C 数据线、中央模式切换卡、BLE 配网向导、耳机默认输出检测）与非独占 IOKit DS4 1Hz 遥测（彻底消除 macOS `CFRunLoop` 崩溃与浏览器手柄占用冲突）。
+  - 完成设置页 ASR 完整架构与流式通道补齐（对照 VoxtMini）：`crates/adapter` 新增实时 16kHz PCM 分帧流输出，`apps/companion/src/asr_stream.rs` 实现豆包（SAUC 二进制帧）、阿里云百炼（Inference + Realtime 双协议）与 Google Gemini Live 三大 WebSocket 流式客户端，`asr.rs` 补齐小米 MiMo 与全部 7 个远程预设；设置页采用 macOS 顶部 VoxtMini 推荐卡 + 7 张双列卡片（区分 `流式`/`上传` 标签，豆包弹窗支持可选 App ID）+ 折叠 `› 高级` 区。
+  - 完成 Stage 2 Step 5 打包清理：`scripts/package-macos.sh` 与 `scripts/collect-macos-licenses.py` 不再构建或捆绑 `wave-bridge`、`stadiacast`、`stadiacast-provision`，`Wave Companion.app` 成为纯自包含的硬件直连客户端。
+  - 新增 Stage 2.5 规划 [flasher-plan.md](./flasher-plan.md)：以独立 crate `crates/flasher` 实现 Stadia 手柄直连 USB 官方固件自由互刷（不打包专有 `.bin`，支持社区镜像拉取 + 本地导入 + 强制 SHA-256 与硬件防变砖护栏）。
 
 - **2026-11-29**：
   - 确立三态产品架构：接充电头预留「智能家居语音中控」（持久化 NVS）；接电脑默认「Gamepad 免驱模式」；打开 Companion 后可一键切换为「Remote 遥控模式」（不持久化 NVS，方案 A：正常退出切回 Gamepad，异常闪退重新插拔或重启 Companion 恢复）。

@@ -5,7 +5,9 @@
 ## 1. Crate 清单
 
 - **`crates/adapter` (`wave-adapter`)**：
-  - `src/lib.rs`、`src/audio.rs`：跨平台 ESP32-S3 USB 适配器驱动（`hidapi` + `nusb` 发现、DS4 Feature `0xF0` / Windows WinUSB 唤切、100Hz Remote 17 键与遥测上报、震动与麦控下行）及基于 `cpal` 的本地 `StadiaWave Mic` 16kHz WAV 录音采集。
+  - `src/lib.rs`、`src/audio.rs`、`src/macos_hid.rs`：跨平台 ESP32-S3 USB 适配器驱动（`hidapi` + `nusb` 发现、macOS 非独占 IOKit DS4 Feature `0xF0`、Windows WinUSB 唤切/遥测/配网、100Hz Remote 17 键上报）及基于 `cpal` 的本地 `StadiaWave Mic` 16kHz WAV 录音与系统默认输出查询。
+- **`crates/flasher` (`wave-flasher`，规划中 / Stage 2.5)**：
+  - 独立跨平台 Stadia Controller USB 直连官方固件刷写引擎（`18D1:9400` 探测与安全闸门、NXP SDP `1FC9:0135`、mboot `15A2:0073`、社区镜像拉取/本地 `.bin` 导入与 SHA-256 校验，绝不打包专有 `.bin`），详见 [docs/stage-2/flasher-plan.md](../docs/stage-2/flasher-plan.md)。
 - **`crates/protocol` (`wave-protocol`)**：
   - `src/lib.rs`、`src/pairing.rs`：Bridge ↔ Companion 之间的 WSS 消息协议、状态同步结构与 SPAKE2 配对数据结构。
   - 修改协议字段时必须保持版本兼容或同步更新 `apps/bridge`、`apps/companion` 与 [docs/architecture.md](../docs/architecture.md)。
