@@ -831,12 +831,12 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .text_color(rgb(INK)),
                                                     )
                                                     .child(
-                                                        text("2. 按住左上角「Menu (☰)」键不松手，插入 USB 数据线 → 状态灯应保持完全不亮（若亮灯请拔线重来）。")
+                                                        text("2. 按住左上角「Options (•••)」键不松手，插入 USB 数据线 → 状态灯应保持完全不亮（若亮灯请拔线重来）。")
                                                             .text_size(px(12.0))
                                                             .text_color(rgb(INK)),
                                                     )
                                                     .child(
-                                                        text("3. 松开后，同时按住「Menu (☰) + Assistant + A + Y」四个按键约 1 秒。")
+                                                        text("3. 松开后，同时按住「Options (•••) + Assistant + A + Y」四个按键约 1 秒。")
                                                             .text_size(px(12.0))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(MINT)),
@@ -862,7 +862,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                 "✓ 已检测到 NXP Flashloader 模式 (15A2:0073)，可以开始刷写！"
                                                             }
                                                             UsbDeviceState::OemController { .. } => {
-                                                                "当前仍为普通模式 (18D1:9400)：请先拔线关机，再按住 Menu 插线。"
+                                                                "当前仍为普通模式 (18D1:9400)：请先拔线关机，再按住 Options (•••) 插线。"
                                                             }
                                                             UsbDeviceState::Disconnected => {
                                                                 "⏳ 正在等待手柄解锁进入刷机模式…"

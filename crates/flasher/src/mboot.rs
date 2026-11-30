@@ -157,7 +157,7 @@ impl MbootClient {
         })
     }
 
-    fn read_packet(&self, timeout: Duration) -> Result<(u8, Vec<u8>)> {
+    fn read_packet_raw(&self, timeout: Duration) -> Result<(u8, Vec<u8>, Vec<u8>)> {
         let deadline = Instant::now() + timeout;
         let mut buf = vec![0u8; 1040];
         while Instant::now() < deadline {
@@ -166,10 +166,17 @@ impl MbootClient {
                 .read_timeout(&mut buf, 500)
                 .context("读取 mboot HID 响应失败（请勿拔掉 USB 线）")?;
             if n > 0 {
-                return unwrap_hid_packet(&buf[..n]);
+                let raw = buf[..n].to_vec();
+                let (rid, payload) = unwrap_hid_packet(&raw)?;
+                return Ok((rid, payload, raw));
             }
         }
         bail!("等待 NXP mboot 响应超时")
+    }
+
+    fn read_packet(&self, timeout: Duration) -> Result<(u8, Vec<u8>)> {
+        let (rid, payload, _) = self.read_packet_raw(timeout)?;
+        Ok((rid, payload))
     }
 
     fn read_generic_response(&self, timeout: Duration) -> Result<()> {
@@ -202,13 +209,14 @@ impl MbootClient {
 
         let timeout = Duration::from_secs(5);
         // 1. ReadMemoryResponse (Report 3, tag 0xA3, flags & 1 = has data)
-        let (rid, resp_payload) = self.read_packet(timeout)?;
+        let (rid, resp_payload, resp_raw) = self.read_packet_raw(timeout)?;
         ensure!(rid == 3, "ReadMemory 期望 Report 3，收到 Report {rid}");
         let reply = parse_command_reply(&resp_payload)?;
         ensure!(
             reply.tag == RESP_READ_MEMORY,
-            "ReadMemory 期望回复 0xA3，收到 0x{:02X}",
-            reply.tag
+            "ReadMemory 期望回复 0xA3，收到 0x{:02X} (raw={})",
+            reply.tag,
+            hex::encode(&resp_raw[..resp_raw.len().min(20)])
         );
         let status = reply.params.first().copied().unwrap_or(0);
         ensure!(status == 0, "ReadMemory(0x{addr:08X}) 失败，状态码 {status}");
@@ -217,18 +225,39 @@ impl MbootClient {
             "ReadMemory(0x{addr:08X}) 未携带数据阶段"
         );
 
-        // 2. Data packet (Report 4)
-        let (rid, data) = self.read_packet(timeout)?;
-        ensure!(rid == 4, "ReadMemory 期望数据 Report 4，收到 Report {rid}");
+        // 2. Data packet(s) (Report 4) until final GenericResponse (Report 3)
+        let mut collected = Vec::with_capacity(4);
+        let mut last_r4_raw = Vec::new();
+        loop {
+            let (rid, payload, raw) = self.read_packet_raw(timeout)?;
+            match rid {
+                4 => {
+                    last_r4_raw = raw;
+                    collected.extend_from_slice(&payload);
+                }
+                3 => {
+                    let final_reply = parse_command_reply(&payload)?;
+                    if final_reply.tag == RESP_GENERIC {
+                        let st = final_reply.params.first().copied().unwrap_or(0);
+                        let cmd = final_reply.params.get(1).copied().unwrap_or(0);
+                        ensure!(
+                            st == 0,
+                            "ReadMemory(0x{addr:08X}) 结束状态失败：cmd={cmd}, status={st}"
+                        );
+                    }
+                    break;
+                }
+                other => bail!("ReadMemory 收到意外 Report {other}"),
+            }
+        }
         ensure!(
-            data.len() == 4,
-            "ReadMemory(0x{addr:08X}) 返回长度 {} != 4",
-            data.len()
+            collected.len() == 4,
+            "ReadMemory(0x{addr:08X}) 返回长度 {} != 4 (0xA3 params={:?}, r4={})",
+            collected.len(),
+            reply.params,
+            hex::encode(&last_r4_raw[..last_r4_raw.len().min(20)])
         );
-        let value = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-
-        // 3. Final GenericResponse (Report 3)
-        self.read_generic_response(timeout)?;
+        let value = u32::from_le_bytes([collected[0], collected[1], collected[2], collected[3]]);
         Ok(value)
     }
 

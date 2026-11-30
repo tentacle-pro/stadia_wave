@@ -107,7 +107,7 @@ pub fn flash_unlocked_controller(
             on_progress,
         ),
         UsbDeviceState::OemController { .. } => {
-            bail!("手柄仍处于普通模式 (18D1:9400)，请先按指引解锁进入刷机模式（拔线关机 → 按住 Menu 插线 → 同按 Menu+Assistant+A+Y）。")
+            bail!("手柄仍处于普通模式 (18D1:9400)，请先按指引解锁进入刷机模式（拔线关机 → 按住 Options(•••) 插线 → 同按 Options+Assistant+A+Y）。")
         }
         UsbDeviceState::Disconnected => {
             bail!("未检测到已解锁的 Stadia 手柄，请确认 USB 数据线连接牢固。")
