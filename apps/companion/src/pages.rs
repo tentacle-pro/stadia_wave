@@ -4,7 +4,7 @@ use crate::{
     network::{Command, ViewState},
 };
 use base64::Engine;
-use nsh_base::{button, tooltip};
+use nsh_base::{button, dialog, tooltip};
 use nsh_core::element::{ImageSrc, Painter, canvas, image, input};
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
@@ -437,6 +437,8 @@ pub fn overview(
 ) -> impl IntoElement {
     let authorized = signal(desktop::authorized());
     let stats = signal(crate::statistics::read());
+    let default_output = signal(wave_adapter::audio::default_output_device_name());
+    let ble_wizard = signal(false);
     set_interval(std::time::Duration::from_millis(750), move || {
         let next = desktop::authorized();
         if next != authorized.get() {
@@ -445,6 +447,10 @@ pub fn overview(
         let next = crate::statistics::read();
         if next != stats.get() {
             stats.set(next);
+        }
+        let next_out = wave_adapter::audio::default_output_device_name();
+        if next_out != default_output.get() {
+            default_output.set(next_out);
         }
     });
     let controller_ready = move || {
@@ -460,6 +466,7 @@ pub fn overview(
     let cmd_rumble = commands.clone();
     let cmd_to_gamepad = commands.clone();
     let cmd_to_remote = commands.clone();
+    let cmd_wizard_remote = commands.clone();
     let cmd_ble = commands;
     view()
         .flex_1()
@@ -793,52 +800,44 @@ pub fn overview(
                                 .items_center()
                                 .justify_between()
                                 .pt_1()
+                                .child(when(
+                                    move || !is_remote(),
+                                    move || {
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                button()
+                                                    .on_press(move || {
+                                                        spawn(async move {
+                                                            let _ = open_url(
+                                                                "https://hardwaretester.com/gamepad",
+                                                            )
+                                                            .await;
+                                                        });
+                                                    })
+                                                    .child(
+                                                        text("在浏览器测试按键 ↗")
+                                                            .text_size(px(11.5))
+                                                            .text_color(rgb(MINT)),
+                                                    ),
+                                            )
+                                            .child(info_hint(
+                                                "请在「手柄模式」下前往 Hardware Tester 测试全部按键与摇杆。",
+                                            ))
+                                    },
+                                ))
                                 .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            button()
-                                                .on_press(move || {
-                                                    spawn(async move {
-                                                        let _ = open_url(
-                                                            "https://hardwaretester.com/gamepad",
-                                                        )
-                                                        .await;
-                                                    });
-                                                })
-                                                .child(
-                                                    text("在浏览器测试按键 ↗")
-                                                        .text_size(px(11.5))
-                                                        .text_color(rgb(MINT)),
-                                                ),
-                                        )
-                                        .child(info_hint(
-                                            "请在「手柄模式」下前往 Hardware Tester 测试全部按键与摇杆。",
-                                        )),
-                                )
-                                .child(when(is_remote, move || {
-                                    let cmd = cmd_ble.clone();
                                     button()
-                                        .on_press(move || {
-                                            let _ = cmd.send(Command::TriggerBleProv);
-                                        })
+                                        .on_press(move || ble_wizard.set(true))
                                         .child(
-                                            text("BLE 配网")
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(MUTED)),
-                                        )
-                                })),
-                        )
-                        .child(when(
-                            move || !model.get().command_result.is_empty(),
-                            move || {
-                                text(move || model.get().command_result)
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MINT))
-                            },
-                        )),
+                                            text("连新手柄，点击这里配网")
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(MINT)),
+                                        ),
+                                ),
+                        ),
                 )
                 .child(
                     // Right column: Stadia Controller
@@ -894,11 +893,46 @@ pub fn overview(
                                 Some(v) => format!("{v}%"),
                                 None => "—".into(),
                             };
+                            let out_name = default_output.get();
+                            let out_is_stadia = out_name
+                                .as_deref()
+                                .is_some_and(|n| n.to_ascii_lowercase().contains("stadiawave"));
+                            let out_label = out_name.unwrap_or_else(|| "未检测到默认输出".into());
                             view()
                                 .child(compact_row("电量", batt))
                                 .child(compact_row(
                                     "3.5mm 耳机",
                                     if state.headset { "已插入" } else { "未插入" }.into(),
+                                ))
+                                .child(when(
+                                    move || state.headset,
+                                    move || {
+                                        let label = out_label.clone();
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_1()
+                                            .py_1()
+                                            .child(
+                                                text("默认输出")
+                                                    .text_size(px(11.0))
+                                                    .text_color(rgb(MUTED)),
+                                            )
+                                            .child(
+                                                text(if out_is_stadia {
+                                                    format!("✓ {label}")
+                                                } else {
+                                                    label
+                                                })
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(if out_is_stadia {
+                                                    MINT
+                                                } else {
+                                                    MUTED
+                                                })),
+                                            )
+                                    },
                                 ))
                                 .child(compact_row(
                                     "麦克风",
@@ -938,27 +972,84 @@ pub fn overview(
                 ),
         )
         .child(view().flex_1())
+        .child(
+            // Compact voice dictation statistics strip filling the lower overview area
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px_4()
+                .py_2()
+                .rounded_md()
+                .bg(rgb(0xf2f7f5))
+                .border_1()
+                .border_color(rgb(0xdde8e4))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text("语音使用统计")
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(MUTED)),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_5()
+                        .child(
+                            text(move || format!("已接收录音 {}", stats.get().received))
+                                .text_size(px(11.5))
+                                .text_color(rgb(INK)),
+                        )
+                        .child(
+                            text(move || format!("转写成功 {}", stats.get().success))
+                                .text_size(px(11.5))
+                                .text_color(rgb(MINT)),
+                        )
+                        .child(
+                            text(move || format!("失败 {}", stats.get().failure))
+                                .text_size(px(11.5))
+                                .text_color(rgb(MUTED)),
+                        )
+                        .child(
+                            text(move || {
+                                let sec = stats.get().seconds.round() as u64;
+                                format!("累计时长 {} 分 {} 秒", sec / 60, sec % 60)
+                            })
+                            .text_size(px(11.5))
+                            .text_color(rgb(INK)),
+                        ),
+                ),
+        )
         .child(rule())
         .child(
-            // Single sleek hairline footer strip
+            // Footer strip: Left instant command feedback | Right shortcut hint
             view()
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .child(
                     text(move || {
-                        let s = stats.get();
-                        let sec = s.seconds.round() as u64;
-                        format!(
-                            "录音 {} · 成功 {} · {} 分 {} 秒",
-                            s.received,
-                            s.success,
-                            sec / 60,
-                            sec % 60
-                        )
+                        let msg = model.get().command_result;
+                        if msg.is_empty() {
+                            "准备就绪".into()
+                        } else {
+                            msg
+                        }
                     })
                     .text_size(px(11.0))
-                    .text_color(rgb(MUTED)),
+                    .text_color(move || {
+                        rgb(if model.get().command_result.is_empty() {
+                            MUTED
+                        } else {
+                            MINT
+                        })
+                    }),
                 )
                 .child(
                     text("按住 Assistant 说话 · A 粘贴 / B 丢弃")
@@ -966,6 +1057,146 @@ pub fn overview(
                         .text_color(rgb(MUTED)),
                 ),
         )
+        .child(when(
+            move || ble_wizard.get(),
+            move || {
+                let cmd_ble = cmd_ble.clone();
+                let cmd_remote = cmd_wizard_remote.clone();
+                dialog().on_cancel(move || ble_wizard.set(false)).child(
+                    view()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x17232155))
+                        .child(
+                            view()
+                                .w(px(420.0))
+                                .p_5()
+                                .gap_3()
+                                .rounded_lg()
+                                .bg(rgb(0xffffff))
+                                .border_1()
+                                .border_color(rgb(0xb8ddd4))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(heading("连接新 Stadia 手柄 · BLE 配网向导", 15.0))
+                                        .child(
+                                            button()
+                                                .on_press(move || ble_wizard.set(false))
+                                                .child(
+                                                    text("✕")
+                                                        .text_size(px(13.0))
+                                                        .text_color(rgb(MUTED)),
+                                                ),
+                                        ),
+                                )
+                                .child(rule())
+                                .child(
+                                    view()
+                                        .gap_2()
+                                        .child(
+                                            text("1. 确认手柄电量在 20% 以上，并拔掉所有 USB 连线。")
+                                                .text_size(px(12.5))
+                                                .text_color(rgb(INK)),
+                                        )
+                                        .child(
+                                            text("2. 若手柄处于开机状态，先长按 Stadia 按钮关机。")
+                                                .text_size(px(12.5))
+                                                .text_color(rgb(INK)),
+                                        )
+                                        .child(
+                                            text("3. 关机状态下同时长按 Y + Stadia，直到指示灯变为橙色闪动。")
+                                                .text_size(px(12.5))
+                                                .text_color(rgb(INK)),
+                                        )
+                                        .child(
+                                            text("4. 看到橙色灯闪动后，点击下方「配网」按钮触发适配器 BLE 配网。")
+                                                .text_size(px(12.5))
+                                                .text_color(rgb(MINT)),
+                                        ),
+                                )
+                                .child(when(
+                                    move || !is_remote(),
+                                    move || {
+                                        let cmd_remote = cmd_remote.clone();
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .p_2()
+                                            .rounded_md()
+                                            .bg(rgb(0xf4f8f7))
+                                            .child(
+                                                text("当前处于手柄模式，触发配网需先切入遥控模式")
+                                                    .text_size(px(11.5))
+                                                    .text_color(rgb(MUTED)),
+                                            )
+                                            .child(
+                                                button()
+                                                    .disabled(move || !adapter_present())
+                                                    .on_press(move || {
+                                                        let _ = cmd_remote
+                                                            .send(Command::SwitchToRemote);
+                                                    })
+                                                    .child(
+                                                        control().child(
+                                                            text("切换至遥控模式")
+                                                                .text_size(px(11.5)),
+                                                        ),
+                                                    ),
+                                            )
+                                    },
+                                ))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .justify_end()
+                                        .gap_2()
+                                        .pt_1()
+                                        .child(
+                                            button()
+                                                .on_press(move || ble_wizard.set(false))
+                                                .child(
+                                                    control().child(
+                                                        text("取消").text_size(px(12.0)),
+                                                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            button()
+                                                .disabled(move || !is_remote())
+                                                .on_press(move || {
+                                                    let _ = cmd_ble.send(Command::TriggerBleProv);
+                                                    ble_wizard.set(false);
+                                                })
+                                                .child(
+                                                    view()
+                                                        .px_4()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .bg(move || {
+                                                            rgb(if is_remote() {
+                                                                MINT
+                                                            } else {
+                                                                0xc5d3ce
+                                                            })
+                                                        })
+                                                        .child(
+                                                            text("配网")
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(rgb(0xffffff)),
+                                                        ),
+                                                ),
+                                        ),
+                                ),
+                        ),
+                )
+            },
+        ))
 }
 
 pub(crate) fn asr_settings(

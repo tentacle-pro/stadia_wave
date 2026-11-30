@@ -10,6 +10,14 @@ use cpal::{SampleFormat, Stream};
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const MAX_RECORDING_SECS: f64 = 60.0;
 
+/// Return the friendly name of the current OS default audio output device,
+/// if available (e.g. `"StadiaWave Headphone"` or `"MacBook Pro Speakers"`).
+pub fn default_output_device_name() -> Option<String> {
+    let host = cpal::default_host();
+    let dev = host.default_output_device()?;
+    dev.name().ok()
+}
+
 pub struct ActiveRecording {
     _stream: Stream,
     samples: Arc<Mutex<Vec<f32>>>,
