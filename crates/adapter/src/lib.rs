@@ -1,4 +1,6 @@
 pub mod audio;
+#[cfg(target_os = "macos")]
+mod macos_hid;
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -225,10 +227,16 @@ fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
     })
 }
 
-/// Persistent handle to a StadiaWave adapter in Gamepad mode (DS4 or XInput).
-/// Keeping a single handle open avoids repeatedly opening/closing `IOHIDDevice`
-/// on macOS while 100Hz DS4 input reports are in flight.
+/// Handle to a StadiaWave adapter in Gamepad mode (DS4 or XInput).
+/// - On macOS DS4 mode, uses non-exclusive IOKit `IOHIDDeviceGetReport` /
+///   `IOHIDDeviceSetReport` without scheduling any `CFRunLoop` input callbacks,
+///   so browsers (`hardwaretester.com/gamepad`) and games keep full DS4 access
+///   with zero close-race crashes.
+/// - On non-macOS DS4 / Windows XInput, keeps a persistent handle.
 pub enum GamepadConnection {
+    #[cfg(target_os = "macos")]
+    Ds4,
+    #[cfg(not(target_os = "macos"))]
     Ds4(HidDevice),
     XInput(nusb::Interface),
 }
@@ -237,16 +245,27 @@ impl GamepadConnection {
     pub fn open(api: &mut HidApi, mode: AdapterMode) -> Result<Option<Self>> {
         match mode {
             AdapterMode::GamepadDs4 => {
-                let _ = api.refresh_devices();
-                for info in api.device_list() {
-                    if is_stadiawave_ds4(info) {
-                        let dev = info
-                            .open_device(api)
-                            .context("打开 StadiaWave DS4 设备失败")?;
-                        return Ok(Some(Self::Ds4(dev)));
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = api.refresh_devices();
+                    if api.device_list().any(is_stadiawave_ds4) {
+                        return Ok(Some(Self::Ds4));
                     }
+                    Ok(None)
                 }
-                Ok(None)
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = api.refresh_devices();
+                    for info in api.device_list() {
+                        if is_stadiawave_ds4(info) {
+                            let dev = info
+                                .open_device(api)
+                                .context("打开 StadiaWave DS4 设备失败")?;
+                            return Ok(Some(Self::Ds4(dev)));
+                        }
+                    }
+                    Ok(None)
+                }
             }
             AdapterMode::GamepadXInput => {
                 for info in nusb::list_devices().context("枚举 USB 设备失败")? {
@@ -266,6 +285,9 @@ impl GamepadConnection {
 
     pub fn mode(&self) -> AdapterMode {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => AdapterMode::GamepadDs4,
+            #[cfg(not(target_os = "macos"))]
             Self::Ds4(_) => AdapterMode::GamepadDs4,
             Self::XInput(_) => AdapterMode::GamepadXInput,
         }
@@ -273,6 +295,20 @@ impl GamepadConnection {
 
     pub fn read_telemetry(&self) -> Result<GamepadTelemetry> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => {
+                let buf = macos_hid::get_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL)?;
+                if buf.len() < 10 {
+                    bail!("Feature 0xF0 响应长度不足 ({})", buf.len());
+                }
+                let payload = if buf[0] == REPORT_ID_FEATURE_CTRL {
+                    &buf[1..]
+                } else {
+                    &buf[..]
+                };
+                parse_status_payload(payload).context("解析 Feature 0xF0 遥测失败")
+            }
+            #[cfg(not(target_os = "macos"))]
             Self::Ds4(dev) => {
                 let mut buf = [0u8; 64];
                 buf[0] = REPORT_ID_FEATURE_CTRL;
@@ -308,6 +344,13 @@ impl GamepadConnection {
 
     pub fn trigger_ble_prov(&self) -> Result<()> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_BLE_PROV, &[]);
+                macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
+                    .context("发送 DS4 Feature 0xF0 BLE 配网指令失败")
+            }
+            #[cfg(not(target_os = "macos"))]
             Self::Ds4(dev) => {
                 let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_BLE_PROV, &[]);
                 dev.send_feature_report(&rep)
@@ -331,6 +374,13 @@ impl GamepadConnection {
 
     pub fn send_enter_remote(&self) -> Result<()> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_ENTER_REMOTE, &[]);
+                macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
+                    .context("发送 DS4 Feature 0xF0 唤切指令失败")
+            }
+            #[cfg(not(target_os = "macos"))]
             Self::Ds4(dev) => {
                 let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_ENTER_REMOTE, &[]);
                 dev.send_feature_report(&rep)
@@ -370,16 +420,25 @@ pub fn enter_remote_mode(api: &mut HidApi) -> Result<()> {
     match detect_mode(api) {
         AdapterMode::Remote => return Ok(()),
         AdapterMode::GamepadDs4 => {
-            let info = api
-                .device_list()
-                .find(|info| is_stadiawave_ds4(info))
-                .context("未找到 StadiaWave DS4 适配器")?;
-            let dev = info
-                .open_device(api)
-                .context("打开 StadiaWave DS4 设备失败")?;
-            let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_ENTER_REMOTE, &[]);
-            dev.send_feature_report(&rep)
-                .context("发送 DS4 Feature 0xF0 唤切指令失败")?;
+            #[cfg(target_os = "macos")]
+            {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_ENTER_REMOTE, &[]);
+                macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
+                    .context("发送 DS4 Feature 0xF0 唤切指令失败")?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let info = api
+                    .device_list()
+                    .find(|info| is_stadiawave_ds4(info))
+                    .context("未找到 StadiaWave DS4 适配器")?;
+                let dev = info
+                    .open_device(api)
+                    .context("打开 StadiaWave DS4 设备失败")?;
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_ENTER_REMOTE, &[]);
+                dev.send_feature_report(&rep)
+                    .context("发送 DS4 Feature 0xF0 唤切指令失败")?;
+            }
         }
         AdapterMode::GamepadXInput => {
             let info = nusb::list_devices()
