@@ -46,7 +46,7 @@ fn controller(width: f32) -> impl IntoElement {
 }
 
 fn adapter_photo(width: f32) -> impl IntoElement {
-    adapter_image().w(px(width)).h(px(width * 89.0 / 360.0))
+    adapter_image().w(px(width)).h(px(width * 194.0 / 380.0))
 }
 
 fn macbook_photo(width: f32) -> impl IntoElement {
@@ -554,7 +554,7 @@ pub fn overview(
                     },
                     adapter_present,
                 ))
-                .child(adapter_photo(136.0))
+                .child(adapter_photo(120.0))
                 .child(connection(
                     move || {
                         let s = model.get();
