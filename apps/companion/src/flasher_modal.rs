@@ -6,6 +6,7 @@ use std::{
 
 use nsh_base::{button, dialog};
 use nsh_core::element::input;
+use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
 use wave_flasher::{
     FirmwareMode, FirmwareTarget, UsbDeviceState, VerifyReport, classify_build, detect_usb_state,
@@ -75,6 +76,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
     // 0 = Select target, 1 = Verify OEM, 2 = Unlock SDP, 3 = Flashing, 4 = Done
     let step = signal(0usize);
     let source = signal(SelectedSource::Wifi282115);
+    let preferred_bt = signal(false);
     let local_path = signal(String::new());
     let local_summary = signal(String::new());
     let local_error = signal(String::new());
@@ -350,6 +352,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .flex_1()
                                                             .on_press(move || {
                                                                 source.set(SelectedSource::Wifi282115);
+                                                                preferred_bt.set(false);
                                                                 local_summary.set(String::new());
                                                                 local_error.set(String::new());
                                                             })
@@ -410,6 +413,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .flex_1()
                                                             .on_press(move || {
                                                                 source.set(SelectedSource::Bluetooth337784);
+                                                                preferred_bt.set(true);
                                                                 local_summary.set(String::new());
                                                                 local_error.set(String::new());
                                                             })
@@ -480,7 +484,9 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             0xdde8e4
                                                         })
                                                     })
-                                                    .child(
+                                                    .child({
+                                                        let l_pick = l_load.clone();
+                                                        let l_manual = l_load.clone();
                                                         view()
                                                             .flex_row()
                                                             .items_center()
@@ -493,7 +499,13 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .child(
                                                                 input()
                                                                     .value(move || local_path.get())
-                                                                    .placeholder("/path/to/ota.282115...bin")
+                                                                    .placeholder(move || {
+                                                                        if preferred_bt.get() {
+                                                                            "bruce_pvt_a_prod_signed.bin"
+                                                                        } else {
+                                                                            "ota.282115.stable-channel.gotham-pvt-a...bin"
+                                                                        }
+                                                                    })
                                                                     .on_change(move |v: &str| {
                                                                         local_path.set(v.to_owned());
                                                                     })
@@ -507,17 +519,67 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .child(
                                                                 button()
                                                                     .on_press(move || {
+                                                                        let l_pick = l_pick.clone();
+                                                                        spawn(async move {
+                                                                            let dlg = OpenDialog::files()
+                                                                                .title("选择 Stadia 官方固件 (.bin)")
+                                                                                .filter(FileFilter::new(
+                                                                                    "Stadia 固件镜像",
+                                                                                    ["bin"],
+                                                                                ));
+                                                                            match pick_paths(dlg).await {
+                                                                                Ok(Some(paths)) => {
+                                                                                    if let Some(chosen) = paths.into_iter().next() {
+                                                                                        local_path.set(chosen.to_string_lossy().into_owned());
+                                                                                        match load_local_firmware(&chosen) {
+                                                                                            Ok((bytes, info, _)) => {
+                                                                                                let mode = classify_build(info.build_id_high);
+                                                                                                local_is_wifi.set(mode == FirmwareMode::WifiGotham);
+                                                                                                *l_pick.lock().unwrap() = Some(bytes);
+                                                                                                local_error.set(String::new());
+                                                                                                local_summary.set(format!(
+                                                                                                    "✓ 已选中本地镜像：Build {} ({}) · {} (0x{:08X})",
+                                                                                                    info.build_id_high,
+                                                                                                    mode.label(),
+                                                                                                    info.partition.name,
+                                                                                                    info.partition.offset
+                                                                                                ));
+                                                                                                source.set(SelectedSource::LocalBin);
+                                                                                            }
+                                                                                            Err(err) => {
+                                                                                                local_summary.set(String::new());
+                                                                                                local_error.set(format!("{err:#}"));
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                                Ok(None) => {}
+                                                                                Err(err) => {
+                                                                                    local_error.set(format!("无法打开文件选择框：{err}"));
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                    })
+                                                                    .child(
+                                                                        control().child(
+                                                                            text("选择文件…").text_size(px(11.5)),
+                                                                        ),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                button()
+                                                                    .on_press(move || {
                                                                         let p = local_path.get();
                                                                         let trimmed = p.trim();
                                                                         if trimmed.is_empty() {
-                                                                            local_error.set("请先输入本地 .bin 文件路径".into());
+                                                                            local_error.set("请先选择或输入本地 .bin 文件路径".into());
                                                                             return;
                                                                         }
                                                                         match load_local_firmware(&PathBuf::from(trimmed)) {
                                                                             Ok((bytes, info, _)) => {
                                                                                 let mode = classify_build(info.build_id_high);
                                                                                 local_is_wifi.set(mode == FirmwareMode::WifiGotham);
-                                                                                *l_load.lock().unwrap() = Some(bytes);
+                                                                                *l_manual.lock().unwrap() = Some(bytes);
                                                                                 local_error.set(String::new());
                                                                                 local_summary.set(format!(
                                                                                     "✓ 已选中本地镜像：Build {} ({}) · {} (0x{:08X})",
@@ -536,11 +598,11 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                     })
                                                                     .child(
                                                                         control().child(
-                                                                            text("校验加载").text_size(px(11.5)),
+                                                                            text("校验").text_size(px(11.5)),
                                                                         ),
                                                                     ),
-                                                            ),
-                                                    )
+                                                            )
+                                                    })
                                                     .child(when(
                                                         move || !local_summary.get().is_empty(),
                                                         move || {
