@@ -21,6 +21,23 @@ pub enum Output {
         x: i32,
         y: i32,
     },
+    Rumble {
+        left: u8,
+        right: u8,
+        duration_ms: u16,
+    },
+    OpenUrl {
+        url: String,
+    },
+    CopyText {
+        text: String,
+    },
+    /// Reserved async hook for Stage 3+ Computer-Use / System-1 visual decision pipelines.
+    Intent {
+        owner: String,
+        name: String,
+        payload: String,
+    },
 }
 #[derive(Default)]
 struct Lease {
@@ -165,6 +182,30 @@ impl Broker {
                 if x != 0 || y != 0 {
                     self.outputs.push(Output::Scroll { x, y });
                 }
+            }
+            Action::Rumble {
+                left,
+                right,
+                duration_ms,
+            } => {
+                self.outputs.push(Output::Rumble {
+                    left,
+                    right,
+                    duration_ms,
+                });
+            }
+            Action::OpenUrl { url } => {
+                self.outputs.push(Output::OpenUrl { url });
+            }
+            Action::CopyText { text } => {
+                self.outputs.push(Output::CopyText { text });
+            }
+            Action::EmitIntent { name, payload } => {
+                self.outputs.push(Output::Intent {
+                    owner: owner.to_owned(),
+                    name,
+                    payload,
+                });
             }
         }
     }

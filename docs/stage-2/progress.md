@@ -22,7 +22,7 @@
 - [x] **Step 4**：衔接语音工作流（macOS 默认集成开源 **VoxtMini** 外部触发 + `--deliver clipboard` 回传草稿至 StadiaWave 浮窗 `A 粘贴 / B 丢弃`；跨平台保留 OpenAI 兼容上传）与按键编排引擎（`mapping.rs` / `crates/behavior`），解除对旧 `wave-bridge` / `stadiacast` 强依赖
 - [x] **Step 5（Stage 2 收尾）**：macOS 真机全链路验证通过（Remote 切换、VoxtMini 语音闭环、手柄模式 1Hz 遥测、非独占 IOKit 防崩溃、1020×520 概览页与 BLE 配网向导）；完成设置页 ASR 完整架构（macOS 顶部 VoxtMini 推荐卡 + 全平台 7 张双列远程服务卡片：豆包 / 阿里云百炼 / Google Gemini 流式 WebSocket + OpenAI / 阶跃星辰 / 智谱 GLM-ASR / 小米 MiMo 上传 + 折叠高级区）；清理 `scripts/package-macos.sh` 与 `collect-macos-licenses.py` 移除旧版 `wave-bridge` / `stadiacast` 打包依赖并验证 `--release --locked` 构建与许可证收集通过
 - [x] **Stage 2.5**：新增独立模块 `crates/flasher`（Stadia 手柄 USB 直连 Wi-Fi `282115` ↔ 蓝牙 `337784` 固件互刷引擎 + `Wave Companion` 概览页 5 步可视化刷机向导，已真机刷写验证通过，详见 [flasher-plan.md](./flasher-plan.md)）
-- [ ] **Stage 2.6**：按键编排引擎与 ChatBot / 快捷动作工作流深度对接
+- [ ] **Stage 2.6**：AI 辅助按键编排插件系统（“让 AI 帮你编排聪明的按键组合”：1 Session = 1 插件 + 5 回合滑动窗口 + 设置页文本型 LLM 与视觉/判定型预留 + 热挂载与全局冲突检测，详见 [stage-2.6-plan.md](./stage-2.6-plan.md)）
 
 ---
 

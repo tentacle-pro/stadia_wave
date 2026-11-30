@@ -2497,6 +2497,682 @@ fn voxtmini_section(
     view()
 }
 
+pub(crate) fn llm_settings() -> impl IntoElement {
+    use crate::llm;
+
+    let initial = llm::active_target();
+    let active_id = signal(initial.provider);
+    let config_version = signal(0u64);
+    let editing: Signal<Option<&'static str>> = signal(None);
+    let draft_key = signal(String::new());
+    let draft_model = signal(String::new());
+    let draft_endpoint = signal(String::new());
+    let draft_notice = signal(String::new());
+    let draft_ok = signal(true);
+    let draft_checking = signal(false);
+
+    let check_pending = Arc::new(Mutex::new(None::<(bool, String)>));
+    let check_poll = check_pending.clone();
+    set_interval(std::time::Duration::from_millis(100), move || {
+        if let Some((ok, msg)) = check_poll.lock().unwrap().take() {
+            draft_ok.set(ok);
+            draft_notice.set(msg);
+            draft_checking.set(false);
+        }
+    });
+
+    let open_editor = move |p: &'static llm::LlmProvider| {
+        draft_endpoint.set(llm::saved_endpoint_for(p));
+        draft_model.set(llm::saved_model_for(p));
+        draft_key.set(llm::stored_api_key(p.id).unwrap_or_default());
+        draft_notice.set(String::new());
+        draft_ok.set(true);
+        draft_checking.set(false);
+        editing.set(Some(p.id));
+    };
+
+    let rows: Vec<Vec<&'static llm::LlmProvider>> = llm::PROVIDERS
+        .chunks(2)
+        .map(|chunk| chunk.iter().collect())
+        .collect();
+
+    view()
+        .gap_3()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(heading("AI 编排模型", 14.5))
+                        .child(info_hint(
+                            "用于「编排」页自然语言对话生成与热挂载手柄插件；密钥加密保存在系统钥匙串。",
+                        )),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(rgb(0xeaf2ef))
+                        .border_1()
+                        .border_color(rgb(0xcbe2db))
+                        .child(status_dot(MINT))
+                        .child(
+                            text(move || {
+                                let _ = config_version.get();
+                                let p = llm::provider_by_id(&active_id.get());
+                                if llm::is_provider_configured(p) {
+                                    format!("文本型：{}", p.label)
+                                } else {
+                                    "文本型：未配置".into()
+                                }
+                            })
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(INK)),
+                        ),
+                ),
+        )
+        .children(
+            rows.into_iter()
+                .map(|row| {
+                    let need_spacer = row.len() == 1;
+                    let cards = row
+                        .into_iter()
+                        .map(|p| {
+                            view()
+                                .flex_1()
+                                .p_3()
+                                .gap_2()
+                                .rounded_lg()
+                                .bg(rgb(0xffffff))
+                                .border_1()
+                                .border_color(move || {
+                                    let _ = config_version.get();
+                                    rgb(if active_id.get() == p.id && llm::is_provider_configured(p) {
+                                        MINT
+                                    } else {
+                                        0xdde8e4
+                                    })
+                                })
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            button()
+                                                .flex_1()
+                                                .on_press(move || {
+                                                    if llm::is_provider_configured(p) {
+                                                        active_id.set(p.id.into());
+                                                        let _ = Storage::set_item("llm.provider", p.id);
+                                                        config_version.set(config_version.get() + 1);
+                                                    } else {
+                                                        open_editor(p);
+                                                    }
+                                                })
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(dynamic(move || {
+                                                            let _ = config_version.get();
+                                                            let configured = llm::is_provider_configured(p);
+                                                            let active = active_id.get() == p.id && configured;
+                                                            status_dot(if active {
+                                                                MINT
+                                                            } else if configured {
+                                                                0x8ecfc0
+                                                            } else {
+                                                                0xc7d0cd
+                                                            })
+                                                        }))
+                                                        .child(
+                                                            text(p.label)
+                                                                .text_size(px(13.5))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(rgb(INK)),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            button()
+                                                .on_press(move || open_editor(p))
+                                                .child(
+                                                    view()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xf4f8f7))
+                                                        .child(
+                                                            text("•••")
+                                                                .text_size(px(11.5))
+                                                                .text_color(rgb(MUTED)),
+                                                        ),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            view()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_sm()
+                                                .bg(rgb(0xdcf1eb))
+                                                .child(
+                                                    text("文本型")
+                                                        .text_size(px(10.5))
+                                                        .text_color(rgb(MINT)),
+                                                ),
+                                        )
+                                        .child(
+                                            text(move || {
+                                                let _ = config_version.get();
+                                                let m = llm::saved_model_for(p);
+                                                if !m.is_empty() {
+                                                    m
+                                                } else {
+                                                    "点击 ••• 配置".into()
+                                                }
+                                            })
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(MUTED)),
+                                        ),
+                                )
+                        })
+                        .collect::<Vec<_>>();
+                    let container = view().flex_row().gap_3().children(cards);
+                    if need_spacer {
+                        container.child(view().flex_1())
+                    } else {
+                        container
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+        .child(
+            // Grayed-out future placeholders: Vision (Computer-Use) & System-1 Decision (Jev)
+            view()
+                .flex_row()
+                .gap_3()
+                .child(
+                    view()
+                        .flex_1()
+                        .p_3()
+                        .gap_2()
+                        .rounded_lg()
+                        .bg(rgb(0xf2f5f4))
+                        .border_1()
+                        .border_color(rgb(0xe1e8e5))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(status_dot(0xc7d0cd))
+                                        .child(
+                                            text("视觉型 · Computer-Use")
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(0x7c8c88)),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .bg(rgb(0xe7eeec))
+                                        .child(
+                                            text("即将支持")
+                                                .text_size(px(10.0))
+                                                .text_color(rgb(0x7c8c88)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            text("识别屏幕元素并执行跨应用视觉操控（预留架构槽位）。")
+                                .text_size(px(11.5))
+                                .text_color(rgb(0x8a9995)),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .p_3()
+                        .gap_2()
+                        .rounded_lg()
+                        .bg(rgb(0xf2f5f4))
+                        .border_1()
+                        .border_color(rgb(0xe1e8e5))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(status_dot(0xc7d0cd))
+                                        .child(
+                                            text("判定型 · System-1 (Jev)")
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(0x7c8c88)),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .bg(rgb(0xe7eeec))
+                                        .child(
+                                            text("即将支持")
+                                                .text_size(px(10.0))
+                                                .text_color(rgb(0x7c8c88)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            text("低延迟快思考状态判定与多步决策（预留架构槽位）。")
+                                .text_size(px(11.5))
+                                .text_color(rgb(0x8a9995)),
+                        ),
+                ),
+        )
+        .child(when(
+            move || editing.get().is_some(),
+            move || {
+                let Some(pid) = editing.get() else {
+                    return dialog().child(view());
+                };
+                let p = llm::provider_by_id(pid);
+                let check_pending = check_pending.clone();
+                let key_url = p.key_url;
+                let key_optional = p.key_optional;
+                let suggested = p.suggested_models;
+                dialog().on_cancel(move || editing.set(None)).child(
+                    view()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x17232155))
+                        .child(
+                            view()
+                                .w(px(460.0))
+                                .p_5()
+                                .gap_3()
+                                .rounded_lg()
+                                .bg(rgb(0xffffff))
+                                .border_1()
+                                .border_color(rgb(0xb8ddd4))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            text(format!("配置 {}", p.label))
+                                                .text_size(px(15.5))
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(
+                                            button()
+                                                .on_press(move || editing.set(None))
+                                                .child(
+                                                    text("✕")
+                                                        .text_size(px(13.0))
+                                                        .text_color(rgb(MUTED)),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    text(p.summary)
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED)),
+                                )
+                                .child(rule())
+                                .child(
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    text(if key_optional {
+                                                        "API Key（可选）"
+                                                    } else {
+                                                        "API Key"
+                                                    })
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM),
+                                                )
+                                                .child(when(
+                                                    move || !key_url.is_empty(),
+                                                    move || {
+                                                        button()
+                                                            .on_press(move || {
+                                                                spawn(async move {
+                                                                    let _ = open_url(key_url).await;
+                                                                });
+                                                            })
+                                                            .child(
+                                                                text("获取密钥 ↗")
+                                                                    .text_size(px(11.5))
+                                                                    .text_color(rgb(MINT)),
+                                                            )
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            input()
+                                                .value(move || draft_key.get())
+                                                .placeholder(if key_optional {
+                                                    "留空表示免鉴权（如本机 Ollama），或填入 sk-…"
+                                                } else {
+                                                    "sk-…"
+                                                })
+                                                .masked(true)
+                                                .on_change(move |val: &str| {
+                                                    draft_key.set(val.to_owned());
+                                                })
+                                                .h(px(34.0))
+                                                .px_2()
+                                                .rounded_md()
+                                                .border(px(1.0))
+                                                .border_color(rgb(RULE)),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            text("模型")
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(
+                                            input()
+                                                .value(move || draft_model.get())
+                                                .placeholder(if p.default_model.is_empty() {
+                                                    "填写模型名（如 deepseek-chat / qwen2.5-coder）"
+                                                } else {
+                                                    p.default_model
+                                                })
+                                                .on_change(move |val: &str| {
+                                                    draft_model.set(val.to_owned());
+                                                })
+                                                .h(px(34.0))
+                                                .px_2()
+                                                .rounded_md()
+                                                .border(px(1.0))
+                                                .border_color(rgb(RULE)),
+                                        )
+                                        .child(when(
+                                            move || !suggested.is_empty(),
+                                            move || {
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .flex_wrap()
+                                                    .pt_1()
+                                                    .children(
+                                                        suggested
+                                                            .iter()
+                                                            .map(|&m| {
+                                                                button()
+                                                                    .on_press(move || {
+                                                                        draft_model.set(m.into());
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .px_2()
+                                                                            .py_1()
+                                                                            .rounded_sm()
+                                                                            .bg(move || {
+                                                                                rgb(if draft_model
+                                                                                    .get()
+                                                                                    .trim()
+                                                                                    == m
+                                                                                {
+                                                                                    0xd5ece6
+                                                                                } else {
+                                                                                    0xf0f5f3
+                                                                                })
+                                                                            })
+                                                                            .child(
+                                                                                text(m)
+                                                                                    .text_size(px(
+                                                                                        11.0,
+                                                                                    ))
+                                                                                    .text_color(
+                                                                                        move || {
+                                                                                            rgb(if draft_model.get().trim() == m {
+                                                                                                MINT
+                                                                                            } else {
+                                                                                                MUTED
+                                                                                            })
+                                                                                        },
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                            })
+                                                            .collect::<Vec<_>>(),
+                                                    )
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            text("接口地址 (Endpoint)")
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(
+                                            input()
+                                                .value(move || draft_endpoint.get())
+                                                .placeholder("https://…/v1/chat/completions")
+                                                .on_change(move |val: &str| {
+                                                    draft_endpoint.set(val.to_owned());
+                                                })
+                                                .h(px(34.0))
+                                                .px_2()
+                                                .rounded_md()
+                                                .border(px(1.0))
+                                                .border_color(rgb(RULE)),
+                                        ),
+                                )
+                                .child(when(
+                                    move || !draft_notice.get().is_empty(),
+                                    move || {
+                                        view()
+                                            .p_2()
+                                            .rounded_md()
+                                            .bg(move || {
+                                                rgb(if draft_ok.get() {
+                                                    0xeaf2ef
+                                                } else {
+                                                    0xfdf2f2
+                                                })
+                                            })
+                                            .child(
+                                                text(move || draft_notice.get())
+                                                    .text_size(px(11.5))
+                                                    .text_color(move || {
+                                                        rgb(if draft_ok.get() {
+                                                            MINT
+                                                        } else {
+                                                            0xb91c1c
+                                                        })
+                                                    }),
+                                            )
+                                    },
+                                ))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .pt_1()
+                                        .child(
+                                            button()
+                                                .disabled(move || draft_checking.get())
+                                                .on_press(move || {
+                                                    draft_checking.set(true);
+                                                    draft_ok.set(true);
+                                                    draft_notice
+                                                        .set("正在验证模型接口连通性…".into());
+                                                    let pending = check_pending.clone();
+                                                    let target = llm::LlmTarget {
+                                                        provider: p.id.into(),
+                                                        endpoint: draft_endpoint.get(),
+                                                        model: draft_model.get(),
+                                                        api_key: draft_key.get(),
+                                                    };
+                                                    std::thread::spawn(move || {
+                                                        let res = tokio::runtime::Runtime::new()
+                                                            .map_err(anyhow::Error::from)
+                                                            .and_then(|rt| {
+                                                                rt.block_on(llm::check(&target))
+                                                            });
+                                                        *pending.lock().unwrap() = Some(match res {
+                                                            Ok(msg) => (true, msg),
+                                                            Err(err) => (false, format!("{err:#}")),
+                                                        });
+                                                    });
+                                                })
+                                                .child(control().child(
+                                                    text(move || {
+                                                        if draft_checking.get() {
+                                                            "检查中…"
+                                                        } else {
+                                                            "检查连通"
+                                                        }
+                                                    })
+                                                    .text_size(px(12.0)),
+                                                )),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .gap_2()
+                                                .child(
+                                                    button()
+                                                        .on_press(move || editing.set(None))
+                                                        .child(
+                                                            control().child(
+                                                                text("取消").text_size(px(12.0)),
+                                                            ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    button()
+                                                        .on_press(move || {
+                                                            let ep = draft_endpoint
+                                                                .get()
+                                                                .trim()
+                                                                .to_owned();
+                                                            let mdl =
+                                                                draft_model.get().trim().to_owned();
+                                                            let key =
+                                                                draft_key.get().trim().to_owned();
+                                                            if let Err(err) =
+                                                                llm::validate_endpoint(&ep)
+                                                            {
+                                                                draft_ok.set(false);
+                                                                draft_notice
+                                                                    .set(format!("{err:#}"));
+                                                                return;
+                                                            }
+                                                            if !p.key_optional && key.is_empty() {
+                                                                draft_ok.set(false);
+                                                                draft_notice
+                                                                    .set("请先填写 API Key".into());
+                                                                return;
+                                                            }
+                                                            if mdl.is_empty() {
+                                                                draft_ok.set(false);
+                                                                draft_notice
+                                                                    .set("请先填写模型名称".into());
+                                                                return;
+                                                            }
+                                                            if let Err(err) =
+                                                                llm::store_api_key(p.id, &key)
+                                                            {
+                                                                draft_ok.set(false);
+                                                                draft_notice
+                                                                    .set(format!("{err:#}"));
+                                                                return;
+                                                            }
+                                                            let _ = Storage::set_item(
+                                                                &llm::endpoint_storage_key(p.id),
+                                                                &ep,
+                                                            );
+                                                            let _ = Storage::set_item(
+                                                                &llm::model_storage_key(p.id),
+                                                                &mdl,
+                                                            );
+                                                            let _ = Storage::set_item(
+                                                                "llm.provider",
+                                                                p.id,
+                                                            );
+                                                            active_id.set(p.id.into());
+                                                            config_version
+                                                                .set(config_version.get() + 1);
+                                                            editing.set(None);
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .px_4()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .bg(rgb(MINT))
+                                                                .child(
+                                                                    text("保存并启用")
+                                                                        .text_size(px(12.0))
+                                                                        .font_weight(
+                                                                            FontWeight::MEDIUM,
+                                                                        )
+                                                                        .text_color(rgb(0xffffff)),
+                                                                ),
+                                                        ),
+                                                ),
+                                        ),
+                                ),
+                        ),
+                )
+            },
+        ))
+}
+
 pub(crate) fn update_icon() -> impl IntoElement {
     let drawing = Painter::new()
         .stroke_style(rgb(MUTED))

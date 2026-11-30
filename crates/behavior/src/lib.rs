@@ -21,6 +21,8 @@ pub struct Frame {
     pub triggers: [u8; 2],
     pub time_ms: u64,
     pub dt_ms: u64,
+    #[serde(default)]
+    pub frontmost_app: String,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,9 +38,13 @@ pub struct Definition {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub description: String,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub priority: i32,
+    #[serde(default)]
+    pub app_filter: Vec<String>,
     pub inputs: BTreeSet<String>,
     pub program: Program,
     #[serde(default)]
@@ -94,6 +100,22 @@ pub enum Action {
         x: f64,
         y: f64,
     },
+    Rumble {
+        left: u8,
+        right: u8,
+        duration_ms: u16,
+    },
+    OpenUrl {
+        url: String,
+    },
+    CopyText {
+        text: String,
+    },
+    EmitIntent {
+        name: String,
+        #[serde(default)]
+        payload: String,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,7 +151,86 @@ pub enum Status {
 pub struct Snapshot {
     pub id: String,
     pub name: String,
+    pub description: String,
+    pub priority: i32,
+    pub inputs: BTreeSet<String>,
+    pub app_filter: Vec<String>,
     pub status: Status,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub plugin_a: String,
+    pub plugin_b: String,
+    pub shared_inputs: BTreeSet<String>,
+    pub same_priority: bool,
+    pub message: String,
+}
+
+/// Check if a plugin's `app_filter` allows it to run for `frontmost_app`.
+pub fn app_matches(app_filter: &[String], frontmost_app: &str) -> bool {
+    if app_filter.is_empty() {
+        return true;
+    }
+    let current = frontmost_app.trim().to_ascii_lowercase();
+    if current.is_empty() {
+        return false;
+    }
+    app_filter.iter().any(|f| {
+        let pat = f.trim().to_ascii_lowercase();
+        !pat.is_empty() && (current.contains(&pat) || pat.contains(&current))
+    })
+}
+
+fn app_scopes_overlap(a: &[String], b: &[String]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return true;
+    }
+    a.iter().any(|pa| {
+        let la = pa.trim().to_ascii_lowercase();
+        !la.is_empty()
+            && b.iter().any(|pb| {
+                let lb = pb.trim().to_ascii_lowercase();
+                !lb.is_empty() && (la.contains(&lb) || lb.contains(&la))
+            })
+    })
+}
+
+/// Scan all enabled plugin definitions for overlapping input bindings and scopes.
+pub fn detect_conflicts<'a>(defs: impl IntoIterator<Item = &'a Definition>) -> Vec<Conflict> {
+    let enabled: Vec<&Definition> = defs.into_iter().filter(|d| d.enabled).collect();
+    let mut conflicts = Vec::new();
+    for i in 0..enabled.len() {
+        for j in (i + 1)..enabled.len() {
+            let a = enabled[i];
+            let b = enabled[j];
+            let shared: BTreeSet<String> = a.inputs.intersection(&b.inputs).cloned().collect();
+            if shared.is_empty() || !app_scopes_overlap(&a.app_filter, &b.app_filter) {
+                continue;
+            }
+            let same_priority = a.priority == b.priority;
+            let keys_str = shared.iter().cloned().collect::<Vec<_>>().join(", ");
+            let message = if same_priority {
+                format!(
+                    "「{}」与「{}」同优先级 ({}) 且共用按键 [{}]",
+                    a.name, b.name, a.priority, keys_str
+                )
+            } else {
+                format!(
+                    "「{}」(优先级 {}) 与「{}」(优先级 {}) 共用按键 [{}]",
+                    a.name, a.priority, b.name, b.priority, keys_str
+                )
+            };
+            conflicts.push(Conflict {
+                plugin_a: a.id.clone(),
+                plugin_b: b.id.clone(),
+                shared_inputs: shared,
+                same_priority,
+                message,
+            });
+        }
+    }
+    conflicts
 }
 
 pub struct Prepared {
@@ -154,6 +255,15 @@ impl Prepared {
         ensure!(
             !definition.name.trim().is_empty() && definition.name.len() <= 200,
             "Invalid behavior name"
+        );
+        ensure!(
+            definition.description.len() <= 600,
+            "Behavior description too long"
+        );
+        ensure!(
+            definition.app_filter.len() <= 16
+                && definition.app_filter.iter().all(|a| a.len() <= 120),
+            "Invalid app_filter"
         );
         ensure!(
             !definition.inputs.is_empty() && definition.inputs.len() <= 32,
@@ -234,6 +344,7 @@ pub struct Runtime {
     plugins: BTreeMap<String, Plugin>,
     broker: Broker,
     keys: KeyResolver,
+    last_handled: Vec<String>,
 }
 impl Runtime {
     pub fn new(keys: KeyResolver) -> Self {
@@ -241,6 +352,7 @@ impl Runtime {
             plugins: BTreeMap::new(),
             broker: Broker::default(),
             keys,
+            last_handled: Vec::new(),
         }
     }
     pub fn install(&mut self, prepared: Prepared) {
@@ -294,9 +406,25 @@ impl Runtime {
             .map(|p| Snapshot {
                 id: p.prepared.definition.id.clone(),
                 name: p.prepared.definition.name.clone(),
+                description: p.prepared.definition.description.clone(),
+                priority: p.prepared.definition.priority,
+                inputs: p.prepared.definition.inputs.clone(),
+                app_filter: p.prepared.definition.app_filter.clone(),
                 status: p.status.clone(),
             })
             .collect()
+    }
+    pub fn definitions(&self) -> Vec<&Definition> {
+        self.plugins
+            .values()
+            .map(|p| &p.prepared.definition)
+            .collect()
+    }
+    pub fn conflicts(&self) -> Vec<Conflict> {
+        detect_conflicts(self.definitions())
+    }
+    pub fn last_handled(&self) -> &[String] {
+        &self.last_handled
     }
     pub fn definition(&self, id: &str) -> Option<&Definition> {
         self.plugins.get(id).map(|p| &p.prepared.definition)
@@ -324,9 +452,16 @@ impl Runtime {
             .collect();
         order.sort();
         let mut consumed = BTreeSet::new();
+        self.last_handled.clear();
         for (_, id) in order {
             let plugin = self.plugins.get_mut(&id).unwrap();
             if plugin.status != Status::Active {
+                continue;
+            }
+            if !app_matches(&plugin.prepared.definition.app_filter, &frame.frontmost_app) {
+                dispose(&mut self.broker, plugin, self.keys);
+                plugin.state = serde_json::Value::Null;
+                plugin.armed = false;
                 continue;
             }
             let inputs = &plugin.prepared.definition.inputs;
@@ -362,6 +497,7 @@ impl Runtime {
                 Ok(decision) => {
                     if decision.handled {
                         consumed.extend(inputs.iter().cloned());
+                        self.last_handled.push(id.clone());
                     }
                     for action in decision.actions {
                         self.broker.apply(&id, action, self.keys);
@@ -454,6 +590,27 @@ fn validate_actions(actions: &[Action], keys: KeyResolver) -> Result<()> {
                 ensure!(
                     x.is_finite() && y.is_finite() && x.abs() <= 1000.0 && y.abs() <= 1000.0,
                     "Invalid motion amount"
+                );
+            }
+            Action::Rumble { duration_ms, .. } => {
+                ensure!(*duration_ms <= 2000, "Rumble duration exceeds 2000ms");
+            }
+            Action::OpenUrl { url } => {
+                let u = url.trim();
+                ensure!(
+                    !u.is_empty()
+                        && u.len() <= 1024
+                        && (u.starts_with("https://") || u.starts_with("http://")),
+                    "OpenUrl only allows http:// or https:// URLs"
+                );
+            }
+            Action::CopyText { text } => {
+                ensure!(text.len() <= 8192, "CopyText payload too large");
+            }
+            Action::EmitIntent { name, payload } => {
+                ensure!(
+                    !name.trim().is_empty() && name.len() <= 64 && payload.len() <= 4096,
+                    "Invalid EmitIntent action"
                 );
             }
             _ => {}

@@ -1,6 +1,8 @@
 use crate::{
+    llm,
     mapping::{self, Action, Config, Shortcut},
     network::ViewState,
+    orchestrator::{self, ChatMessage, ChatRole},
     pages,
 };
 use base64::Engine;
@@ -9,6 +11,11 @@ use nsh_core::{
     element::{ImageSrc, Painter, canvas, image, input},
     keyboard::{KeyCapture, KeyEvent},
     prelude::*,
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 const HOTSPOTS: &[(&str, f32, f32)] = &[
@@ -51,6 +58,709 @@ fn set_action(draft: Signal<Config>, selected: Signal<String>, action: Action) {
 }
 
 pub fn page(
+    model: Signal<ViewState>,
+    nav_page: Signal<usize>,
+    dirty_state: Signal<bool>,
+    notice: Signal<String>,
+) -> impl IntoElement {
+    let show_base = signal(false);
+    let selected_plugin: Signal<Option<String>> = signal(None);
+    let plugin_ver = signal(0u64);
+    let show_code = signal(false);
+    let composer = signal(String::new());
+    let sending = signal(false);
+    let chat_error = signal(String::new());
+    let chat_ver = signal(0u64);
+
+    // In-memory only: 1 Session = 1 Plugin (None = New Plugin), hard-capped to 5 turns, cleared on restart.
+    let sessions: Arc<Mutex<HashMap<Option<String>, Vec<ChatMessage>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let pending_reply: Arc<
+        Mutex<Option<(Option<String>, anyhow::Result<orchestrator::OrchestratorReply>)>>,
+    > = Arc::new(Mutex::new(None));
+
+    let poll_pending = pending_reply.clone();
+    let poll_sessions = sessions.clone();
+    set_interval(Duration::from_millis(120), move || {
+        if let Some((session_key, result)) = poll_pending.lock().unwrap().take() {
+            sending.set(false);
+            match result {
+                Ok(reply) => {
+                    chat_error.set(String::new());
+                    let mut map = poll_sessions.lock().unwrap();
+                    let next_key = if session_key.is_none() && reply.mounted_plugin_id.is_some() {
+                        let new_id = reply.mounted_plugin_id.clone();
+                        let mut existing = map.remove(&None).unwrap_or_default();
+                        existing.push(ChatMessage {
+                            role: ChatRole::Assistant,
+                            text: reply.text,
+                            mounted_plugin_id: reply.mounted_plugin_id.clone(),
+                        });
+                        orchestrator::trim_history(&mut existing);
+                        map.insert(new_id.clone(), existing);
+                        new_id
+                    } else {
+                        let entry = map.entry(session_key.clone()).or_default();
+                        entry.push(ChatMessage {
+                            role: ChatRole::Assistant,
+                            text: reply.text,
+                            mounted_plugin_id: reply.mounted_plugin_id.clone(),
+                        });
+                        orchestrator::trim_history(entry);
+                        session_key
+                    };
+                    drop(map);
+                    if reply.mounted_plugin_id.is_some() {
+                        selected_plugin.set(next_key);
+                        plugin_ver.set(plugin_ver.get() + 1);
+                    }
+                    chat_ver.set(chat_ver.get() + 1);
+                }
+                Err(err) => {
+                    chat_error.set(format!("{err:#}"));
+                }
+            }
+        }
+    });
+
+    let send_prompt = {
+        let sessions = sessions.clone();
+        let pending_reply = pending_reply.clone();
+        move |prompt_text: String| {
+            let trimmed = prompt_text.trim().to_owned();
+            if trimmed.is_empty() || sending.get() {
+                return;
+            }
+            let key = selected_plugin.get();
+            let history_snapshot = {
+                let mut map = sessions.lock().unwrap();
+                let entry = map.entry(key.clone()).or_default();
+                let prev = entry.clone();
+                entry.push(ChatMessage {
+                    role: ChatRole::User,
+                    text: trimmed.clone(),
+                    mounted_plugin_id: None,
+                });
+                orchestrator::trim_history(entry);
+                prev
+            };
+            composer.set(String::new());
+            chat_error.set(String::new());
+            sending.set(true);
+            chat_ver.set(chat_ver.get() + 1);
+
+            let pending = pending_reply.clone();
+            std::thread::spawn(move || {
+                let res = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|rt| {
+                        rt.block_on(orchestrator::run_turn(
+                            key.as_deref(),
+                            &history_snapshot,
+                            &trimmed,
+                        ))
+                    });
+                *pending.lock().unwrap() = Some((key, res));
+            });
+        }
+    };
+
+    view()
+        .gap_3()
+        .child(when(
+            move || !show_base.get(),
+            move || {
+                let sessions_view = sessions.clone();
+                let sessions_clear = sessions.clone();
+                let send_btn = send_prompt.clone();
+                let send_chip1 = send_prompt.clone();
+                let send_chip2 = send_prompt.clone();
+                let send_chip3 = send_prompt.clone();
+
+                let llm_ready = llm::is_provider_configured(llm::provider_by_id(
+                    &llm::active_target().provider,
+                ));
+
+                view()
+                    .gap_3()
+                    .child(
+                        // Top header bar
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        text("插件")
+                                            .text_size(px(19.0))
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        text("让 AI 帮你编排聪明的按键组合")
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(pages::MUTED)),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(when(
+                                        move || !llm_ready,
+                                        move || {
+                                            button()
+                                                .on_press(move || nav_page.set(2))
+                                                .child(
+                                                    view()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xfef3c7))
+                                                        .child(
+                                                            text("请先配置文本模型 ↗")
+                                                                .text_size(px(11.5))
+                                                                .text_color(rgb(0xb45309)),
+                                                        ),
+                                                )
+                                        },
+                                    ))
+                                    .child(
+                                        button()
+                                            .on_press(move || show_base.set(true))
+                                            .child(
+                                                pages::control().child(
+                                                    text("基础键鼠设置").text_size(px(11.5)),
+                                                ),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(pages::rule())
+                    .child(
+                        // 2-Column Studio Body
+                        view()
+                            .flex_row()
+                            .gap_4()
+                            .h(px(405.0))
+                            .child(
+                                // Left Column: Plugin List (1 Session = 1 Plugin)
+                                view()
+                                    .w(px(230.0))
+                                    .flex_none()
+                                    .gap_2()
+                                    .child(
+                                        button()
+                                            .on_press(move || {
+                                                selected_plugin.set(None);
+                                                show_code.set(false);
+                                                chat_error.set(String::new());
+                                                sessions_clear.lock().unwrap().remove(&None);
+                                                chat_ver.set(chat_ver.get() + 1);
+                                            })
+                                            .child(
+                                                view()
+                                                    .w_full()
+                                                    .py_2()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded_md()
+                                                    .bg(rgb(pages::MINT))
+                                                    .child(
+                                                        text("+ 新建插件")
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(0xffffff)),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        scroll().flex_1().child(dynamic(move || {
+                                            let _ = plugin_ver.get();
+                                            let defs = mapping::behavior_definitions();
+                                            let conflicts = mapping::behavior_conflicts();
+                                            let cur = selected_plugin.get();
+                                            if defs.is_empty() {
+                                                return view().p_3().child(
+                                                    text("暂无插件，点上方「+ 新建插件」跟 AI 聊一个吧。")
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(pages::MUTED)),
+                                                );
+                                            }
+                                            view().gap_2().children(
+                                                defs.into_iter()
+                                                    .map(|def| {
+                                                        let id = def.id.clone();
+                                                        let id_click = id.clone();
+                                                        let id_toggle = id.clone();
+                                                        let is_selected = cur.as_deref() == Some(&id);
+                                                        let has_conflict = conflicts.iter().any(|c| {
+                                                            c.plugin_a == id || c.plugin_b == id
+                                                        });
+                                                        let keys_summary: String = def
+                                                            .inputs
+                                                            .iter()
+                                                            .take(3)
+                                                            .cloned()
+                                                            .collect::<Vec<_>>()
+                                                            .join(" · ");
+                                                        let app_tag = if def.app_filter.is_empty() {
+                                                            "全局".to_owned()
+                                                        } else {
+                                                            def.app_filter.join(",")
+                                                        };
+                                                        view()
+                                                            .p_2()
+                                                            .gap_1()
+                                                            .rounded_md()
+                                                            .bg(rgb(if is_selected {
+                                                                0xedf7f4
+                                                            } else {
+                                                                0xffffff
+                                                            }))
+                                                            .border_1()
+                                                            .border_color(rgb(if is_selected {
+                                                                pages::MINT
+                                                            } else if has_conflict {
+                                                                0xd97706
+                                                            } else {
+                                                                0xdde8e4
+                                                            }))
+                                                            .child(
+                                                                view()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap_1()
+                                                                    .child(
+                                                                        button()
+                                                                            .flex_1()
+                                                                            .on_press(move || {
+                                                                                selected_plugin.set(Some(id_click.clone()));
+                                                                                show_code.set(false);
+                                                                                chat_error.set(String::new());
+                                                                                chat_ver.set(chat_ver.get() + 1);
+                                                                            })
+                                                                            .child(
+                                                                                text(def.name.clone())
+                                                                                    .text_size(px(12.5))
+                                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                                    .text_color(rgb(pages::INK)),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        switch()
+                                                                            .checked(def.enabled)
+                                                                            .on_change(move |&on: &bool| {
+                                                                                let _ = mapping::enable_behavior(&id_toggle, on);
+                                                                                plugin_ver.set(plugin_ver.get() + 1);
+                                                                            }),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                view()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap_1()
+                                                                    .child(
+                                                                        text(keys_summary)
+                                                                            .text_size(px(10.5))
+                                                                            .text_color(rgb(pages::MUTED)),
+                                                                    )
+                                                                    .child(
+                                                                        text(if has_conflict {
+                                                                            "⚠ 冲突".to_owned()
+                                                                        } else {
+                                                                            app_tag
+                                                                        })
+                                                                        .text_size(px(10.0))
+                                                                        .text_color(rgb(if has_conflict {
+                                                                            0xb45309
+                                                                        } else {
+                                                                            pages::MUTED
+                                                                        })),
+                                                                    ),
+                                                            )
+                                                    })
+                                                    .collect::<Vec<_>>(),
+                                            )
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                // Right Column: Live Input Monitor + AI Chat Studio
+                                view()
+                                    .flex_1()
+                                    .gap_2()
+                                    .child(
+                                        // Live input monitor & plugin actions bar
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(rgb(0xf2f7f5))
+                                            .border_1()
+                                            .border_color(rgb(0xdde8e4))
+                                            .child(
+                                                text(move || {
+                                                    let held = model.get().held;
+                                                    if held.is_empty() {
+                                                        "● 实时监测：按手柄任意键可即时测试".into()
+                                                    } else {
+                                                        format!("● 当前按下：{}", held.join(" + "))
+                                                    }
+                                                })
+                                                .text_size(px(11.5))
+                                                .text_color(move || {
+                                                    rgb(if model.get().held.is_empty() {
+                                                        pages::MUTED
+                                                    } else {
+                                                        pages::MINT
+                                                    })
+                                                }),
+                                            )
+                                            .child(when(
+                                                move || selected_plugin.get().is_some(),
+                                                move || {
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            button()
+                                                                .on_press(move || {
+                                                                    show_code.set(!show_code.get());
+                                                                })
+                                                                .child(
+                                                                    text(move || {
+                                                                        if show_code.get() {
+                                                                            "隐藏定义"
+                                                                        } else {
+                                                                            "查看定义"
+                                                                        }
+                                                                    })
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(rgb(pages::MINT)),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            button()
+                                                                .on_press(move || {
+                                                                    if let Some(id) = selected_plugin.get() {
+                                                                        let _ = mapping::delete_behavior(&id);
+                                                                        selected_plugin.set(None);
+                                                                        show_code.set(false);
+                                                                        plugin_ver.set(plugin_ver.get() + 1);
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    text("删除")
+                                                                        .text_size(px(11.0))
+                                                                        .text_color(rgb(0xb91c1c)),
+                                                                ),
+                                                        )
+                                                },
+                                            )),
+                                    )
+                                    .child(when(
+                                        move || show_code.get() && selected_plugin.get().is_some(),
+                                        move || {
+                                            let json_str = selected_plugin
+                                                .get()
+                                                .and_then(|id| mapping::behavior_definition(&id))
+                                                .and_then(|d| serde_json::to_string_pretty(&d).ok())
+                                                .unwrap_or_default();
+                                            scroll()
+                                                .h(px(110.0))
+                                                .p_2()
+                                                .rounded_md()
+                                                .bg(rgb(0xf8faf9))
+                                                .border_1()
+                                                .border_color(rgb(pages::RULE))
+                                                .child(
+                                                    text(json_str)
+                                                        .text_size(px(10.5))
+                                                        .text_color(rgb(pages::MUTED)),
+                                                )
+                                        },
+                                    ))
+                                    .child(
+                                        // Conversation feed
+                                        scroll().flex_1().child(dynamic(move || {
+                                            let _ = chat_ver.get();
+                                            let _ = plugin_ver.get();
+                                            let key = selected_plugin.get();
+                                            let msgs = sessions_view
+                                                .lock()
+                                                .unwrap()
+                                                .get(&key)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            let send_c1 = send_chip1.clone();
+                                            let send_c2 = send_chip2.clone();
+                                            let send_c3 = send_chip3.clone();
+
+                                            if msgs.is_empty() {
+                                                let intro = match key
+                                                    .as_deref()
+                                                    .and_then(mapping::behavior_definition)
+                                                {
+                                                    Some(def) => format!(
+                                                        "当前正在编排插件「{}」：{}。直接告诉我你想怎么调整它（如更换按键、限定应用、增加震动反馈）。",
+                                                        def.name,
+                                                        if def.description.is_empty() {
+                                                            "已读取完整源码作为上下文"
+                                                        } else {
+                                                            &def.description
+                                                        }
+                                                    ),
+                                                    None => "描述你想让手柄实现什么能力，我会为你编写插件并立刻热挂载到当前手柄！".into(),
+                                                };
+                                                return view()
+                                                    .p_3()
+                                                    .gap_3()
+                                                    .child(
+                                                        text(intro)
+                                                            .text_size(px(12.5))
+                                                            .text_color(rgb(pages::INK)),
+                                                    )
+                                                    .child(when(
+                                                        move || key.is_none(),
+                                                        move || {
+                                                            let c1 = send_c1.clone();
+                                                            let c2 = send_c2.clone();
+                                                            let c3 = send_c3.clone();
+                                                            view()
+                                                                .gap_2()
+                                                                .child(
+                                                                    text("试试这样说：")
+                                                                        .text_size(px(11.5))
+                                                                        .text_color(rgb(pages::MUTED)),
+                                                                )
+                                                                .child(
+                                                                    view()
+                                                                        .flex_row()
+                                                                        .gap_2()
+                                                                        .flex_wrap()
+                                                                        .child(starter_chip(
+                                                                            "按住 L1 + 左右方向键切换浏览器标签页，并给一声轻震动",
+                                                                            c1,
+                                                                        ))
+                                                                        .child(starter_chip(
+                                                                            "只在 Cursor 里按 Capture 键触发格式化代码",
+                                                                            c2,
+                                                                        ))
+                                                                        .child(starter_chip(
+                                                                            "按 X 复制、按 Y 粘贴，每次成功轻震 50ms",
+                                                                            c3,
+                                                                        )),
+                                                                )
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        text("记忆策略：不落盘聊天记录 · 单次最多保留最近 5 回合 · 插件源码即唯一上下文")
+                                                            .text_size(px(10.5))
+                                                            .text_color(rgb(pages::MUTED)),
+                                                    );
+                                            }
+
+                                            view()
+                                                .p_2()
+                                                .gap_2()
+                                                .children(
+                                                    msgs.into_iter()
+                                                        .map(|m| {
+                                                            let is_user = m.role == ChatRole::User;
+                                                            let mounted = m.mounted_plugin_id;
+                                                            view()
+                                                                .p_3()
+                                                                .gap_1()
+                                                                .rounded_md()
+                                                                .bg(rgb(if is_user {
+                                                                    0xeaf4f1
+                                                                } else {
+                                                                    0xffffff
+                                                                }))
+                                                                .border_1()
+                                                                .border_color(rgb(if is_user {
+                                                                    0xc8e4dc
+                                                                } else {
+                                                                    0xdde8e4
+                                                                }))
+                                                                .child(
+                                                                    text(if is_user { "你" } else { "AI 编排助手" })
+                                                                        .text_size(px(10.5))
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(rgb(if is_user {
+                                                                            pages::MINT
+                                                                        } else {
+                                                                            pages::MUTED
+                                                                        })),
+                                                                )
+                                                                .child(
+                                                                    text(m.text)
+                                                                        .text_size(px(12.0))
+                                                                        .text_color(rgb(pages::INK)),
+                                                                )
+                                                                .child(when(
+                                                                    move || mounted.is_some(),
+                                                                    move || {
+                                                                        view()
+                                                                            .pt_1()
+                                                                            .child(
+                                                                                text("✓ 插件已校验并热挂载生效，现在就可以按手柄测试！")
+                                                                                    .text_size(px(11.0))
+                                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                                    .text_color(rgb(pages::MINT)),
+                                                                            )
+                                                                    },
+                                                                ))
+                                                        })
+                                                        .collect::<Vec<_>>(),
+                                                )
+                                                .child(when(
+                                                    move || sending.get(),
+                                                    move || {
+                                                        text("AI 正在编排并校验插件…")
+                                                            .text_size(px(11.5))
+                                                            .text_color(rgb(pages::MINT))
+                                                    },
+                                                ))
+                                        })),
+                                    )
+                                    .child(when(
+                                        move || !chat_error.get().is_empty(),
+                                        move || {
+                                            view()
+                                                .p_2()
+                                                .rounded_md()
+                                                .bg(rgb(0xfdf2f2))
+                                                .child(
+                                                    text(move || chat_error.get())
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(0xb91c1c)),
+                                                )
+                                        },
+                                    ))
+                                    .child(
+                                        // Bottom composer
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                input()
+                                                    .value(move || composer.get())
+                                                    .placeholder("描述你想编排的按键组合（也可按住手柄 Assistant 键语音输入）…")
+                                                    .on_change(move |v: &str| {
+                                                        composer.set(v.to_owned());
+                                                    })
+                                                    .flex_1()
+                                                    .h(px(34.0))
+                                                    .px_3()
+                                                    .rounded_md()
+                                                    .border(px(1.0))
+                                                    .border_color(rgb(pages::RULE)),
+                                            )
+                                            .child(
+                                                button()
+                                                    .disabled(move || sending.get())
+                                                    .on_press(move || {
+                                                        send_btn(composer.get());
+                                                    })
+                                                    .child(
+                                                        view()
+                                                            .px_4()
+                                                            .h(px(34.0))
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .rounded_md()
+                                                            .bg(move || {
+                                                                rgb(if sending.get() {
+                                                                    0xc5d3ce
+                                                                } else {
+                                                                    pages::MINT
+                                                                })
+                                                            })
+                                                            .child(
+                                                                text(move || {
+                                                                    if sending.get() {
+                                                                        "思考中…"
+                                                                    } else {
+                                                                        "发送"
+                                                                    }
+                                                                })
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(rgb(0xffffff)),
+                                                            ),
+                                                    ),
+                                            ),
+                                    ),
+                            ),
+                    )
+            },
+        ))
+        .child(when(
+            move || show_base.get(),
+            move || {
+                view()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                button()
+                                    .on_press(move || show_base.set(false))
+                                    .child(
+                                        pages::control().child(
+                                            text("← 返回 AI 插件工作台").text_size(px(12.0)),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(base_mapping_view(model, dirty_state, notice))
+            },
+        ))
+}
+
+fn starter_chip(
+    prompt: &'static str,
+    on_send: impl Fn(String) + 'static,
+) -> impl IntoElement {
+    button()
+        .on_press(move || on_send(prompt.to_owned()))
+        .child(
+            view()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .bg(rgb(0xedf7f4))
+                .border_1()
+                .border_color(rgb(0xc8e4dc))
+                .child(
+                    text(prompt)
+                        .text_size(px(11.0))
+                        .text_color(rgb(pages::MINT)),
+                ),
+        )
+}
+
+fn base_mapping_view(
     model: Signal<ViewState>,
     dirty_state: Signal<bool>,
     notice: Signal<String>,

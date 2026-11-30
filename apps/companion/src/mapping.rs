@@ -2,7 +2,7 @@ use crate::{desktop, network::ViewState};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
@@ -10,7 +10,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use wave_behavior::{EventKind, Frame, LEGACY, Output, Runtime};
+use wave_behavior::{Conflict, Definition, EventKind, Frame, LEGACY, Output, Prepared, Runtime};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shortcut {
@@ -405,8 +405,20 @@ struct Engine {
     frame: Frame,
     blocked: BTreeSet<String>,
     epoch: Instant,
+    frontmost_app: String,
+    recent_inputs: VecDeque<InputLogEntry>,
 }
 static STARTED: AtomicBool = AtomicBool::new(false);
+static ADAPTER_COMMANDS: OnceLock<tokio::sync::mpsc::UnboundedSender<crate::network::Command>> =
+    OnceLock::new();
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputLogEntry {
+    pub pressed: Vec<String>,
+    pub released: Vec<String>,
+    pub frontmost_app: String,
+    pub handled_by: Vec<String>,
+}
 
 fn engine() -> &'static Mutex<Engine> {
     static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
@@ -475,6 +487,8 @@ impl Engine {
             frame: Frame::default(),
             blocked: BTreeSet::new(),
             epoch: Instant::now(),
+            frontmost_app: String::new(),
+            recent_inputs: VecDeque::with_capacity(24),
         }
     }
 
@@ -506,6 +520,41 @@ impl Engine {
                 Output::Mouse { button, down } => output::mapping_mouse_button(button, down),
                 Output::Move { x, y, buttons } => output::mapping_move(x, y, buttons),
                 Output::Scroll { x, y } => output::mapping_scroll(x, y),
+                Output::Rumble {
+                    left,
+                    right,
+                    duration_ms,
+                } => {
+                    if let Some(tx) = ADAPTER_COMMANDS.get() {
+                        let _ = tx.send(crate::network::Command::Rumble {
+                            left,
+                            right,
+                            duration_ms,
+                        });
+                    }
+                }
+                Output::OpenUrl { url } => {
+                    std::thread::spawn(move || {
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("/usr/bin/open").arg(&url).status();
+                        #[cfg(target_os = "windows")]
+                        let _ = std::process::Command::new("cmd")
+                            .args(["/C", "start", "", &url])
+                            .status();
+                        #[cfg(target_os = "linux")]
+                        let _ = std::process::Command::new("xdg-open").arg(&url).status();
+                    });
+                }
+                Output::CopyText { text } => {
+                    let _ = desktop::copy(&text);
+                }
+                Output::Intent {
+                    owner,
+                    name,
+                    payload,
+                } => {
+                    log::info!("Behavior intent emitted: owner={owner} name={name} payload={payload}");
+                }
             }
         }
     }
@@ -519,7 +568,21 @@ impl Engine {
         self.flush();
     }
     fn route(&mut self) {
+        self.frame.frontmost_app = self.frontmost_app.clone();
         let consumed = self.behaviors.dispatch(&self.frame);
+        if self.frame.kind == EventKind::Input
+            && (!self.frame.pressed.is_empty() || !self.frame.released.is_empty())
+        {
+            if self.recent_inputs.len() >= 20 {
+                self.recent_inputs.pop_front();
+            }
+            self.recent_inputs.push_back(InputLogEntry {
+                pressed: self.frame.pressed.iter().cloned().collect(),
+                released: self.frame.released.iter().cloned().collect(),
+                frontmost_app: self.frontmost_app.clone(),
+                handled_by: self.behaviors.last_handled().to_vec(),
+            });
+        }
         self.blocked
             .retain(|input| wave_behavior::input_active(&self.frame, input));
         self.blocked.extend(consumed);
@@ -807,6 +870,71 @@ pub fn enable_behavior(id: &str, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn behavior_definitions() -> Vec<Definition> {
+    engine()
+        .lock()
+        .unwrap()
+        .behaviors
+        .definitions()
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+pub fn behavior_definition(id: &str) -> Option<Definition> {
+    engine().lock().unwrap().behaviors.definition(id).cloned()
+}
+
+pub fn behavior_conflicts() -> Vec<Conflict> {
+    engine().lock().unwrap().behaviors.conflicts()
+}
+
+pub fn recent_inputs() -> Vec<InputLogEntry> {
+    engine()
+        .lock()
+        .unwrap()
+        .recent_inputs
+        .iter()
+        .cloned()
+        .collect()
+}
+
+pub fn frontmost_app() -> String {
+    engine().lock().unwrap().frontmost_app.clone()
+}
+
+/// Validate, persist (`behaviors/<id>.json`), and hot-mount a plugin immediately.
+pub fn install_and_save_behavior(definition: Definition) -> Result<Vec<Conflict>> {
+    let prepared = Prepared::new(definition.clone(), key_code)?;
+    let dir = crate::behaviors::directory();
+    std::fs::create_dir_all(&dir)?;
+    let mut engine = engine().lock().unwrap();
+    let path = engine
+        .behavior_paths
+        .get(&definition.id)
+        .cloned()
+        .unwrap_or_else(|| dir.join(format!("{}.json", definition.id)));
+    crate::behaviors::write(&path, &definition)?;
+    engine
+        .blocked
+        .extend(prepared.definition().inputs.iter().cloned());
+    engine.behavior_paths.insert(definition.id.clone(), path);
+    engine.behaviors.install(prepared);
+    engine.flush();
+    Ok(engine.behaviors.conflicts())
+}
+
+/// Unload and delete a plugin from disk and runtime.
+pub fn delete_behavior(id: &str) -> Result<()> {
+    let mut engine = engine().lock().unwrap();
+    engine.behaviors.unload(id);
+    if let Some(path) = engine.behavior_paths.remove(id) {
+        let _ = std::fs::remove_file(path);
+    }
+    engine.flush();
+    Ok(())
+}
+
 pub fn speed_multiplier(config: &Config, triggers: [u8; 2]) -> f64 {
     let mut multiplier: f64 = 1.0;
     for (index, name) in ["l2", "r2"].iter().enumerate() {
@@ -835,7 +963,12 @@ pub fn velocity(x: i32, y: i32, deadzone: f64) -> (f64, f64) {
     (x / length * speed, y / length * speed)
 }
 
-pub fn start(state: Arc<Mutex<ViewState>>, dictation: crate::dictation::Dictation) {
+pub fn start(
+    state: Arc<Mutex<ViewState>>,
+    dictation: crate::dictation::Dictation,
+    adapter_commands: tokio::sync::mpsc::UnboundedSender<crate::network::Command>,
+) {
+    let _ = ADAPTER_COMMANDS.set(adapter_commands);
     if STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -843,8 +976,16 @@ pub fn start(state: Arc<Mutex<ViewState>>, dictation: crate::dictation::Dictatio
         log::warn!("Behavior loading failed: {error}");
     }
     std::thread::spawn(move || {
+        let mut last_app_check = Instant::now() - Duration::from_secs(1);
         loop {
             std::thread::sleep(Duration::from_millis(10));
+            if last_app_check.elapsed() >= Duration::from_millis(350) {
+                last_app_check = Instant::now();
+                let app_name = desktop::frontmost_target()
+                    .map(|t| t.name)
+                    .unwrap_or_default();
+                engine().lock().unwrap().frontmost_app = app_name;
+            }
             let state = state.lock().unwrap().clone();
             let voice = dictation.mapping_blocked() || state.recording.is_some();
             let mut engine = engine().lock().unwrap();

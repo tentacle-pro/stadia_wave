@@ -14,8 +14,10 @@ fn definition(id: &str, inputs: &[&str], program: Program) -> Definition {
         version: 1,
         id: id.into(),
         name: id.into(),
+        description: String::new(),
         enabled: true,
         priority: 100,
+        app_filter: vec![],
         inputs: inputs.iter().map(|s| s.to_string()).collect(),
         program,
         on_cancel: vec![],
@@ -372,4 +374,82 @@ fn script_repeats_on_ticks_and_stops_repeating_after_release() {
         ..tick
     });
     assert!(runtime.drain().is_empty());
+}
+
+#[test]
+fn app_filter_scopes_plugin_and_emits_rumble_and_intent() {
+    let mut runtime = Runtime::new(keys);
+    let def = Definition {
+        version: 1,
+        id: "cursor_tool".into(),
+        name: "Cursor Helper".into(),
+        description: "Rumble and emit intent only in Cursor".into(),
+        enabled: true,
+        priority: 10,
+        app_filter: vec!["Cursor".into()],
+        inputs: BTreeSet::from(["capture".into()]),
+        program: Program::Rules {
+            rules: vec![Rule {
+                on: Trigger::Press {
+                    input: "capture".into(),
+                },
+                all_held: BTreeSet::new(),
+                actions: vec![
+                    Action::Rumble {
+                        left: 120,
+                        right: 120,
+                        duration_ms: 150,
+                    },
+                    Action::EmitIntent {
+                        name: "snap_ui".into(),
+                        payload: "{}".into(),
+                    },
+                ],
+            }],
+        },
+        on_cancel: vec![],
+    };
+    install(&mut runtime, def);
+
+    // Arm in neutral state
+    let mut neutral = frame(&[], &[], &[]);
+    neutral.frontmost_app = "Cursor".into();
+    runtime.dispatch(&neutral);
+
+    // Different app: must NOT trigger
+    let mut chrome_press = frame(&["capture"], &["capture"], &[]);
+    chrome_press.frontmost_app = "Google Chrome".into();
+    runtime.dispatch(&chrome_press);
+    assert!(runtime.drain().is_empty());
+
+    // Re-arm neutral in Cursor, then press -> triggers Rumble + Intent
+    runtime.dispatch(&neutral);
+    let mut cursor_press = frame(&["capture"], &["capture"], &[]);
+    cursor_press.frontmost_app = "Cursor".into();
+    runtime.dispatch(&cursor_press);
+    let out = runtime.drain();
+    assert!(out.contains(&Output::Rumble {
+        left: 120,
+        right: 120,
+        duration_ms: 150
+    }));
+    assert!(out.iter().any(|o| matches!(o, Output::Intent { name, .. } if name == "snap_ui")));
+    assert_eq!(runtime.last_handled(), &["cursor_tool".to_string()]);
+}
+
+#[test]
+fn conflict_detector_respects_app_filter_and_enabled_state() {
+    let mut a = hold_rule("p1", "x");
+    a.app_filter = vec!["Cursor".into()];
+    let mut b = hold_rule("p2", "x");
+    b.app_filter = vec!["Safari".into()];
+    // Non-overlapping app scopes -> no conflict
+    assert!(detect_conflicts([&a, &b]).is_empty());
+
+    // Global plugin overlaps with scoped plugin -> conflict reported
+    let c = hold_rule("p3", "x");
+    let conflicts = detect_conflicts([&a, &c]);
+    assert_eq!(conflicts.len(), 1);
+    assert!(conflicts[0].shared_inputs.contains("x"));
+    assert!(conflicts[0].same_priority);
 }

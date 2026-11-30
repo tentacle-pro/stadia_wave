@@ -4,9 +4,11 @@ mod behaviors;
 mod desktop;
 mod dictation;
 mod flasher_modal;
+mod llm;
 mod mapping;
 mod mapping_page;
 pub mod network;
+mod orchestrator;
 mod pages;
 mod statistics;
 #[cfg(target_os = "macos")]
@@ -165,7 +167,7 @@ pub fn App() -> impl IntoElement {
     let poll = dictation.clone();
     let model = signal(network::ViewState::default());
     let shared = worker.state;
-    mapping::start(shared.clone(), dictation.clone());
+    mapping::start(shared.clone(), dictation.clone(), worker.commands.clone());
     set_interval(Duration::from_millis(150), move || {
         let (next, draft, notice) = {
             let view = shared.lock().unwrap();
@@ -471,6 +473,7 @@ pub fn App() -> impl IntoElement {
                                             move || {
                                                 mapping_page::page(
                                                     model,
+                                                    page,
                                                     mapping_dirty,
                                                     mapping_notice,
                                                 )
@@ -491,6 +494,8 @@ pub fn App() -> impl IntoElement {
                                                         language,
                                                         settings_dictation.clone(),
                                                     ))
+                                                    .child(pages::rule())
+                                                    .child(pages::llm_settings())
                                             },
                                         ))
                                         .child(when(
