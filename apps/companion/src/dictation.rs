@@ -153,6 +153,7 @@ impl Dictation {
         self.inner.lock().unwrap().target.app_id = app_id;
     }
 
+    #[cfg(test)]
     pub fn language(&self, language: String) {
         self.inner.lock().unwrap().language = language;
     }

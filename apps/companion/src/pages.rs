@@ -118,17 +118,6 @@ pub(crate) fn control() -> nsh_core::element::View {
         .bg(rgb(SURFACE))
 }
 
-fn link(label: &'static str, url: &'static str) -> impl IntoElement {
-    button()
-        .py_1()
-        .on_press(move || {
-            spawn(async move {
-                let _ = open_url(url).await;
-            });
-        })
-        .child(text(format!("{label} ↗")).text_color(rgb(MINT)))
-}
-
 // The modern extension host ignores `?privacy-…` as an anchor; the legacy host
 // forwards to the same pane and keeps the anchor, which the system resolves.
 const ACCESSIBILITY_SETTINGS: &str =
@@ -158,56 +147,65 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                     notice_feedback.set("无法打开许可文件。".into());
                 }
             })
-            .child(control().child(text(label)))
+            .child(control().child(text(label).text_size(px(12.0))))
     };
 
     view()
-        .gap_5()
+        .gap_4()
         .text_color(rgb(INK))
-        .child(heading("关于", 33.0))
+        .text_size(px(12.5))
+        .child(heading("关于", 19.0))
+        .child(rule())
         .child(
             view()
                 .flex_row()
-                .gap_4()
+                .gap_3()
                 .items_center()
-                .p_5()
+                .p_4()
                 .rounded_lg()
-                .bg(rgb(0xe0f0ed))
+                .bg(rgb(0xe8f3f0))
+                .border_1()
+                .border_color(rgb(0xcbe2db))
                 .child(
                     view()
-                        .w(px(64.0))
-                        .h(px(64.0))
+                        .w(px(48.0))
+                        .h(px(48.0))
                         .flex_none()
                         .rounded_lg()
                         .bg(rgb(SURFACE))
                         .items_center()
                         .justify_center()
-                        .child(image(mark).w(px(38.0)).h(px(38.0))),
+                        .child(image(mark).w(px(30.0)).h(px(30.0))),
                 )
                 .child(
                     view()
                         .flex_1()
                         .gap_1()
-                        .child(heading("Stadia Wave", 26.0))
+                        .child(heading("Stadia Wave", 16.0))
                         .child(
-                            text(concat!("Wave Companion · ", env!("CARGO_PKG_VERSION")))
+                            text(concat!("Wave Companion · v", env!("CARGO_PKG_VERSION")))
+                                .text_size(px(12.0))
                                 .text_color(rgb(MUTED)),
                         ),
                 )
                 .child(
                     button()
                         .on_press(move || update_notice.set("尚未配置更新发布来源。".into()))
-                        .child(control().child(text("检查更新"))),
+                        .child(control().child(text("检查更新").text_size(px(12.0)))),
                 ),
         )
         .child(when(
             move || !update_notice.get().is_empty(),
-            move || text(move || update_notice.get()).text_color(rgb(MUTED)),
+            move || {
+                text(move || update_notice.get())
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED))
+            },
         ))
         .child(
             view()
                 .gap_2()
-                .child(heading("开源许可", 20.0))
+                .child(heading("特别感谢", 14.0))
                 .child(rule())
                 .child(
                     view()
@@ -215,26 +213,128 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                         .items_center()
                         .justify_between()
                         .gap_3()
-                        .py_2()
+                        .py_1()
                         .child(
                             view()
                                 .gap_1()
-                                .child(heading("Stadia Wave", 16.0))
-                                .child(text("Apache License 2.0").text_color(rgb(MUTED))),
+                                .flex_1()
+                                .child(heading("Stadiacast", 13.0))
+                                .child(
+                                    text("特别感谢 Stadiacast 项目在 Stadia 手柄 Wi-Fi 协议逆向、配网与音频链路上的技术指引，为 StadiaWave 适配器提供了关键参考。")
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED)),
+                                ),
+                        )
+                        .child(
+                            button()
+                                .on_press(move || {
+                                    spawn(async move {
+                                        let _ = open_url("https://github.com/jkfran/stadiacast")
+                                            .await;
+                                    });
+                                })
+                                .child(
+                                    text("项目主页 ↗")
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MINT)),
+                                ),
+                        ),
+                )
+                .child(rule())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .py_1()
+                        .child(
+                            view()
+                                .gap_1()
+                                .flex_1()
+                                .child(heading("VoxtMini", 13.0))
+                                .child(
+                                    text("感谢开源语音输入项目 VoxtMini 在 macOS 外部触发协作与多服务商 ASR 协议上的设计参考。")
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED)),
+                                ),
+                        )
+                        .child(
+                            button()
+                                .on_press(move || {
+                                    spawn(async move {
+                                        let _ = open_url("https://github.com/hehehai/VoxtMini")
+                                            .await;
+                                    });
+                                })
+                                .child(
+                                    text("项目主页 ↗")
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MINT)),
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .gap_2()
+                .child(heading("开源许可", 14.0))
+                .child(rule())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .py_1()
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(heading("Stadia Wave", 13.0))
+                                .child(
+                                    text("Apache License 2.0")
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED)),
+                                ),
                         )
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
                                 .gap_3()
-                                .child(link(
-                                    "源代码",
-                                    "https://github.com/tentacle-pro/stadia_wave",
-                                ))
+                                .child(
+                                    button()
+                                        .on_press(move || {
+                                            spawn(async move {
+                                                let _ = open_url(
+                                                    "https://github.com/tentacle-pro/stadia_wave",
+                                                )
+                                                .await;
+                                            });
+                                        })
+                                        .child(
+                                            text("源代码 ↗")
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(MINT)),
+                                        ),
+                                )
                                 .child(if cfg!(target_os = "macos") && project_license.is_file() {
                                     open_licenses("查看许可", project_license).into_element()
                                 } else {
-                                    link("查看许可", "https://www.apache.org/licenses/LICENSE-2.0")
+                                    button()
+                                        .on_press(move || {
+                                            spawn(async move {
+                                                let _ = open_url(
+                                                    "https://www.apache.org/licenses/LICENSE-2.0",
+                                                )
+                                                .await;
+                                            });
+                                        })
+                                        .child(
+                                            text("查看许可 ↗")
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(MINT)),
+                                        )
                                         .into_element()
                                 }),
                         ),
@@ -246,50 +346,45 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                         .items_center()
                         .justify_between()
                         .gap_3()
-                        .py_2()
+                        .py_1()
                         .child(
                             view()
                                 .gap_1()
-                                .flex_1()
-                                .child(heading("Stadiacast", 16.0))
+                                .child(heading("第三方组件", 13.0))
                                 .child(
-                                    text("MIT License · 三份 Google 协议定义的例外见上游 NOTICE。")
+                                    text("依赖清单、许可正文和版权声明")
+                                        .text_size(px(12.0))
                                         .text_color(rgb(MUTED)),
                                 ),
-                        )
-                        .child(link(
-                            "项目与许可",
-                            "https://github.com/jkfran/stadiacast#legal",
-                        )),
-                )
-                .child(rule())
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .py_2()
-                        .child(
-                            view()
-                                .gap_1()
-                                .child(heading("第三方组件", 16.0))
-                                .child(text("依赖清单、许可正文和版权声明").text_color(rgb(MUTED))),
                         )
                         .child(if let Some(directory) = licenses {
                             open_licenses("打开许可文件夹", directory).into_element()
                         } else {
-                            link(
-                                "查看依赖",
-                                "https://github.com/tentacle-pro/stadia_wave/blob/main/Cargo.lock",
-                            )
-                            .into_element()
+                            button()
+                                .on_press(move || {
+                                    spawn(async move {
+                                        let _ = open_url(
+                                            "https://github.com/tentacle-pro/stadia_wave/blob/main/Cargo.lock",
+                                        )
+                                        .await;
+                                    });
+                                })
+                                .child(
+                                    text("查看依赖 ↗")
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MINT)),
+                                )
+                                .into_element()
                         }),
                 )
                 .child(rule())
                 .child(when(
                     move || !notice_feedback.get().is_empty(),
-                    move || text(move || notice_feedback.get()).text_color(rgb(MUTED)),
+                    move || {
+                        text(move || notice_feedback.get())
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                    },
                 )),
         )
 }
@@ -549,11 +644,8 @@ pub fn overview(
                 .child(macbook_photo(106.0))
                 .child(usb_c_cable(
                     move || {
-                        let m = model.get().adapter_mode;
-                        if m.is_remote() {
-                            "USB 遥控".into()
-                        } else if m.is_gamepad() {
-                            "USB 手柄".into()
+                        if model.get().adapter_mode.is_connected() {
+                            "USB 已连接".into()
                         } else {
                             "未插入".into()
                         }
@@ -1306,7 +1398,6 @@ pub(crate) fn asr_settings(
     let voxt_dict = dictation.clone();
     let grid_dict = dictation.clone();
     let custom_dict = dictation.clone();
-    let lang_dict = dictation.clone();
     let modal_dict = dictation.clone();
 
     view()
@@ -1439,7 +1530,6 @@ pub(crate) fn asr_settings(
                     move || {
                         let custom_p = asr::provider_by_id(asr::CUSTOM_ID);
                         let custom_dict = custom_dict.clone();
-                        let lang_dict = lang_dict.clone();
                         let test_pending = test_pending.clone();
                         view()
                             .gap_3()
@@ -1458,51 +1548,7 @@ pub(crate) fn asr_settings(
                                         custom_dict,
                                         open_editor,
                                     ))
-                                    .child(
-                                        // Recognition language card paired alongside Custom card
-                                        view()
-                                            .flex_1()
-                                            .p_3()
-                                            .gap_2()
-                                            .rounded_lg()
-                                            .bg(rgb(0xffffff))
-                                            .border_1()
-                                            .border_color(rgb(0xdde8e4))
-                                            .child(
-                                                view()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .child(
-                                                        text("识别语言")
-                                                            .text_size(px(13.0))
-                                                            .font_weight(FontWeight::SEMIBOLD),
-                                                    )
-                                                    .child(
-                                                        text("远程服务生效")
-                                                            .text_size(px(11.0))
-                                                            .text_color(rgb(MUTED)),
-                                                    ),
-                                            )
-                                            .child(
-                                                input()
-                                                    .value(move || language.get())
-                                                    .placeholder("留空自动识别（如 zh / en）")
-                                                    .on_change(move |value: &str| {
-                                                        language.set(value.to_owned());
-                                                        lang_dict.language(value.to_owned());
-                                                        let _ = Storage::set_item(
-                                                            "asr.language",
-                                                            value.trim(),
-                                                        );
-                                                    })
-                                                    .h(px(32.0))
-                                                    .px_2()
-                                                    .rounded_md()
-                                                    .border(px(1.0))
-                                                    .border_color(rgb(RULE)),
-                                            ),
-                                    ),
+                                    .child(view().flex_1()),
                             )
                             .child(
                                 // Recent WAV recording diagnostic strip
@@ -2436,6 +2482,18 @@ fn voxtmini_section(
     _dictation: Dictation,
 ) -> impl IntoElement {
     view()
+}
+
+pub(crate) fn update_icon() -> impl IntoElement {
+    let drawing = Painter::new()
+        .stroke_style(rgb(MUTED))
+        .line_width(1.4)
+        .begin_path()
+        .arc(7.0, 7.0, px(4.6), 0.3, 5.2)
+        .move_to(8.8, 1.8)
+        .line_to(11.2, 2.8)
+        .line_to(9.8, 5.2);
+    canvas(drawing.stroke()).w(px(14.0)).h(px(14.0)).flex_none()
 }
 
 pub(crate) fn nav_icon(index: usize, selected: bool) -> impl IntoElement {

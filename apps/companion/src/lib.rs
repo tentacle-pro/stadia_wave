@@ -12,7 +12,7 @@ mod statistics;
 mod voxtmini;
 
 use base64::Engine;
-use nsh_base::button;
+use nsh_base::{button, tooltip};
 use nsh_core::desktop::{
     TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind, WindowPosition,
 };
@@ -134,8 +134,7 @@ pub fn App() -> impl IntoElement {
     let language = signal(
         std::env::var("WAVE_ASR_LANGUAGE")
             .ok()
-            .or_else(|| Storage::get_item("asr.language"))
-            .unwrap_or_else(|| "zh".into()),
+            .unwrap_or_default(),
     );
     let dictation = dictation::Dictation::start(
         asr::Target {
@@ -418,10 +417,26 @@ pub fn App() -> impl IntoElement {
                                             }
                                         })
                                         .child(
-                                            pages::control()
-                                                .px_2()
-                                                .py_1()
-                                                .child(text("检查更新").text_size(px(10.5))),
+                                            view()
+                                                .w(px(24.0))
+                                                .h(px(24.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_md()
+                                                .bg(rgb(0xd7e8e3))
+                                                .tooltip(
+                                                    tooltip().delay(180.0).child(
+                                                        view()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .bg(rgb(0x1f2d2a))
+                                                            .text_color(rgb(0xf4f8f7))
+                                                            .text_size(px(11.5))
+                                                            .child(text("检查更新")),
+                                                    ),
+                                                )
+                                                .child(pages::update_icon()),
                                         ),
                                 ),
                         ),
