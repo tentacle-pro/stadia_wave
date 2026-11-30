@@ -490,6 +490,15 @@ static uint8_t const s_ms_os_compat_id_xusb10[64] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 
+static uint8_t build_live_status_flags(uint8_t base_flags)
+{
+    uint8_t flags = base_flags & (1U << 1); // preserve headset_plugged
+    if (display_rpc_is_ready()) flags |= (1U << 0);
+    if (display_rpc_is_mic_active()) flags |= (1U << 2);
+    if (game_session_is_connected()) flags |= (1U << 4);
+    return flags;
+}
+
 static void trigger_remote_switch(bool enter_remote)
 {
     if (s_mode_switch_pending) return;
@@ -532,10 +541,14 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
             status_buf[4] = 0x01;
             status_buf[5] = (uint8_t)usb_descriptors_get_mode();
             status_buf[6] = (uint8_t)s_last_gamepad_mode;
+            uint8_t base_flags = 0;
+            uint8_t batt = 0xFF;
             portENTER_CRITICAL(&s_lock);
-            status_buf[7] = s_remote_report.flags;
-            status_buf[8] = s_remote_report.battery_pct;
+            base_flags = s_remote_report.flags;
+            batt = s_remote_report.battery_pct;
             portEXIT_CRITICAL(&s_lock);
+            status_buf[7] = build_live_status_flags(base_flags);
+            status_buf[8] = batt;
             return tud_control_xfer(rhport, request, status_buf, sizeof(status_buf));
         }
     }
@@ -628,10 +641,14 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
         buffer[4] = 0x01; // proto_ver
         buffer[5] = (uint8_t)usb_descriptors_get_mode();
         buffer[6] = (uint8_t)s_last_gamepad_mode;
+        uint8_t base_flags = 0;
+        uint8_t batt = 0xFF;
         portENTER_CRITICAL(&s_lock);
-        buffer[7] = s_remote_report.flags;
-        buffer[8] = s_remote_report.battery_pct;
+        base_flags = s_remote_report.flags;
+        batt = s_remote_report.battery_pct;
         portEXIT_CRITICAL(&s_lock);
+        buffer[7] = build_live_status_flags(base_flags);
+        buffer[8] = batt;
         return 63;
     }
     return 0;
@@ -1086,11 +1103,7 @@ static void usb_hid_task(void *arg)
                 rout = s_remote_report;
                 portEXIT_CRITICAL(&s_lock);
                 rout.seq = seq++;
-                uint8_t flags = rout.flags & (1U << 1); // preserve headset_plugged
-                if (display_rpc_is_ready()) flags |= (1U << 0);
-                if (display_rpc_is_mic_active()) flags |= (1U << 2);
-                if (game_session_is_connected()) flags |= (1U << 4);
-                rout.flags = flags;
+                rout.flags = build_live_status_flags(rout.flags);
                 rout.gamepad_mode = (uint8_t)s_last_gamepad_mode;
                 if (tud_hid_report(0x10, &rout, sizeof(rout))) {
                     sent_5s++;
