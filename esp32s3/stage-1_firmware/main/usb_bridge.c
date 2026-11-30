@@ -551,6 +551,11 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
             status_buf[8] = batt;
             return tud_control_xfer(rhport, request, status_buf, sizeof(status_buf));
         }
+        // Windows Companion BLE provisioning trigger on WinUSB Interface 5: bRequest=0x57, wValue=0x0003
+        if (request->bRequest == 0x57 && request->wValue == 0x0003) {
+            s_ble_prov_pending = true;
+            return tud_control_status(rhport, request);
+        }
     }
     return false;
 }

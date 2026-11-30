@@ -225,49 +225,144 @@ fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
     })
 }
 
-/// Low-frequency (1Hz) non-intrusive telemetry read while in Gamepad mode:
-/// - DS4 mode: HID Feature Report `0xF0`
-/// - Windows XInput mode: WinUSB Interface 5 Vendor Control IN `bRequest=0x57, wValue=0x0002`
-pub fn read_gamepad_telemetry(api: &mut HidApi, mode: AdapterMode) -> Option<GamepadTelemetry> {
-    match mode {
-        AdapterMode::GamepadDs4 => {
-            let info = api.device_list().find(|info| is_stadiawave_ds4(info))?;
-            let dev = info.open_device(api).ok()?;
-            let mut buf = [0u8; 64];
-            buf[0] = REPORT_ID_FEATURE_CTRL;
-            let n = dev.get_feature_report(&mut buf).ok()?;
-            if n < 10 {
-                return None;
+/// Persistent handle to a StadiaWave adapter in Gamepad mode (DS4 or XInput).
+/// Keeping a single handle open avoids repeatedly opening/closing `IOHIDDevice`
+/// on macOS while 100Hz DS4 input reports are in flight.
+pub enum GamepadConnection {
+    Ds4(HidDevice),
+    XInput(nusb::Interface),
+}
+
+impl GamepadConnection {
+    pub fn open(api: &mut HidApi, mode: AdapterMode) -> Result<Option<Self>> {
+        match mode {
+            AdapterMode::GamepadDs4 => {
+                let _ = api.refresh_devices();
+                for info in api.device_list() {
+                    if is_stadiawave_ds4(info) {
+                        let dev = info
+                            .open_device(api)
+                            .context("打开 StadiaWave DS4 设备失败")?;
+                        return Ok(Some(Self::Ds4(dev)));
+                    }
+                }
+                Ok(None)
             }
-            // hidapi preserves Report ID at buf[0]
-            let payload = if buf[0] == REPORT_ID_FEATURE_CTRL {
-                &buf[1..n]
-            } else {
-                &buf[..n]
-            };
-            parse_status_payload(payload)
+            AdapterMode::GamepadXInput => {
+                for info in nusb::list_devices().context("枚举 USB 设备失败")? {
+                    if info.vendor_id() == VID_STADIAWAVE && info.product_id() == PID_XINPUT {
+                        let dev = info.open().context("打开 XInput 适配器失败")?;
+                        let itf = dev
+                            .claim_interface(5)
+                            .context("声明 WinUSB 控制接口 (MI_05) 失败")?;
+                        return Ok(Some(Self::XInput(itf)));
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
         }
-        AdapterMode::GamepadXInput => {
-            let info = nusb::list_devices()
-                .ok()?
-                .find(|d| d.vendor_id() == VID_STADIAWAVE && d.product_id() == PID_XINPUT)?;
-            let dev = info.open().ok()?;
-            let itf = dev.claim_interface(5).ok()?;
-            let ctrl = nusb::transfer::Control {
-                control_type: nusb::transfer::ControlType::Vendor,
-                recipient: nusb::transfer::Recipient::Interface,
-                request: 0x57,
-                value: 0x0002,
-                index: 5,
-            };
-            let mut buf = [0u8; 16];
-            let n = itf
-                .control_in_blocking(ctrl, &mut buf, Duration::from_millis(500))
-                .ok()?;
-            parse_status_payload(&buf[..n])
-        }
-        _ => None,
     }
+
+    pub fn mode(&self) -> AdapterMode {
+        match self {
+            Self::Ds4(_) => AdapterMode::GamepadDs4,
+            Self::XInput(_) => AdapterMode::GamepadXInput,
+        }
+    }
+
+    pub fn read_telemetry(&self) -> Result<GamepadTelemetry> {
+        match self {
+            Self::Ds4(dev) => {
+                let mut buf = [0u8; 64];
+                buf[0] = REPORT_ID_FEATURE_CTRL;
+                let n = dev
+                    .get_feature_report(&mut buf)
+                    .context("读取 DS4 Feature 0xF0 遥测失败")?;
+                if n < 10 {
+                    bail!("Feature 0xF0 响应长度不足 ({n})");
+                }
+                let payload = if buf[0] == REPORT_ID_FEATURE_CTRL {
+                    &buf[1..n]
+                } else {
+                    &buf[..n]
+                };
+                parse_status_payload(payload).context("解析 Feature 0xF0 遥测失败")
+            }
+            Self::XInput(itf) => {
+                let ctrl = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Vendor,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0x57,
+                    value: 0x0002,
+                    index: 5,
+                };
+                let mut buf = [0u8; 16];
+                let n = itf
+                    .control_in_blocking(ctrl, &mut buf, Duration::from_millis(500))
+                    .context("读取 WinUSB 0x57/0x02 遥测失败")?;
+                parse_status_payload(&buf[..n]).context("解析 WinUSB 遥测失败")
+            }
+        }
+    }
+
+    pub fn trigger_ble_prov(&self) -> Result<()> {
+        match self {
+            Self::Ds4(dev) => {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_BLE_PROV, &[]);
+                dev.send_feature_report(&rep)
+                    .context("发送 DS4 Feature 0xF0 BLE 配网指令失败")?;
+                Ok(())
+            }
+            Self::XInput(itf) => {
+                let ctrl = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Vendor,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0x57,
+                    value: 0x0003,
+                    index: 5,
+                };
+                itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
+                    .context("发送 WinUSB BLE 配网控制传输 (0x57/0x03) 失败")?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn send_enter_remote(&self) -> Result<()> {
+        match self {
+            Self::Ds4(dev) => {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_ENTER_REMOTE, &[]);
+                dev.send_feature_report(&rep)
+                    .context("发送 DS4 Feature 0xF0 唤切指令失败")?;
+                Ok(())
+            }
+            Self::XInput(itf) => {
+                let ctrl = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Vendor,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0x57,
+                    value: 0x0001,
+                    index: 5,
+                };
+                itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
+                    .context("发送 WinUSB 唤切控制传输 (0x57) 失败")?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Wait up to 5s for the Remote HID device (`1209:57A2`) to enumerate after a wake command.
+pub fn wait_for_remote_mode(api: &mut HidApi) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(120));
+        if detect_mode(api) == AdapterMode::Remote {
+            return Ok(());
+        }
+    }
+    bail!("已发送切换指令，但等待遥控模式设备 (1209:57A2) 重枚举超时。")
 }
 
 /// Wake a StadiaWave adapter from DS4 or XInput Gamepad mode into Remote HID (`1209:57A2`).

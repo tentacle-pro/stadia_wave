@@ -466,7 +466,6 @@ pub fn overview(
     let cmd_rumble = commands.clone();
     let cmd_to_gamepad = commands.clone();
     let cmd_to_remote = commands.clone();
-    let cmd_wizard_remote = commands.clone();
     let cmd_ble = commands;
     view()
         .flex_1()
@@ -1061,7 +1060,6 @@ pub fn overview(
             move || ble_wizard.get(),
             move || {
                 let cmd_ble = cmd_ble.clone();
-                let cmd_remote = cmd_wizard_remote.clone();
                 dialog().on_cancel(move || ble_wizard.set(false)).child(
                     view()
                         .flex_1()
@@ -1119,34 +1117,16 @@ pub fn overview(
                                         ),
                                 )
                                 .child(when(
-                                    move || !is_remote(),
+                                    move || !adapter_present(),
                                     move || {
-                                        let cmd_remote = cmd_remote.clone();
                                         view()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_between()
                                             .p_2()
                                             .rounded_md()
                                             .bg(rgb(0xf4f8f7))
                                             .child(
-                                                text("当前处于手柄模式，触发配网需先切入遥控模式")
+                                                text("未检测到 StadiaWave USB 适配器，请先插入电脑 USB 口。")
                                                     .text_size(px(11.5))
                                                     .text_color(rgb(MUTED)),
-                                            )
-                                            .child(
-                                                button()
-                                                    .disabled(move || !adapter_present())
-                                                    .on_press(move || {
-                                                        let _ = cmd_remote
-                                                            .send(Command::SwitchToRemote);
-                                                    })
-                                                    .child(
-                                                        control().child(
-                                                            text("切换至遥控模式")
-                                                                .text_size(px(11.5)),
-                                                        ),
-                                                    ),
                                             )
                                     },
                                 ))
@@ -1167,7 +1147,7 @@ pub fn overview(
                                         )
                                         .child(
                                             button()
-                                                .disabled(move || !is_remote())
+                                                .disabled(move || !adapter_present())
                                                 .on_press(move || {
                                                     let _ = cmd_ble.send(Command::TriggerBleProv);
                                                     ble_wizard.set(false);
@@ -1178,7 +1158,7 @@ pub fn overview(
                                                         .py_1()
                                                         .rounded_md()
                                                         .bg(move || {
-                                                            rgb(if is_remote() {
+                                                            rgb(if adapter_present() {
                                                                 MINT
                                                             } else {
                                                                 0xc5d3ce

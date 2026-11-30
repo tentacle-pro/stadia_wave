@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use directories::ProjectDirs;
 use tokio::sync::mpsc;
 use uuid::Uuid;
-use wave_adapter::{AdapterMode, HidApi, RemoteConnection, audio::ActiveRecording, diff_buttons};
+use wave_adapter::{
+    AdapterMode, GamepadConnection, HidApi, RemoteConnection, audio::ActiveRecording, diff_buttons,
+};
 use wave_protocol::{ControllerState, HardwareState};
 
 use crate::dictation::Dictation;
@@ -149,6 +151,7 @@ fn run_usb_worker(
     };
 
     let mut conn: Option<RemoteConnection> = None;
+    let mut gp_conn: Option<GamepadConnection> = None;
     let mut prev_buttons: u32 = 0;
     let mut active_rec: Option<(String, ActiveRecording)> = None;
     let mut voxtmini_rec_id: Option<String> = None;
@@ -170,7 +173,14 @@ fn run_usb_worker(
                         s.command_result.clear();
                         s.status = "正在切换至遥控模式…".into();
                     }
-                    match wave_adapter::enter_remote_mode(&mut api) {
+                    let switch_res = if let Some(gp) = gp_conn.take() {
+                        let sent = gp.send_enter_remote();
+                        drop(gp);
+                        sent.and_then(|()| wave_adapter::wait_for_remote_mode(&mut api))
+                    } else {
+                        wave_adapter::enter_remote_mode(&mut api)
+                    };
+                    match switch_res {
                         Ok(()) => match RemoteConnection::open(&mut api) {
                             Ok(Some(remote)) => {
                                 conn = Some(remote);
@@ -251,15 +261,30 @@ fn run_usb_worker(
                     }
                 }
                 Command::TriggerBleProv => {
-                    if let Some(remote) = &conn {
-                        let msg = match remote.trigger_ble_prov() {
-                            Ok(()) => "已触发适配器 BLE 配网广播".into(),
-                            Err(err) => format!("触发 BLE 配网失败：{err:#}"),
-                        };
-                        state.lock().unwrap().command_result = msg;
-                    }
+                    let res = if let Some(remote) = &conn {
+                        remote.trigger_ble_prov()
+                    } else if let Some(gp) = &gp_conn {
+                        gp.trigger_ble_prov()
+                    } else {
+                        let mode = wave_adapter::detect_mode(&mut api);
+                        match GamepadConnection::open(&mut api, mode) {
+                            Ok(Some(gp)) => {
+                                let r = gp.trigger_ble_prov();
+                                gp_conn = Some(gp);
+                                r
+                            }
+                            Ok(None) => Err(anyhow::anyhow!("未检测到 StadiaWave USB 适配器")),
+                            Err(err) => Err(err),
+                        }
+                    };
+                    let msg = match res {
+                        Ok(()) => "已触发适配器 BLE 配网广播".into(),
+                        Err(err) => format!("触发 BLE 配网失败：{err:#}"),
+                    };
+                    state.lock().unwrap().command_result = msg;
                 }
                 Command::Shutdown(ack) => {
+                    drop(gp_conn.take());
                     if let Some((rec_id, rec)) = active_rec.take() {
                         drop(rec);
                         if let Some(d) = &dictation {
@@ -556,6 +581,7 @@ fn run_usb_worker(
             last_poll = Instant::now();
             let mode = wave_adapter::detect_mode(&mut api);
             if mode == AdapterMode::Remote {
+                gp_conn = None;
                 // Adapter is already in Remote mode (e.g. Companion restarted) -> attach automatically
                 if let Ok(Some(remote)) = RemoteConnection::open(&mut api) {
                     conn = Some(remote);
@@ -569,6 +595,9 @@ fn run_usb_worker(
                     s.status = status_for_mode(AdapterMode::Remote, false);
                     continue;
                 }
+            }
+            if !mode.is_gamepad() || gp_conn.as_ref().is_some_and(|g| g.mode() != mode) {
+                gp_conn = None;
             }
             let mut s = state.lock().unwrap();
             if s.adapter_mode != mode {
@@ -585,34 +614,47 @@ fn run_usb_worker(
 
             if mode.is_gamepad() && last_gp_tel.elapsed() >= Duration::from_secs(1) {
                 last_gp_tel = Instant::now();
-                if let Some(tel) = wave_adapter::read_gamepad_telemetry(&mut api, mode) {
-                    let mut s = state.lock().unwrap();
-                    s.headset = tel.headset;
-                    s.mic_on = tel.mic_on;
-                    s.charging = tel.charging;
-                    s.hardware = HardwareState {
-                        running: true,
-                        version: Some("USB Gamepad".into()),
-                        message: if tel.ready {
-                            "手柄已通过无线连接".into()
-                        } else {
-                            "等待手柄连接".into()
-                        },
-                        controllers: if tel.ready {
-                            vec![ControllerState {
-                                id: CONTROLLER_ID.into(),
-                                ready: true,
-                                battery_percent: tel.battery_percent,
-                                rumble_ready: tel.rumble_ready,
-                                held: vec![],
-                                device_id: Some("Stadia Wireless".into()),
-                                ip: None,
-                            }]
-                        } else {
-                            vec![]
-                        },
-                        network_blocked: false,
-                    };
+                if gp_conn.is_none() {
+                    if let Ok(Some(gp)) = GamepadConnection::open(&mut api, mode) {
+                        gp_conn = Some(gp);
+                    }
+                }
+                if let Some(gp) = &gp_conn {
+                    match gp.read_telemetry() {
+                        Ok(tel) => {
+                            let mut s = state.lock().unwrap();
+                            s.headset = tel.headset;
+                            s.mic_on = tel.mic_on;
+                            s.charging = tel.charging;
+                            s.hardware = HardwareState {
+                                running: true,
+                                version: Some("USB Gamepad".into()),
+                                message: if tel.ready {
+                                    "手柄已通过无线连接".into()
+                                } else {
+                                    "等待手柄连接".into()
+                                },
+                                controllers: if tel.ready {
+                                    vec![ControllerState {
+                                        id: CONTROLLER_ID.into(),
+                                        ready: true,
+                                        battery_percent: tel.battery_percent,
+                                        rumble_ready: tel.rumble_ready,
+                                        held: vec![],
+                                        device_id: Some("Stadia Wireless".into()),
+                                        ip: None,
+                                    }]
+                                } else {
+                                    vec![]
+                                },
+                                network_blocked: false,
+                            };
+                        }
+                        Err(_) => {
+                            // Device may have unplugged or switched; drop handle so next poll re-opens cleanly
+                            gp_conn = None;
+                        }
+                    }
                 }
             }
         }
