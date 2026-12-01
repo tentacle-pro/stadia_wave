@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StadiaWave 接收器 · 网页刷机工具</title>
+  <title>StadiaWave Adapter · Web Flasher</title>
   <script
     type="module"
     src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
@@ -37,7 +37,7 @@
     }
     .card {
       width: 100%;
-      max-width: 580px;
+      max-width: 600px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 16px;
@@ -50,6 +50,12 @@
       justify-content: space-between;
       gap: 12px;
       margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
     }
     h1 {
       margin: 0;
@@ -67,6 +73,29 @@
       font-size: 12px;
       font-weight: 600;
       white-space: nowrap;
+    }
+    .lang-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px;
+      background: #f8fbfa;
+    }
+    .lang-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .lang-btn.active {
+      background: var(--mint);
+      color: #ffffff;
     }
     .subtitle {
       margin: 0 0 18px;
@@ -151,56 +180,146 @@
 <body>
   <main class="card">
     <div class="header">
-      <h1>StadiaWave 接收器网页刷机</h1>
-      <span class="badge" id="fw-version">加载版本中…</span>
+      <h1 id="title">StadiaWave Adapter Web Flasher</h1>
+      <div class="header-right">
+        <span class="badge" id="fw-version">Loading…</span>
+        <div class="lang-switch" role="group" aria-label="Language switch">
+          <button type="button" class="lang-btn active" id="btn-en" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" id="btn-zh" data-lang="zh">中文</button>
+        </div>
+      </div>
     </div>
-    <p class="subtitle">
-      适用于 ESP32-S3-N16R8 无线接收器的首次烧录、版本升级与救砖恢复，无需安装任何本地工具链。
+
+    <p class="subtitle" id="subtitle">
+      Flash or recover your ESP32-S3-N16R8 wireless adapter directly from the browser — no local toolchain required.
     </p>
 
-    <div class="warn" id="no-serial-warn">
-      当前浏览器不支持 Web Serial API。请使用桌面版 <strong>Google Chrome</strong>、<strong>Microsoft Edge</strong> 或 <strong>Opera</strong> 打开此页面。
-    </div>
+    <div class="warn" id="no-serial-warn"></div>
 
-    <div class="notice">
-      ✓ <strong>保留现有配置</strong>：本页面仅写入 Bootloader、分区表与主程序，不会擦除 NVS 分区，原有的 Wi-Fi 密码与手柄配对数据均会完整保留。
-    </div>
+    <div class="notice" id="nvs-notice"></div>
 
     <section class="steps">
-      <h2>刷机步骤（适配带外壳接收器）</h2>
-      <ol>
-        <li>先拔掉接收器，<strong>按住外壳上的 BLE 配网键（内部即 BOOT 键）不放</strong>。</li>
-        <li>保持按住并<strong>将接收器插入电脑 USB 口</strong>，插稳后即可松开按键（此时已进入 ROM 下载模式）。</li>
-        <li>点击下方 <strong>「连接并刷写固件」</strong>，在浏览器弹窗中选择 <code>USB JTAG/serial debug unit</code> 或串口设备并确认。</li>
-        <li>提示刷写完成后，<strong>重新插拔一次接收器</strong>即可启动新固件。</li>
-      </ol>
+      <h2 id="steps-title">Flashing Instructions</h2>
+      <ol id="steps-list"></ol>
     </section>
 
     <div class="actions">
       <esp-web-install-button manifest="./esp-web-manifest.json">
-        <button slot="activate" class="flash-btn">连接并刷写固件</button>
-        <span slot="unsupported">当前浏览器不支持 Web Serial，请改用 Chrome / Edge。</span>
-        <span slot="not-allowed">需要在 HTTPS 或 localhost 环境下运行。</span>
+        <button slot="activate" class="flash-btn" id="flash-btn">Connect &amp; Flash</button>
+        <span slot="unsupported" id="slot-unsupported">Web Serial is not supported in this browser. Please use Chrome or Edge.</span>
+        <span slot="not-allowed" id="slot-not-allowed">Web Serial requires HTTPS or localhost.</span>
       </esp-web-install-button>
 
       <div class="links">
-        <a href="https://github.com/tentacle-pro/stadia_wave/releases" target="_blank" rel="noreferrer">查看历史固件与 Changelog ↗</a>
+        <a id="releases-link" href="https://github.com/tentacle-pro/stadia_wave/releases" target="_blank" rel="noreferrer">
+          Releases &amp; Changelog ↗
+        </a>
       </div>
     </div>
   </main>
 
   <script>
+    const I18N = {
+      en: {
+        htmlLang: "en",
+        docTitle: "StadiaWave Adapter · Web Flasher",
+        title: "StadiaWave Adapter Web Flasher",
+        versionLoading: "Loading…",
+        versionPrefix: "Firmware v",
+        subtitle: "Flash or recover your ESP32-S3-N16R8 wireless adapter directly from the browser — no local toolchain required.",
+        noSerial: 'This browser does not support the Web Serial API. Please open this page in desktop <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Opera</strong>.',
+        nvsNotice: '✓ <strong>Settings Preserved</strong>: Only the bootloader, partition table, and app firmware are written. Your NVS partition (Wi-Fi password &amp; controller pairing data) remains intact.',
+        stepsTitle: "Flashing Instructions",
+        steps: [
+          'Unplug the adapter, then <strong>press and hold the BLE pairing button (BOOT)</strong>.',
+          'While holding the button, <strong>plug the adapter into your computer\'s USB port</strong>, then release the button to enter ROM download mode.',
+          'Click <strong>"Connect &amp; Flash"</strong> below and select <code>USB JTAG/serial debug unit</code> (or the serial port) in the browser prompt.',
+          'Once flashing completes, <strong>unplug and replug the adapter</strong> to boot into the new firmware.'
+        ],
+        flashBtn: "Connect & Flash",
+        unsupported: "Web Serial is not supported in this browser. Please use Chrome or Edge.",
+        notAllowed: "Web Serial requires HTTPS or localhost.",
+        releasesLink: "Releases & Changelog ↗"
+      },
+      zh: {
+        htmlLang: "zh-CN",
+        docTitle: "StadiaWave 接收器 · 网页刷机工具",
+        title: "StadiaWave 接收器网页刷机",
+        versionLoading: "加载版本中…",
+        versionPrefix: "当前固件 v",
+        subtitle: "适用于 ESP32-S3-N16R8 无线接收器的首次烧录、版本升级与救砖恢复，无需安装任何本地工具链。",
+        noSerial: '当前浏览器不支持 Web Serial API。请使用桌面版 <strong>Google Chrome</strong>、<strong>Microsoft Edge</strong> 或 <strong>Opera</strong> 打开此页面。',
+        nvsNotice: '✓ <strong>保留现有配置</strong>：本页面仅写入 Bootloader、分区表与主程序，不会擦除 NVS 分区，原有的 Wi-Fi 密码与手柄配对数据均会完整保留。',
+        stepsTitle: "刷机步骤（适配带外壳接收器）",
+        steps: [
+          '先拔掉接收器，<strong>按住外壳上的 BLE 配网键（内部即 BOOT 键）不放</strong>。',
+          '保持按住并<strong>将接收器插入电脑 USB 口</strong>，插稳后即可松开按键（此时已进入 ROM 下载模式）。',
+          '点击下方 <strong>「连接并刷写固件」</strong>，在浏览器弹窗中选择 <code>USB JTAG/serial debug unit</code> 或串口设备并确认。',
+          '提示刷写完成后，<strong>重新插拔一次接收器</strong>即可启动新固件。'
+        ],
+        flashBtn: "连接并刷写固件",
+        unsupported: "当前浏览器不支持 Web Serial，请改用 Chrome / Edge。",
+        notAllowed: "需要在 HTTPS 或 localhost 环境下运行。",
+        releasesLink: "查看历史固件与 Changelog ↗"
+      }
+    };
+
+    let currentLang = localStorage.getItem("stadiawave_flasher_lang") === "zh" ? "zh" : "en";
+    let loadedVersion = null;
+
+    function renderVersionBadge() {
+      const t = I18N[currentLang];
+      const el = document.getElementById("fw-version");
+      if (loadedVersion === null) {
+        el.textContent = t.versionLoading;
+      } else if (loadedVersion === "") {
+        el.textContent = "ESP32-S3";
+      } else {
+        el.textContent = t.versionPrefix + loadedVersion;
+      }
+    }
+
+    function applyLang(lang) {
+      currentLang = lang === "zh" ? "zh" : "en";
+      localStorage.setItem("stadiawave_flasher_lang", currentLang);
+      const t = I18N[currentLang];
+
+      document.documentElement.lang = t.htmlLang;
+      document.title = t.docTitle;
+      document.getElementById("title").textContent = t.title;
+      document.getElementById("subtitle").textContent = t.subtitle;
+      document.getElementById("no-serial-warn").innerHTML = t.noSerial;
+      document.getElementById("nvs-notice").innerHTML = t.nvsNotice;
+      document.getElementById("steps-title").textContent = t.stepsTitle;
+      document.getElementById("steps-list").innerHTML = t.steps.map((s) => `<li>${s}</li>`).join("");
+      document.getElementById("flash-btn").textContent = t.flashBtn;
+      document.getElementById("slot-unsupported").textContent = t.unsupported;
+      document.getElementById("slot-not-allowed").textContent = t.notAllowed;
+      document.getElementById("releases-link").textContent = t.releasesLink;
+
+      document.getElementById("btn-en").classList.toggle("active", currentLang === "en");
+      document.getElementById("btn-zh").classList.toggle("active", currentLang === "zh");
+      renderVersionBadge();
+    }
+
+    document.getElementById("btn-en").addEventListener("click", () => applyLang("en"));
+    document.getElementById("btn-zh").addEventListener("click", () => applyLang("zh"));
+
     if (!("serial" in navigator)) {
       document.getElementById("no-serial-warn").style.display = "block";
     }
+
+    applyLang(currentLang);
+
     fetch("./esp-web-manifest.json")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        const el = document.getElementById("fw-version");
-        el.textContent = data && data.version ? `当前固件 v${data.version}` : "ESP32-S3";
+        loadedVersion = data && data.version ? data.version : "";
+        renderVersionBadge();
       })
       .catch(() => {
-        document.getElementById("fw-version").textContent = "ESP32-S3";
+        loadedVersion = "";
+        renderVersionBadge();
       });
   </script>
 </body>
