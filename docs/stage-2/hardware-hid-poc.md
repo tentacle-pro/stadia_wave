@@ -1,6 +1,6 @@
 # Stage-2_PoC-2：ESP32-S3 硬件 HID 键鼠（去辅助功能权限）关键技术验证
 
-> **文档状态**：`已验证通过`（2026-12-01）  
+> **文档状态**：`已通过并正式合入主线`（2026-12-01）  
 > **关联看板**：[progress.md](./progress.md)  
 > **涉及范围**：`esp32s3/stage-1_firmware`（仅 Remote 模式）、`crates/adapter`、`apps/companion`
 
@@ -95,21 +95,22 @@ ESP32-S3 DWC2 OTG 最多支持 5 个 IN 端点（含 EP0）。在实测中发现
 
 - [x] **枚举与兼容性**：切入 Remote 模式后，macOS 正常识别 `StadiaWave Remote`（12 Mb/s）、纯 Vendor `0xFF00` 与独立 Keyboard+Mouse HID 接口，彻底绕过 `0xE00002E2` 拦截。
 - [x] **macOS 键盘设置助理观察**：仅首次切入 Remote 模式弹一次「键盘设置助理」，关闭后不影响使用；**第二次及后续切入不再弹出**。
-- [x] **零权限按键编排与摇杆鼠标手感**：关闭 macOS 辅助功能权限后遥控成功，摇杆鼠标手感明显改善；针对硬件滚轮（刻度制 vs 软件像素制）补充了 `36 px / detent` 亚刻度累加器，修正右摇杆滚动偏快问题。
+- [x] **零权限按键编排与摇杆鼠标手感**：关闭 macOS 辅助功能权限后遥控成功，摇杆鼠标手感顺滑；右摇杆硬件滚轮加入主轴锁定、换向清零、`40 px / detent` 亚刻度累加器与 `≥ 22ms` 均匀发包节拍，彻底消除按住 R2 减速键时的周期性往前窜跳。
 - [x] **双 UAC 2.0 音频并发稳定性**：Remote 模式下耳机播放与麦克风录音在 5 IN 端点满配下均工作正常。
-- [ ] **零权限语音转写上屏**（可随时复测）：按住 Assistant 说话 → 松手出草稿 → 按 `A` 粘贴，验证「写剪贴板 + ESP32 硬件 `Cmd+V`」。
-- [x] **退出恢复**：切回手柄模式与再次切入遥控模式切换正常。
+- [x] **零权限语音转写上屏**：按住 Assistant 说话 → 松手出草稿 → 按 `A` 粘贴（「写剪贴板 + ESP32 硬件 `Cmd+V`」）真机验证通过。
+- [x] **退出恢复与 UI 收尾**：切回手柄模式与再次切入遥控模式切换正常；已移除「概览」页冗余的「辅助功能权限」提示行，并同步修复 `StadiaWave.icns` 满幅正方形 Dock 图标灰边问题。
 
 ---
 
-## 4. 验证结果与结论
+## 4. 验证结果与最终结论（已落袋为安）
 
-### 4.1 真机结论（2026-12-01，已通过）
+### 4.1 真机结论（2026-12-01，全部通过并正式转正）
 
-1. **架构完全成立，达成「零 macOS 辅助功能权限」目标**：
-   - 通过 `macos_hid.rs` 精准 VID/PID 匹配 + 固件双 HID 接口物理隔离（Interface 0 纯 `0xFF00` + Interface 5 独立 `EP 0x84` Keyboard/Mouse），在不开启 macOS「辅助功能」和「输入监控」的前提下，完整跑通 DS4 → Remote 唤切、硬件键鼠控制与双 UAC 2.0 音频并发。
-2. **用户体验显著提升**：
-   - 摇杆鼠标走 macOS 原生 IOHID 管线，手感顺滑；
-   - macOS「新键盘向导」仅首次出现一次，关闭后再次切入遥控模式不再弹出；
-   - 右摇杆硬件滚轮通过 `HW_SCROLL_PIXELS_PER_DETENT = 36.0` 亚刻度累加器校准，保证常速与 R2 减速挡位均细腻可控。
-3. **后续可选项**：可将「概览」页权限状态文案升级为体现“硬件免权限就绪”，并同步更新 [esp32-modes-and-protocol.md](../esp32-modes-and-protocol.md) 与 [macos-permissions.md](../macos-permissions.md)。
+1. **架构完全成立，正式实现「零 macOS 辅助功能权限」**：
+   - 通过 `macos_hid.rs` 精准 VID/PID 匹配 + 固件双 HID 接口物理隔离（Interface 0 纯 `0xFF00` + Interface 5 独立 `EP 0x84` Keyboard/Mouse），在不开启 macOS「辅助功能」和「输入监控」的前提下，完整跑通 DS4 → Remote 唤切、硬件键鼠控制、语音转写硬件 `Cmd+V` 粘贴与双 UAC 2.0 音频并发。
+2. **手感与体验打磨到位**：
+   - 摇杆鼠标走 macOS 原生 IOHID 管线，手感顺滑且可穿透系统弹窗/特权界面；
+   - 右摇杆硬件滚轮通过主轴锁定 + `40 px/格` 亚刻度累加器 + `22ms` 最小间隔限流，常速与 R2 减速挡位均平稳无窜跳；
+   - macOS「新键盘向导」仅首次出现一次，关闭后再次切入遥控模式不再弹出。
+3. **同步收尾已完成**：
+   - 已移除「概览」页「辅助功能权限」提示行，并将 [macos-permissions.md](../macos-permissions.md)、[esp32-modes-and-protocol.md](../esp32-modes-and-protocol.md) 与 [progress.md](./progress.md) 全部同步更新。

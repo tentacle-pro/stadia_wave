@@ -11,7 +11,7 @@
 | 编号 | 范围 | 验证内容 | 状态 | 关键结论 / 阻塞点 |
 | :--- | :--- | :--- | :---: | :--- |
 | **Stage-2_PoC-1** | `stage-1_firmware` + `esp32s3/stage-2_PoC-1` (`hidapi` + `nusb`) | DS4/XInput → Remote (`1209:57A2`) 唤切、17 键全量上报（含 Assistant/Capture）、震动下行、麦控切换、切回 Gamepad、双 UAC 音频共存 | `已通过` | 真机一次测试通过：无感切入 `1209:57A2`、100Hz 17 键与遥测、震动/麦控下行、退出自动切回 Gamepad 全部正常 |
-| **Stage-2_PoC-2** | `stage-1_firmware` (Remote) + `crates/adapter` + `apps/companion` | Remote 模式双 HID 接口隔离（Interface 0 纯 Vendor `0xFF00` + Interface 5 `EP 0x84` Keyboard/Mouse），验证「去 macOS 辅助功能权限」与硬件级摇杆鼠标手感（详见 [hardware-hid-poc.md](./hardware-hid-poc.md)） | `已通过` | 零辅助功能权限遥控、双 UAC 2.0 耳机/麦克风并发与硬件鼠标手感全部真机通过；「新键盘向导」仅首次弹出一次；已补充 36px/格硬件滚轮亚刻度累加器校准右摇杆速度 |
+| **Stage-2_PoC-2** | `stage-1_firmware` (Remote) + `crates/adapter` + `apps/companion` | Remote 模式双 HID 接口隔离（Interface 0 纯 Vendor `0xFF00` + Interface 5 `EP 0x84` Keyboard/Mouse），验证「去 macOS 辅助功能权限」与硬件级摇杆鼠标手感（详见 [hardware-hid-poc.md](./hardware-hid-poc.md)） | `已通过并合入` | 全链路真机通过：零辅助功能权限遥控、双 UAC 2.0 并发、「新键盘向导」仅首次弹出一次；已完成右摇杆防窜调优、移除概览页权限提示并精简 `macos-permissions.md` |
 
 ---
 
@@ -30,6 +30,7 @@
 ## 3. 决策与变更日志
 
 - **2026-12-01**：
+  - 完成 **Stage-2_PoC-2（ESP32-S3 硬件 HID 键鼠 / 去 macOS 辅助功能权限）** 关键技术验证并正式合入（详见 [hardware-hid-poc.md](./hardware-hid-poc.md)）：固件 Remote 模式拆分为双 HID 接口隔离（Interface 0 纯 Vendor `0xFF00` + Interface 5 独立 `EP 0x84` 标准 Keyboard/Mouse，严守 5 IN 端点红线），`macos_hid.rs` 改为精准 VID/PID 匹配规避 `0xE00002E2`，`desktop.rs` 切为硬件键鼠转发与主轴锁定/均匀节拍滚轮；实测零辅助功能权限全链路通过，已移除概览页权限提示行、重写精简 [macos-permissions.md](../macos-permissions.md)，并重制满幅正方形 `StadiaWave.icns` 消除新版 macOS Dock 灰边，更新概览页长条形 Wasabi 配色适配器产品形象照。
   - 修复 macOS 打包许可证收集：当依赖升级到 `nsh-* 0.7.2`（上游 revision `0c29b5e`）与 `taffy 0.16.1`（revision `d0ab9cf`）后，这些 crate 不再自带许可证文件，`collect-macos-licenses.py` 因找不到文件而中止。已在 `scripts/macos-licenses/` 补充对应 revision 的上游 `LICENSE-APACHE` / `LICENSE` 并在 `sources.json` 按 revision 登记，`package-macos.sh` 的许可证收集阶段恢复通过。
   - 修复 NSH 0.7.2 升级后的启动闪退：window model v2 中应用根组件是**不可见 host**，主机不再自动显示窗口；原代码直接在根上渲染主界面，导致进程存活但「零窗口」，观感即闪退。已将主界面迁移为 `nsh_core::element::desktop::window().id("main").kind(Normal).content(...)`，关窗隐藏、Dock 可见性与托盘「打开 Wave Companion」（改用 `open_window`）等窗口钩子均移入 `content` 闭包内，并在每次 `content` 渲染时重新 clone 非 `Copy` 的图标/命令句柄。（首次跑通后已确认窗口正常出现）
 

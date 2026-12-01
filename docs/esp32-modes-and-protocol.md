@@ -33,9 +33,11 @@
 
 ---
 
-## 3. 模式二：`stadia_wave` USB 直传伴侣模式（Milestone 2）
+## 3. 模式二：`stadia_wave` USB 直传伴侣模式（Milestone 2，已实装）
 
-### 3.1 为什么需要隐藏标准 HID？
+> **实装说明（2026-12-01）**：早期草案曾设想使用 USB CDC 串口传输；在 ESP32-S3 DWC2 OTG 5 IN 端点红线与 macOS 零权限约束下，实际落地采用 **免驱双 HID 接口隔离（Interface 0 纯 Vendor `0xFF00` + Interface 5 独立 `EP 0x84` 物理 Keyboard/Mouse）+ 双 UAC 2.0 音频**（PID `1209:57A2`，不写 NVS），详见 [stage-2/plan.md](./stage-2/plan.md) 与 [stage-2/hardware-hid-poc.md](./stage-2/hardware-hid-poc.md)。其中下行 Report `0x20`（Magic `"SWAV"`）已支持 `0x01` 切入遥控、`0x02` 切回手柄、`0x03` 震动、`0x04` 麦控、`0x05` BLE 配网、`0x06` 硬件键盘报文、`0x07` 硬件鼠标报文。
+
+### 3.1 为什么需要隐藏标准游戏手柄 HID？
 当用户用 Stadia 手柄做 **vibe-coding 语音输入** 或 **桌面应用快捷键编排** 时，如果系统同时将其识别为标准游戏手柄，后台运行的 Steam、浏览器或游戏窗口会抢占或误响应按键。因此模式二下**必须关闭标准 HID 输出**，让所有按键与语音事件独占直达 `stadia_wave`。
 
 ### 3.2 动态切换机制（模式一 ↔ 模式二）
