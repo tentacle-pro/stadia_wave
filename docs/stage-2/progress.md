@@ -1,7 +1,7 @@
 # Stage 2 开发进度追踪看板（已结项）
 
 > **当前状态**：**Stage 2 已正式结项**，下一阶段进入 **Stage 2.5（[flasher-plan.md](./flasher-plan.md)）**。  
-> **锚定目标**：为 ESP32-S3 适配器新增 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0）**，并在 `StadiaWave Companion`（NSH `0.6.0`）中实现 USB 直连与「Gamepad ↔ Remote」一键切换，彻底取代 `Wave Bridge + Stadiacast`，无缝衔接按键编排与 Vibe Coding 语音工作流。  
+> **锚定目标**：为 ESP32-S3 适配器新增 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0）**，并在 `StadiaWave Companion`（NSH `0.7.2`）中实现 USB 直连与「Gamepad ↔ Remote」一键切换，彻底取代 `Wave Bridge + Stadiacast`，无缝衔接按键编排与 Vibe Coding 语音工作流。  
 > 详细技术方案见同目录 [plan.md](./plan.md)。
 
 ---
@@ -27,6 +27,10 @@
 ---
 
 ## 3. 决策与变更日志
+
+- **2026-12-01**：
+  - 修复 macOS 打包许可证收集：当依赖升级到 `nsh-* 0.7.2`（上游 revision `0c29b5e`）与 `taffy 0.16.1`（revision `d0ab9cf`）后，这些 crate 不再自带许可证文件，`collect-macos-licenses.py` 因找不到文件而中止。已在 `scripts/macos-licenses/` 补充对应 revision 的上游 `LICENSE-APACHE` / `LICENSE` 并在 `sources.json` 按 revision 登记，`package-macos.sh` 的许可证收集阶段恢复通过。
+  - 修复 NSH 0.7.2 升级后的启动闪退：window model v2 中应用根组件是**不可见 host**，主机不再自动显示窗口；原代码直接在根上渲染主界面，导致进程存活但「零窗口」，观感即闪退。已将主界面迁移为 `nsh_core::element::desktop::window().id("main").kind(Normal).content(...)`，关窗隐藏、Dock 可见性与托盘「打开 Wave Companion」（改用 `open_window`）等窗口钩子均移入 `content` 闭包内，并在每次 `content` 渲染时重新 clone 非 `Copy` 的图标/命令句柄。（首次跑通后已确认窗口正常出现）
 
 - **2026-11-30**：
   - 确立「三模式语音架构」：外部托管采麦（macOS 首选 **VoxtMini**，借助 `voxtmini-ctl` 复用其模型管理、词典与大模型纠错）、上传音频文件（全平台 OpenAI 兼容服务）、实时流式传输（二期按需扩展）。

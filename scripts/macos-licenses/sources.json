@@ -21,11 +21,17 @@
   "554163758e30d2f62f814096a6327937dcb4fe49": {
     "nsh-5541637-LICENSE-APACHE.txt": "https://github.com/longbridge/nsh/blob/554163758e30d2f62f814096a6327937dcb4fe49/LICENSE-APACHE"
   },
+  "0c29b5e3351128f489fe53bfb167160801707191": {
+    "nsh-0c29b5e-LICENSE-APACHE.txt": "https://github.com/longbridge/nsh/blob/0c29b5e3351128f489fe53bfb167160801707191/LICENSE-APACHE"
+  },
   "5f3ea5ba03395f2f2908e3587e01788cfdfd3555": {
     "rust-i18n-5f3ea5b-LICENSE.txt": "https://github.com/longbridge/rust-i18n/blob/5f3ea5ba03395f2f2908e3587e01788cfdfd3555/LICENSE"
   },
   "0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a": {
     "taffy-0064bd5-LICENSE.txt": "https://github.com/DioxusLabs/taffy/blob/0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a/LICENSE"
+  },
+  "d0ab9cf7344d702d2d24774d31e5237bde989c14": {
+    "taffy-d0ab9cf-LICENSE.txt": "https://github.com/DioxusLabs/taffy/blob/d0ab9cf7344d702d2d24774d31e5237bde989c14/LICENSE"
   },
   "0bb77cb3448100b8f560abf796014c8b85d75e23": {
     "wuff-0bb77cb-LICENSE.txt": "https://github.com/nicoburns/wuff/blob/0bb77cb3448100b8f560abf796014c8b85d75e23/LICENSE"

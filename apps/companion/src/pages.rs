@@ -46,7 +46,7 @@ fn controller(width: f32) -> impl IntoElement {
 }
 
 fn adapter_photo(width: f32) -> impl IntoElement {
-    adapter_image().w(px(width)).h(px(width * 194.0 / 380.0))
+    adapter_image().w(px(width)).h(px(width * 396.0 / 760.0))
 }
 
 fn macbook_photo(width: f32) -> impl IntoElement {

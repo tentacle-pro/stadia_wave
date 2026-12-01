@@ -2,9 +2,10 @@
 
 > 桌面端主应用（`wave-companion`），负责手柄接入、行为编排 UI、ASR 语音转写、草稿确认与系统级模拟输入（Vibe Coding 工作流）。
 
-## 1. UI 框架与多平台原则：NSH (`nsh.dev`, v0.6.0)
+## 1. UI 框架与多平台原则：NSH (`nsh.dev`, v0.7.2)
 
-- **框架锁定**：使用纯 Rust 跨平台 GUI 框架 **NSH (`nsh-core = "0.6.0"`, `nsh-base = "0.6.0"`)**，不使用 SwiftUI / Electron / Tauri。
+- **框架锁定**：使用纯 Rust 跨平台 GUI 框架 **NSH (`nsh-core = "0.7.2"`, `nsh-base = "0.7.2"`)**，不使用 SwiftUI / Electron / Tauri。
+- **Window model v2（0.7.x）**：应用根组件渲染的是不可见 host，主机不会显示窗口；主界面必须在根组件里用 `nsh_core::element::desktop::window().id("main").content(...)` 显式声明。窗口相关的 `current_window()`、`on_close_press`、`state()` 只能在 `content` 闭包内使用，否则 App 会出现「有进程、零窗口」的闪退假象。
 - **跨平台隔离规范**：
   - 业务状态、页面逻辑、编排配置、ASR 客户端与网络客户端必须保持纯 Rust 跨平台（macOS / Windows / Linux 可编译）。
   - macOS 专属 API（`nsh-platform-macos`、`objc2-*`、`CGEvent`、Keychain `apple-native`、`NSWorkspace`）**必须收敛在 `#[cfg(target_os = "macos")]` 边界内**（如 `desktop.rs`），严禁把 macOS 原生类型直接泄漏到跨平台页面或 `crates/` 中，为后续 Windows / Linux 多平台编译留出干净接口。

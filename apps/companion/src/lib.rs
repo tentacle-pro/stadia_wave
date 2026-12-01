@@ -20,7 +20,8 @@ use nsh_core::desktop::{
     TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind, WindowPosition,
 };
 use nsh_core::element::desktop::{
-    MenuItem, current_window, on_app_quit, quit, set_tray, tray, window as desktop_window,
+    MenuItem, current_window, on_app_quit, open_window, quit, set_tray, tray,
+    window as desktop_window,
 };
 use nsh_core::element::{ImageSrc, image};
 use nsh_core::prelude::*;
@@ -50,30 +51,16 @@ pub fn App() -> impl IntoElement {
     let mapping_dirty = signal(false);
     let mapping_notice = signal(String::new());
     let update_notice = signal(String::new());
-    let main_window = current_window();
-    let mut window_options = WindowAttributes::default();
-    window_options.close_on_press = Some(false);
+    let mut window_attributes = WindowAttributes::default();
+    window_attributes.close_on_press = Some(false);
     #[cfg(target_os = "macos")]
     {
         let mut title_bar = TitleBarOptions::default();
         title_bar.style = TitleBarStyle::Hidden;
         title_bar.height = Some(px(38.0));
         title_bar.controls_offset = Some(Point::new(px(14.0), px(12.0)));
-        window_options.title_bar = Some(title_bar);
+        window_attributes.title_bar = Some(title_bar);
     }
-    main_window.set(window_options);
-    let hide_window = main_window.clone();
-    main_window.on_close_press(move |_| hide_window.hide());
-    let dock_visible = computed({
-        let main_window = main_window.clone();
-        move || {
-            main_window
-                .state()
-                .is_none_or(|state| state.visible || state.minimized)
-        }
-    });
-    effect(move || desktop::set_dock_visible(dock_visible.get()));
-    let show_window = main_window.clone();
     let tray_png =
         base64::engine::general_purpose::STANDARD.encode(include_bytes!("../assets/menubar.png"));
     let wave_mark = ImageSrc::from(format!("data:image/png;base64,{tray_png}"));
@@ -81,7 +68,7 @@ pub fn App() -> impl IntoElement {
     set_tray(tray().icon(wave_mark.clone()).tooltip("Stadia Wave").menu([
         MenuItem::new("打开 Wave Companion").on_select(move || {
             desktop::set_dock_visible(true);
-            show_window.focus();
+            let _ = open_window(desktop_window().id("main"));
         }),
         MenuItem::new("退出 Stadia Wave").on_select(quit),
     ]));
@@ -134,11 +121,7 @@ pub fn App() -> impl IntoElement {
         let current = asr::provider_by_id(&provider.get());
         Storage::get_item(&asr::app_id_storage_key(current.id)).unwrap_or_default()
     });
-    let language = signal(
-        std::env::var("WAVE_ASR_LANGUAGE")
-            .ok()
-            .unwrap_or_default(),
-    );
+    let language = signal(std::env::var("WAVE_ASR_LANGUAGE").ok().unwrap_or_default());
     let dictation = dictation::Dictation::start(
         asr::Target {
             provider: provider.get(),
@@ -199,314 +182,361 @@ pub fn App() -> impl IntoElement {
         }
     });
     let adapter_commands = worker.commands.clone();
-    view()
-        .flex_1()
-        .bg(rgb(pages::SURFACE))
-        .text_color(rgb(pages::INK))
-        .child(
-            desktop_window()
-                .id("dictation-preview")
-                .kind(WindowKind::Panel)
-                .title("Stadia Wave")
-                .default_size(Size::new(px(560.0), px(230.0)))
-                .default_position(preview_position)
-                .attributes({
-                    let mut attributes = WindowAttributes::default();
-                    attributes.activate = Some(false);
-                    attributes.focusable = Some(false);
-                    attributes.resizable = Some(false);
-                    attributes.closable = Some(false);
-                    attributes
-                })
-                .open(move || {
-                    panel.get().is_some()
-                        || (model.get().recording.is_some()
-                            && provider.get() != asr::VOXTMINI_ID)
-                })
-                .content({
-                    let actions = dictation.clone();
-                    move || {
-                        let paste = actions.clone();
-                        let discard = actions.clone();
-                        let copy = actions.clone();
-                        let retry = actions.clone();
-                        view()
-                            .flex_1()
-                            .p_4()
-                            .gap_3()
-                            .bg(rgb(0xf7f9f6))
-                            .text_color(rgb(0x202b28))
-                            .child(
-                                text(move || match panel.get() {
-                                    Some((_, dictation::Phase::Ready, _)) => "A 粘贴 · B 丢弃",
-                                    Some((_, dictation::Phase::Error(_), _)) => {
-                                        "转写失败 · 可在主窗口重试"
-                                    }
-                                    Some(_) => "正在转写…",
-                                    None => "正在录音…",
-                                })
-                                .text_size(px(16.0)),
-                            )
-                            .child(
-                                scroll().h(px(92.0)).child(
-                                    text(move || match panel.get() {
-                                        Some((_, dictation::Phase::Error(error), _)) => error,
-                                        _ => draft_text.get(),
-                                    })
-                                    .text_size(px(18.0))
-                                    .text_color(rgb(0x202b28)),
-                                ),
-                            )
-                            .child(text(move || dictation_notice.get()).text_size(px(12.0)))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .gap_3()
-                                    .child(
-                                        button()
-                                            .p_2()
-                                            .on_press(move || {
-                                                if let Some((id, _, _)) = panel.get() {
-                                                    paste.confirm(&id);
-                                                }
-                                            })
-                                            .child(text("粘贴")),
-                                    )
-                                    .child(
-                                        button()
-                                            .p_2()
-                                            .on_press(move || {
-                                                if let Some((id, _, _)) = panel.get() {
-                                                    discard.discard(&id);
-                                                }
-                                            })
-                                            .child(text("丢弃")),
-                                    )
-                                    .child(
-                                        button()
-                                            .p_2()
-                                            .on_press(move || {
-                                                if let Some((id, _, _)) = panel.get() {
-                                                    copy.copy(&id);
-                                                }
-                                            })
-                                            .child(text("复制")),
-                                    )
-                                    .child(
-                                        button()
-                                            .p_2()
-                                            .on_press(move || {
-                                                if let Some((id, _, _)) = panel.get() {
-                                                    retry.retry(&id);
-                                                }
-                                            })
-                                            .child(text("重试转写")),
-                                    ),
-                            )
-                    }
-                }),
-        )
-        .child(
+    let main_title = std::env::var("WAVE_COMPANION_PROFILE")
+        .map(|profile| format!("Wave Companion · {profile}"))
+        .unwrap_or_else(|_| "Wave Companion".to_owned());
+    desktop_window()
+        .id("main")
+        .kind(WindowKind::Normal)
+        .title(main_title)
+        .default_size(Size::new(px(1020.0), px(520.0)))
+        .default_position(WindowPosition::Center)
+        .attributes(window_attributes)
+        .content(move || {
+            let window = current_window();
+            let hide_window = window.clone();
+            window.on_close_press(move |_| hide_window.hide());
+            let dock_visible = computed({
+                let window = window.clone();
+                move || {
+                    window
+                        .state()
+                        .is_none_or(|state| state.visible || state.minimized)
+                }
+            });
+            effect(move || desktop::set_dock_visible(dock_visible.get()));
+            // The content renders again whenever the window reopens, so the
+            // values the nested closures take by move are cloned each render.
+            let wave_mark = wave_mark.clone();
+            let adapter_commands = adapter_commands.clone();
+            let dictation = dictation.clone();
+            let about_mark = about_mark.clone();
             view()
-                .flex_row()
                 .flex_1()
+                .bg(rgb(pages::SURFACE))
+                .text_color(rgb(pages::INK))
                 .child(
-                    view()
-                        .w(px(150.0))
-                        .flex_none()
-                        .p_3()
-                        .pt_2()
-                        .gap_1()
-                        .bg(rgb(0xe4f1ee))
-                        .text_color(rgb(pages::INK))
-                        .child(
-                            // Draggable top strip so macOS traffic lights float cleanly on the sidebar
-                            view()
-                                .h(px(if cfg!(target_os = "macos") { 28.0 } else { 8.0 }))
-                                .w_full()
-                                .window_drag(true),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_start()
-                                .gap_2()
-                                .px_1()
-                                .pb_4()
-                                .window_drag(true)
-                                .child(
-                                    image(wave_mark)
-                                        .w(px(20.0))
-                                        .h(px(20.0))
-                                        .mt_1()
-                                        .flex_none(),
-                                )
-                                .child(
-                                    view()
-                                        .child(
-                                            text("Stadia Wave")
-                                                .text_size(px(14.5))
-                                                .font_weight(FontWeight::SEMIBOLD),
-                                        )
-                                        .child(
-                                            text("Companion")
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(pages::MUTED)),
-                                        ),
-                                ),
-                        )
-                        .children(
-                            ["概览", "编排", "设置", "关于"]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, label)| {
-                                    button()
-                                        .selected(move || page.get() == index)
-                                        .on_press(move || {
-                                            if page.get() == 1 && mapping_dirty.get() && index != 1
-                                            {
-                                                mapping_notice
-                                                    .set("请先保存或放弃修改，再切换页面。".into());
-                                            } else {
-                                                page.set(index);
+                    desktop_window()
+                        .id("dictation-preview")
+                        .kind(WindowKind::Panel)
+                        .title("Stadia Wave")
+                        .default_size(Size::new(px(560.0), px(230.0)))
+                        .default_position(preview_position)
+                        .attributes({
+                            let mut attributes = WindowAttributes::default();
+                            attributes.activate = Some(false);
+                            attributes.focusable = Some(false);
+                            attributes.resizable = Some(false);
+                            attributes.closable = Some(false);
+                            attributes
+                        })
+                        .open(move || {
+                            panel.get().is_some()
+                                || (model.get().recording.is_some()
+                                    && provider.get() != asr::VOXTMINI_ID)
+                        })
+                        .content({
+                            let actions = dictation.clone();
+                            move || {
+                                let paste = actions.clone();
+                                let discard = actions.clone();
+                                let copy = actions.clone();
+                                let retry = actions.clone();
+                                view()
+                                    .flex_1()
+                                    .p_4()
+                                    .gap_3()
+                                    .bg(rgb(0xf7f9f6))
+                                    .text_color(rgb(0x202b28))
+                                    .child(
+                                        text(move || match panel.get() {
+                                            Some((_, dictation::Phase::Ready, _)) => {
+                                                "A 粘贴 · B 丢弃"
                                             }
+                                            Some((_, dictation::Phase::Error(_), _)) => {
+                                                "转写失败 · 可在主窗口重试"
+                                            }
+                                            Some(_) => "正在转写…",
+                                            None => "正在录音…",
                                         })
-                                        .child(
-                                            view()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_2()
-                                                .px_2()
-                                                .h(px(34.0))
-                                                .rounded_md()
-                                                .bg(move || {
-                                                    rgb(if page.get() == index {
-                                                        0xc8e6df
-                                                    } else {
-                                                        0xe4f1ee
+                                        .text_size(px(16.0)),
+                                    )
+                                    .child(
+                                        scroll().h(px(92.0)).child(
+                                            text(move || match panel.get() {
+                                                Some((_, dictation::Phase::Error(error), _)) => {
+                                                    error
+                                                }
+                                                _ => draft_text.get(),
+                                            })
+                                            .text_size(px(18.0))
+                                            .text_color(rgb(0x202b28)),
+                                        ),
+                                    )
+                                    .child(text(move || dictation_notice.get()).text_size(px(12.0)))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .gap_3()
+                                            .child(
+                                                button()
+                                                    .p_2()
+                                                    .on_press(move || {
+                                                        if let Some((id, _, _)) = panel.get() {
+                                                            paste.confirm(&id);
+                                                        }
                                                     })
-                                                })
-                                                .child(dynamic(move || {
-                                                    pages::nav_icon(index, page.get() == index)
-                                                }))
-                                                .child(text(label).text_size(px(13.0))),
-                                        )
-                                })
-                                .collect::<Vec<_>>(),
-                        )
-                        .child(view().flex_1())
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap_2()
-                                .items_center()
-                                .justify_between()
-                                .px_1()
-                                .pt_2()
-                                .child(
-                                    text(concat!("v", env!("CARGO_PKG_VERSION")))
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(pages::MUTED)),
-                                )
-                                .child(
-                                    button()
-                                        .on_press(move || {
-                                            update_notice.set("尚未配置更新发布来源。".into());
-                                            if page.get() == 1 && mapping_dirty.get() {
-                                                mapping_notice
-                                                    .set("请先保存或放弃修改，再切换页面。".into());
-                                            } else {
-                                                page.set(3);
-                                            }
-                                        })
-                                        .child(
-                                            view()
-                                                .w(px(24.0))
-                                                .h(px(24.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .rounded_md()
-                                                .bg(rgb(0xd7e8e3))
-                                                .tooltip(
-                                                    tooltip().delay(180.0).child(
-                                                        view()
-                                                            .px_2()
-                                                            .py_1()
-                                                            .rounded_md()
-                                                            .bg(rgb(0x1f2d2a))
-                                                            .text_color(rgb(0xf4f8f7))
-                                                            .text_size(px(11.5))
-                                                            .child(text("检查更新")),
-                                                    ),
-                                                )
-                                                .child(pages::update_icon()),
-                                        ),
-                                ),
-                        ),
+                                                    .child(text("粘贴")),
+                                            )
+                                            .child(
+                                                button()
+                                                    .p_2()
+                                                    .on_press(move || {
+                                                        if let Some((id, _, _)) = panel.get() {
+                                                            discard.discard(&id);
+                                                        }
+                                                    })
+                                                    .child(text("丢弃")),
+                                            )
+                                            .child(
+                                                button()
+                                                    .p_2()
+                                                    .on_press(move || {
+                                                        if let Some((id, _, _)) = panel.get() {
+                                                            copy.copy(&id);
+                                                        }
+                                                    })
+                                                    .child(text("复制")),
+                                            )
+                                            .child(
+                                                button()
+                                                    .p_2()
+                                                    .on_press(move || {
+                                                        if let Some((id, _, _)) = panel.get() {
+                                                            retry.retry(&id);
+                                                        }
+                                                    })
+                                                    .child(text("重试转写")),
+                                            ),
+                                    )
+                            }
+                        }),
                 )
                 .child(
                     view()
+                        .flex_row()
                         .flex_1()
-                        .child(when(
-                            move || page.get() == 0,
-                            move || {
-                                pages::overview(
-                                    model,
-                                    provider,
-                                    endpoint,
-                                    page,
-                                    adapter_commands.clone(),
-                                )
-                            },
-                        ))
-                        .child(when(
-                            move || page.get() != 0,
-                            move || {
-                                let settings_dictation = dictation.clone();
-                                let about_icon = about_mark.clone();
-                                scroll().flex_1().child(
+                        .child(
+                            view()
+                                .w(px(150.0))
+                                .flex_none()
+                                .p_3()
+                                .pt_2()
+                                .gap_1()
+                                .bg(rgb(0xe4f1ee))
+                                .text_color(rgb(pages::INK))
+                                .child(
+                                    // Draggable top strip so macOS traffic lights float cleanly on the sidebar
                                     view()
-                                        .p_5()
-                                        .gap_4()
-                                        .child(when(
-                                            move || page.get() == 1,
-                                            move || {
-                                                mapping_page::page(
-                                                    model,
-                                                    page,
-                                                    mapping_dirty,
-                                                    mapping_notice,
-                                                )
-                                            },
-                                        ))
-                                        .child(when(
-                                            move || page.get() == 2,
-                                            move || {
-                                                view()
-                                                    .gap_4()
-                                                    .child(pages::asr_settings(
-                                                        model,
-                                                        provider,
-                                                        endpoint,
-                                                        asr_model,
-                                                        api_key,
-                                                        app_id,
-                                                        language,
-                                                        settings_dictation.clone(),
-                                                    ))
-                                                    .child(pages::rule())
-                                                    .child(pages::llm_settings())
-                                            },
-                                        ))
-                                        .child(when(
-                                            move || page.get() == 3,
-                                            move || {
-                                                pages::about(about_icon.clone(), update_notice)
-                                            },
-                                        )),
+                                        .h(px(if cfg!(target_os = "macos") { 28.0 } else { 8.0 }))
+                                        .w_full()
+                                        .window_drag(true),
                                 )
-                            },
-                        )),
-                ),
-        )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_start()
+                                        .gap_2()
+                                        .px_1()
+                                        .pb_4()
+                                        .window_drag(true)
+                                        .child(
+                                            image(wave_mark)
+                                                .w(px(20.0))
+                                                .h(px(20.0))
+                                                .mt_1()
+                                                .flex_none(),
+                                        )
+                                        .child(
+                                            view()
+                                                .child(
+                                                    text("Stadia Wave")
+                                                        .text_size(px(14.5))
+                                                        .font_weight(FontWeight::SEMIBOLD),
+                                                )
+                                                .child(
+                                                    text("Companion")
+                                                        .text_size(px(10.5))
+                                                        .text_color(rgb(pages::MUTED)),
+                                                ),
+                                        ),
+                                )
+                                .children(
+                                    ["概览", "编排", "设置", "关于"]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(index, label)| {
+                                            button()
+                                                .selected(move || page.get() == index)
+                                                .on_press(move || {
+                                                    if page.get() == 1
+                                                        && mapping_dirty.get()
+                                                        && index != 1
+                                                    {
+                                                        mapping_notice.set(
+                                                            "请先保存或放弃修改，再切换页面。"
+                                                                .into(),
+                                                        );
+                                                    } else {
+                                                        page.set(index);
+                                                    }
+                                                })
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .px_2()
+                                                        .h(px(34.0))
+                                                        .rounded_md()
+                                                        .bg(move || {
+                                                            rgb(if page.get() == index {
+                                                                0xc8e6df
+                                                            } else {
+                                                                0xe4f1ee
+                                                            })
+                                                        })
+                                                        .child(dynamic(move || {
+                                                            pages::nav_icon(
+                                                                index,
+                                                                page.get() == index,
+                                                            )
+                                                        }))
+                                                        .child(text(label).text_size(px(13.0))),
+                                                )
+                                        })
+                                        .collect::<Vec<_>>(),
+                                )
+                                .child(view().flex_1())
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .gap_2()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_1()
+                                        .pt_2()
+                                        .child(
+                                            text(concat!("v", env!("CARGO_PKG_VERSION")))
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(pages::MUTED)),
+                                        )
+                                        .child(
+                                            button()
+                                                .on_press(move || {
+                                                    update_notice
+                                                        .set("尚未配置更新发布来源。".into());
+                                                    if page.get() == 1 && mapping_dirty.get() {
+                                                        mapping_notice.set(
+                                                            "请先保存或放弃修改，再切换页面。"
+                                                                .into(),
+                                                        );
+                                                    } else {
+                                                        page.set(3);
+                                                    }
+                                                })
+                                                .child(
+                                                    view()
+                                                        .w(px(24.0))
+                                                        .h(px(24.0))
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xd7e8e3))
+                                                        .tooltip(
+                                                            tooltip().delay(180.0).child(
+                                                                view()
+                                                                    .px_2()
+                                                                    .py_1()
+                                                                    .rounded_md()
+                                                                    .bg(rgb(0x1f2d2a))
+                                                                    .text_color(rgb(0xf4f8f7))
+                                                                    .text_size(px(11.5))
+                                                                    .child(text("检查更新")),
+                                                            ),
+                                                        )
+                                                        .child(pages::update_icon()),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_1()
+                                .child(when(
+                                    move || page.get() == 0,
+                                    move || {
+                                        pages::overview(
+                                            model,
+                                            provider,
+                                            endpoint,
+                                            page,
+                                            adapter_commands.clone(),
+                                        )
+                                    },
+                                ))
+                                .child(when(
+                                    move || page.get() != 0,
+                                    move || {
+                                        let settings_dictation = dictation.clone();
+                                        let about_icon = about_mark.clone();
+                                        scroll().flex_1().child(
+                                            view()
+                                                .p_5()
+                                                .gap_4()
+                                                .child(when(
+                                                    move || page.get() == 1,
+                                                    move || {
+                                                        mapping_page::page(
+                                                            model,
+                                                            page,
+                                                            mapping_dirty,
+                                                            mapping_notice,
+                                                        )
+                                                    },
+                                                ))
+                                                .child(when(
+                                                    move || page.get() == 2,
+                                                    move || {
+                                                        view()
+                                                            .gap_4()
+                                                            .child(pages::asr_settings(
+                                                                model,
+                                                                provider,
+                                                                endpoint,
+                                                                asr_model,
+                                                                api_key,
+                                                                app_id,
+                                                                language,
+                                                                settings_dictation.clone(),
+                                                            ))
+                                                            .child(pages::rule())
+                                                            .child(pages::llm_settings())
+                                                    },
+                                                ))
+                                                .child(when(
+                                                    move || page.get() == 3,
+                                                    move || {
+                                                        pages::about(
+                                                            about_icon.clone(),
+                                                            update_notice,
+                                                        )
+                                                    },
+                                                )),
+                                        )
+                                    },
+                                )),
+                        ),
+                )
+        })
 }

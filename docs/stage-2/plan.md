@@ -1,6 +1,6 @@
 # Stage 2 技术方案与实施计划：Companion Remote 遥控模式与直连重构
 
-> **锚定目标**：依托已达成的 Stage 1 `ESP32-S3-N16R8` 物理无线适配器，彻底淘汰早期 `Stadiacast + 路由器 DNS + Wave Bridge` 转发链路；让 `StadiaWave Companion`（NSH `0.6.0` 纯 Rust 跨平台桌面端）通过物理 USB 直连适配器，在 **Gamepad（游戏手柄）** 与 **Remote（专属遥控器）** 之间一键无感切换，衔接按键编排、行为运行时与 Vibe Coding 语音工作流。
+> **锚定目标**：依托已达成的 Stage 1 `ESP32-S3-N16R8` 物理无线适配器，彻底淘汰早期 `Stadiacast + 路由器 DNS + Wave Bridge` 转发链路；让 `StadiaWave Companion`（NSH `0.7.2` 纯 Rust 跨平台桌面端）通过物理 USB 直连适配器，在 **Gamepad（游戏手柄）** 与 **Remote（专属遥控器）** 之间一键无感切换，衔接按键编排、行为运行时与 Vibe Coding 语音工作流。
 
 ---
 
