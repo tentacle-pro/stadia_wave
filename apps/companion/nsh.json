@@ -4,5 +4,9 @@
   "version": "0.1.0",
   "build": 1,
   "rust": ".",
-  "root": "App"
+  "root": "App",
+  "updater": {
+    "github": "tentacle-pro/stadia_wave",
+    "publicKey": "mgMX+s1dSqwG2OyIRT2MsZXiGjZwXCDT7u1MUVG8oec="
+  }
 }

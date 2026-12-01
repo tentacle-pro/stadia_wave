@@ -1,0 +1,347 @@
+use std::sync::{Arc, Mutex};
+
+use nsh_base::{button, dialog};
+use nsh_core::prelude::*;
+
+use crate::app_updater::{self, AppUpdateStage, AppUpdateState};
+use crate::pages::{INK, MINT, MUTED, control, rule};
+
+pub(crate) fn modal(
+    open: Signal<bool>,
+    app_update: Signal<AppUpdateState>,
+    app_update_shared: Arc<Mutex<AppUpdateState>>,
+) -> impl IntoElement {
+    when(
+        move || open.get(),
+        move || {
+            let shared_check = app_update_shared.clone();
+            let shared_install = app_update_shared.clone();
+
+            dialog()
+                .on_cancel(move || {
+                    if !app_update.get().stage.is_busy() {
+                        open.set(false);
+                    }
+                })
+                .child(
+                    view()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x17232166))
+                        .child(
+                            view()
+                                .w(px(540.0))
+                                .p_5()
+                                .gap_3()
+                                .rounded_lg()
+                                .bg(rgb(0xffffff))
+                                .border_1()
+                                .border_color(rgb(0xb8ddd4))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            text("Wave Companion 软件更新")
+                                                .text_size(px(15.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(INK)),
+                                        )
+                                        .child(
+                                            button()
+                                                .disabled(move || app_update.get().stage.is_busy())
+                                                .on_press(move || open.set(false))
+                                                .child(
+                                                    text("✕")
+                                                        .text_size(px(13.0))
+                                                        .text_color(rgb(MUTED)),
+                                                ),
+                                        ),
+                                )
+                                .child(rule())
+                                .child(dynamic(move || {
+                                    let st = app_update.get();
+                                    let cur_ver = format!("v{}", app_updater::current_app_version());
+                                    let latest_ver = st
+                                        .latest
+                                        .as_ref()
+                                        .map(|r| format!("v{}", r.version))
+                                        .unwrap_or_else(|| "已是最新".into());
+
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(rgb(0xf4f8f7))
+                                        .child(
+                                            text(format!("当前版本：{cur_ver}"))
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(MUTED)),
+                                        )
+                                        .child(
+                                            text(format!("最新版本：{latest_ver}"))
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(MINT)),
+                                        )
+                                }))
+                                .child(dynamic(move || {
+                                    let st = app_update.get();
+                                    if let Some(rel) = st.latest {
+                                        view()
+                                            .gap_2()
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        text(format!("更新日志 · {}", rel.title))
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(INK)),
+                                                    )
+                                                    .child(
+                                                        button()
+                                                            .on_press({
+                                                                let url = rel.html_url.clone();
+                                                                move || {
+                                                                    let u = url.clone();
+                                                                    spawn(async move {
+                                                                        let _ = open_url(&u).await;
+                                                                    });
+                                                                }
+                                                            })
+                                                            .child(
+                                                                text("在 GitHub 查看 ↗")
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(rgb(MINT)),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                scroll()
+                                                    .max_h(px(160.0))
+                                                    .p_3()
+                                                    .rounded_md()
+                                                    .bg(rgb(0xf8fbfa))
+                                                    .border_1()
+                                                    .border_color(rgb(0xe2ebe8))
+                                                    .child(
+                                                        text(rel.changelog)
+                                                            .text_size(px(11.5))
+                                                            .text_color(rgb(INK)),
+                                                    ),
+                                            )
+                                            .child(when(
+                                                move || !st.can_install,
+                                                move || {
+                                                    view()
+                                                        .p_2()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xfff7ed))
+                                                        .border_1()
+                                                        .border_color(rgb(0xfed7aa))
+                                                        .child(
+                                                            text("当前为开发运行环境（或无写入权限），暂不支持原地覆盖，请前往 GitHub Release 下载安装包。")
+                                                                .text_size(px(11.5))
+                                                                .text_color(rgb(0x9a3412)),
+                                                        )
+                                                },
+                                            ))
+                                    } else if let Some(err) = st.check_error {
+                                        view().p_2().child(
+                                            text(format!("检查更新失败：{err}"))
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(0xb42318)),
+                                        )
+                                    } else {
+                                        view().p_2().child(
+                                            text(if st.checking {
+                                                "正在从 GitHub Releases 检查更新（Ed25519 签名校验）…"
+                                            } else {
+                                                "当前已是最新版本。"
+                                            })
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(MUTED)),
+                                        )
+                                    }
+                                }))
+                                .child(dynamic(move || {
+                                    let st = app_update.get();
+                                    if matches!(st.stage, AppUpdateStage::Idle) {
+                                        return view().into_element();
+                                    }
+                                    let is_err = matches!(st.stage, AppUpdateStage::Failed(_));
+                                    let is_done = matches!(st.stage, AppUpdateStage::Done);
+                                    let pct_w = (st.progress.clamp(0.0, 1.0) * 496.0).max(8.0);
+                                    let bar_color = if is_err { 0xd92d20 } else { MINT };
+                                    let text_color = if is_err {
+                                        0xb42318
+                                    } else if is_done {
+                                        0x1f5c4e
+                                    } else {
+                                        INK
+                                    };
+                                    view()
+                                        .gap_1()
+                                        .pt_1()
+                                        .child(
+                                            view()
+                                                .w(px(496.0))
+                                                .h(px(6.0))
+                                                .rounded_full()
+                                                .bg(rgb(0xe6efec))
+                                                .child(
+                                                    view()
+                                                        .w(px(pct_w))
+                                                        .h(px(6.0))
+                                                        .rounded_full()
+                                                        .bg(rgb(bar_color)),
+                                                ),
+                                        )
+                                        .child(
+                                            text(st.status_text)
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(text_color)),
+                                        )
+                                        .into_element()
+                                }))
+                                .child(rule())
+                                .child(dynamic(move || {
+                                    let st = app_update.get();
+                                    let is_done = matches!(st.stage, AppUpdateStage::Done);
+                                    let is_busy = st.stage.is_busy();
+                                    let is_checking = st.checking;
+                                    let is_failed = matches!(st.stage, AppUpdateStage::Failed(_));
+                                    let latest_rel = st.latest.clone();
+                                    let can_install = st.can_install;
+
+                                    if is_done {
+                                        return view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_end()
+                                            .child(
+                                                button()
+                                                    .on_press(move || open.set(false))
+                                                    .child(
+                                                        view()
+                                                            .px_4()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .bg(rgb(MINT))
+                                                            .child(
+                                                                text("关闭")
+                                                                    .text_size(px(12.0))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(rgb(0xffffff)),
+                                                            ),
+                                                    ),
+                                            )
+                                            .into_element();
+                                    }
+
+                                    let s_chk = shared_check.clone();
+                                    let s_inst = shared_install.clone();
+
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            button()
+                                                .disabled(move || is_checking || is_busy)
+                                                .on_press(move || {
+                                                    app_updater::trigger_check_now(s_chk.clone())
+                                                })
+                                                .child(
+                                                    control().child(
+                                                        text(if is_checking {
+                                                            "正在检查…"
+                                                        } else {
+                                                            "重新检查"
+                                                        })
+                                                        .text_size(px(12.0))
+                                                        .text_color(rgb(INK)),
+                                                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    button()
+                                                        .disabled(move || is_busy)
+                                                        .on_press(move || open.set(false))
+                                                        .child(
+                                                            control().child(
+                                                                text("关闭")
+                                                                    .text_size(px(12.0))
+                                                                    .text_color(rgb(MUTED)),
+                                                            ),
+                                                        ),
+                                                )
+                                                .child(when(
+                                                    {
+                                                        let has_rel = latest_rel.is_some();
+                                                        move || has_rel
+                                                    },
+                                                    move || {
+                                                        let rel_btn = latest_rel.clone().unwrap();
+                                                        let s_go = s_inst.clone();
+                                                        button()
+                                                            .disabled(move || is_busy)
+                                                            .on_press(move || {
+                                                                if can_install {
+                                                                    app_updater::start_app_update(
+                                                                        s_go.clone(),
+                                                                        rel_btn.clone(),
+                                                                    );
+                                                                } else {
+                                                                    let u = rel_btn.html_url.clone();
+                                                                    spawn(async move {
+                                                                        let _ = open_url(&u).await;
+                                                                    });
+                                                                }
+                                                            })
+                                                            .child(
+                                                                view()
+                                                                    .px_3()
+                                                                    .py_1()
+                                                                    .rounded_md()
+                                                                    .bg(rgb(MINT))
+                                                                    .child(
+                                                                        text(if is_busy {
+                                                                            "正在更新…"
+                                                                        } else if !can_install {
+                                                                            "前往下载 ↗"
+                                                                        } else if is_failed {
+                                                                            "重试更新"
+                                                                        } else {
+                                                                            "立即更新并重启"
+                                                                        })
+                                                                        .text_size(px(12.0))
+                                                                        .font_weight(
+                                                                            FontWeight::MEDIUM,
+                                                                        )
+                                                                        .text_color(rgb(0xffffff)),
+                                                                    ),
+                                                            )
+                                                    },
+                                                )),
+                                        )
+                                        .into_element()
+                                })),
+                        ),
+                )
+        },
+    )
+}

@@ -494,7 +494,7 @@ fn connection(
     active: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     view()
-        .flex_1()
+        .w_full()
         .flex_row()
         .items_center()
         .gap_2()
@@ -548,8 +548,18 @@ pub fn overview(
     let stats = signal(crate::statistics::read());
     let default_output = signal(wave_adapter::audio::default_output_device_name());
     let ble_wizard = signal(false);
+    let ble_countdown = signal(Option::<u8>::None);
     let flash_wizard = signal(false);
     let adapter_update_open = signal(false);
+    set_interval(std::time::Duration::from_secs(1), move || {
+        if let Some(secs) = ble_countdown.get() {
+            if !ble_wizard.get() {
+                ble_countdown.set(None);
+            } else if secs > 0 {
+                ble_countdown.set(Some(secs - 1));
+            }
+        }
+    });
     set_interval(std::time::Duration::from_millis(750), move || {
         let next = crate::statistics::read();
         if next != stats.get() {
@@ -666,23 +676,43 @@ pub fn overview(
                     adapter_present,
                 ))
                 .child(adapter_photo(156.0))
-                .child(connection(
-                    move || {
-                        let s = model.get();
-                        if let Some(c) = s.hardware.controllers.iter().find(|c| c.ready) {
-                            if let Some(pct) = c.battery_percent {
-                                format!("Wi-Fi · {pct}%")
-                            } else {
-                                "Wi-Fi 已连接".into()
-                            }
-                        } else if s.adapter_mode.is_connected() {
-                            "等待手柄".into()
-                        } else {
-                            "未连接".into()
-                        }
-                    },
-                    controller_ready,
-                ))
+                .child(
+                    view()
+                        .flex_1()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .child(view().h(px(16.0)))
+                        .child(connection(
+                            move || {
+                                let s = model.get();
+                                if let Some(c) = s.hardware.controllers.iter().find(|c| c.ready) {
+                                    if let Some(pct) = c.battery_percent {
+                                        format!("Wi-Fi · {pct}%")
+                                    } else {
+                                        "Wi-Fi 已连接".into()
+                                    }
+                                } else if s.adapter_mode.is_connected() {
+                                    "等待手柄".into()
+                                } else {
+                                    "未连接".into()
+                                }
+                            },
+                            controller_ready,
+                        ))
+                        .child(
+                            button()
+                                .on_press(move || {
+                                    ble_countdown.set(None);
+                                    ble_wizard.set(true);
+                                })
+                                .child(
+                                    text("新手柄？开始配网")
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(MINT)),
+                                ),
+                        ),
+                )
                 .child(controller(110.0)),
         )
         .child(
@@ -754,6 +784,69 @@ pub fn overview(
                                     "遥控模式仅临时生效（不写入设备 NVS），退出 Companion 后自动切回手柄模式；手柄上长按 L1+R1+Options+Menu 3秒可切换 DS4 / Xbox 360。",
                                 )),
                         )
+                        .child(dynamic({
+                            let fw_shared_btn = fw_update_shared.clone();
+                            move || {
+                                let m = model.get();
+                                let st = fw_update.get();
+                                let cur_label = m
+                                    .firmware_version
+                                    .as_deref()
+                                    .map(|v| format!("v{v}"))
+                                    .unwrap_or_else(|| "—".into());
+                                let has_update =
+                                    st.is_update_available(m.firmware_version.as_deref());
+                                let latest_ver = st
+                                    .latest
+                                    .as_ref()
+                                    .map(|r| format!("v{}", r.version))
+                                    .unwrap_or_default();
+                                let shared_click = fw_shared_btn.clone();
+
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        text(format!("固件 {cur_label}"))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(MUTED)),
+                                    )
+                                    .child(
+                                        button()
+                                            .on_press(move || {
+                                                if fw_update.get().latest.is_none() {
+                                                    crate::adapter_updater::trigger_check_now(
+                                                        shared_click.clone(),
+                                                    );
+                                                }
+                                                adapter_update_open.set(true);
+                                            })
+                                            .child(
+                                                text(if has_update {
+                                                    format!("发现新固件 {latest_ver} · 查看日志")
+                                                } else if st.checking {
+                                                    "正在检查更新…".into()
+                                                } else if st.latest.is_some() {
+                                                    "已是最新 · 查看日志".into()
+                                                } else {
+                                                    "检查固件更新".into()
+                                                })
+                                                .text_size(px(11.5))
+                                                .font_weight(if has_update {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(rgb(if has_update {
+                                                    0xc2410c
+                                                } else {
+                                                    MINT
+                                                })),
+                                            ),
+                                    )
+                            }
+                        }))
                         .child(
                             // Segmented Mode Switch Pill
                             view()
@@ -847,91 +940,29 @@ pub fn overview(
                                         ),
                                 ),
                         )
-                        .child(dynamic(move || {
-                            let audio = if model.get().adapter_mode.is_connected() {
-                                "Headphone + Mic"
-                            } else {
-                                "—"
-                            };
-                            compact_row("音频", audio.into())
-                        }))
-                        .child(dynamic({
-                            let fw_shared_btn = fw_update_shared.clone();
+                        .child(when(
+                            move || !is_remote(),
                             move || {
-                                let m = model.get();
-                                let st = fw_update.get();
-                                let cur_label = m
-                                    .firmware_version
-                                    .as_deref()
-                                    .map(|v| format!("v{v}"))
-                                    .unwrap_or_else(|| "—".into());
-                                let has_update =
-                                    st.is_update_available(m.firmware_version.as_deref());
-                                let latest_ver = st
-                                    .latest
-                                    .as_ref()
-                                    .map(|r| format!("v{}", r.version))
-                                    .unwrap_or_default();
-                                let shared_click = fw_shared_btn.clone();
-
                                 view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .py_1()
+                                    .gap_1()
+                                    .child(dynamic(move || {
+                                        let kind = match model.get().adapter_mode {
+                                            wave_adapter::AdapterMode::GamepadDs4 => {
+                                                "DualShock 4 Controller"
+                                            }
+                                            wave_adapter::AdapterMode::GamepadXInput => {
+                                                "Xbox 360 Controller"
+                                            }
+                                            _ => "—",
+                                        };
+                                        compact_row("模拟设备", kind.into())
+                                    }))
                                     .child(
-                                        text(format!("固件 {cur_label}"))
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(MUTED)),
-                                    )
-                                    .child(
-                                        button()
-                                            .on_press(move || {
-                                                if fw_update.get().latest.is_none() {
-                                                    crate::adapter_updater::trigger_check_now(
-                                                        shared_click.clone(),
-                                                    );
-                                                }
-                                                adapter_update_open.set(true);
-                                            })
-                                            .child(
-                                                text(if has_update {
-                                                    format!("发现新固件 {latest_ver} · 查看日志")
-                                                } else if st.checking {
-                                                    "正在检查更新…".into()
-                                                } else if st.latest.is_some() {
-                                                    "已是最新 · 查看日志".into()
-                                                } else {
-                                                    "检查固件更新".into()
-                                                })
-                                                .text_size(px(11.5))
-                                                .font_weight(if has_update {
-                                                    FontWeight::MEDIUM
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(rgb(if has_update {
-                                                    0xc2410c
-                                                } else {
-                                                    MINT
-                                                })),
-                                            ),
-                                    )
-                            }
-                        }))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .pt_1()
-                                .child(when(
-                                    move || !is_remote(),
-                                    move || {
                                         view()
                                             .flex_row()
                                             .items_center()
                                             .gap_1()
+                                            .pt_1()
                                             .child(
                                                 button()
                                                     .on_press(move || {
@@ -950,19 +981,17 @@ pub fn overview(
                                             )
                                             .child(info_hint(
                                                 "请在「手柄模式」下前往 Hardware Tester 测试全部按键与摇杆。",
-                                            ))
-                                    },
-                                ))
-                                .child(
-                                    button()
-                                        .on_press(move || ble_wizard.set(true))
-                                        .child(
-                                            text("连新手柄，点击这里配网")
-                                                .text_size(px(11.5))
-                                                .text_color(rgb(MINT)),
-                                        ),
-                                ),
-                        ),
+                                            )),
+                                    )
+                            },
+                        ))
+                        .child(when(is_remote, move || {
+                            view()
+                                .gap_1()
+                                .child(compact_row("麦克风", "StadiaWave Mic".into()))
+                                .child(compact_row("耳机", "StadiaWave Headphone".into()))
+                                .child(compact_row("键盘", "StadiaWave Input".into()))
+                        })),
                 )
                 .child(
                     // Right column: Stadia Controller
@@ -1179,7 +1208,12 @@ pub fn overview(
             move || ble_wizard.get(),
             move || {
                 let cmd_ble = cmd_ble.clone();
-                dialog().on_cancel(move || ble_wizard.set(false)).child(
+                dialog()
+                    .on_cancel(move || {
+                        ble_countdown.set(None);
+                        ble_wizard.set(false);
+                    })
+                    .child(
                     view()
                         .flex_1()
                         .items_center()
@@ -1187,7 +1221,7 @@ pub fn overview(
                         .bg(rgba(0x17232155))
                         .child(
                             view()
-                                .w(px(420.0))
+                                .w(px(440.0))
                                 .p_5()
                                 .gap_3()
                                 .rounded_lg()
@@ -1202,7 +1236,10 @@ pub fn overview(
                                         .child(heading("连接新 Stadia 手柄 · BLE 配网向导", 15.0))
                                         .child(
                                             button()
-                                                .on_press(move || ble_wizard.set(false))
+                                                .on_press(move || {
+                                                    ble_countdown.set(None);
+                                                    ble_wizard.set(false);
+                                                })
                                                 .child(
                                                     text("✕")
                                                         .text_size(px(13.0))
@@ -1233,6 +1270,70 @@ pub fn overview(
                                             text("4. 看到橙色灯闪动后，点击下方「配网」按钮触发适配器 BLE 配网。")
                                                 .text_size(px(12.5))
                                                 .text_color(rgb(MINT)),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .flex_wrap()
+                                                        .child(
+                                                            text("5. 耐心等待手柄白灯稍暗常亮点击「")
+                                                                .text_size(px(12.5))
+                                                                .text_color(rgb(INK)),
+                                                        )
+                                                        .child(
+                                                            button()
+                                                                .on_press(move || {
+                                                                    spawn(async move {
+                                                                        let _ = open_url(
+                                                                            "https://hardwaretester.com/gamepad",
+                                                                        )
+                                                                        .await;
+                                                                    });
+                                                                })
+                                                                .child(
+                                                                    text("这里")
+                                                                        .text_size(px(12.5))
+                                                                        .font_weight(
+                                                                            FontWeight::MEDIUM,
+                                                                        )
+                                                                        .text_color(rgb(MINT)),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            text("」测试按键。")
+                                                                .text_size(px(12.5))
+                                                                .text_color(rgb(INK)),
+                                                        ),
+                                                )
+                                                .child(when(
+                                                    move || ble_countdown.get().is_some(),
+                                                    move || {
+                                                        view()
+                                                            .px_3()
+                                                            .py_2()
+                                                            .rounded_md()
+                                                            .border_1()
+                                                            .border_color(rgb(0xb8ddd4))
+                                                            .bg(rgb(0xedf7f4))
+                                                            .child(
+                                                                text(move || {
+                                                                    match ble_countdown.get() {
+                                                                        Some(s) if s > 0 => format!(
+                                                                            "已触发配网，请耐心等待手柄连接… 倒计时 {s} 秒"
+                                                                        ),
+                                                                        _ => "倒计时结束：若白灯已稍暗常亮，可点击上方「这里」测试按键；未连上可点击下方重新配网。".into(),
+                                                                    }
+                                                                })
+                                                                .text_size(px(11.5))
+                                                                .text_color(rgb(MINT)),
+                                                            )
+                                                    },
+                                                )),
                                         ),
                                 )
                                 .child(when(
@@ -1257,19 +1358,34 @@ pub fn overview(
                                         .pt_1()
                                         .child(
                                             button()
-                                                .on_press(move || ble_wizard.set(false))
+                                                .on_press(move || {
+                                                    ble_countdown.set(None);
+                                                    ble_wizard.set(false);
+                                                })
                                                 .child(
                                                     control().child(
-                                                        text("取消").text_size(px(12.0)),
+                                                        text(move || {
+                                                            if ble_countdown.get().is_some() {
+                                                                "关闭"
+                                                            } else {
+                                                                "取消"
+                                                            }
+                                                        })
+                                                        .text_size(px(12.0)),
                                                     ),
                                                 ),
                                         )
                                         .child(
                                             button()
-                                                .disabled(move || !adapter_present())
+                                                .disabled(move || {
+                                                    !adapter_present()
+                                                        || ble_countdown
+                                                            .get()
+                                                            .is_some_and(|s| s > 0)
+                                                })
                                                 .on_press(move || {
                                                     let _ = cmd_ble.send(Command::TriggerBleProv);
-                                                    ble_wizard.set(false);
+                                                    ble_countdown.set(Some(20));
                                                 })
                                                 .child(
                                                     view()
@@ -1277,17 +1393,29 @@ pub fn overview(
                                                         .py_1()
                                                         .rounded_md()
                                                         .bg(move || {
-                                                            rgb(if adapter_present() {
+                                                            let active = adapter_present()
+                                                                && !ble_countdown
+                                                                    .get()
+                                                                    .is_some_and(|s| s > 0);
+                                                            rgb(if active {
                                                                 MINT
                                                             } else {
                                                                 0xc5d3ce
                                                             })
                                                         })
                                                         .child(
-                                                            text("配网")
-                                                                .text_size(px(12.0))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(rgb(0xffffff)),
+                                                            text(move || {
+                                                                match ble_countdown.get() {
+                                                                    Some(s) if s > 0 => {
+                                                                        format!("配网中 ({s}s)")
+                                                                    }
+                                                                    Some(0) => "重新配网".into(),
+                                                                    _ => "配网".into(),
+                                                                }
+                                                            })
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(0xffffff)),
                                                         ),
                                                 ),
                                         ),

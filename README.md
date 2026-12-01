@@ -150,13 +150,15 @@ Already flashed your Stadia Controller to Google's official Bluetooth mode and w
 1. **Hardware needed**:
    - A Google Stadia Controller running **stock Wi-Fi firmware (`282115`)**. *(If yours is on Bluetooth mode, use Path B's built-in flasher first!)*
    - An **`ESP32-S3-N16R8`** dual-USB development board (16MB Flash, 8MB Octal PSRAM).
-2. **Build & flash the firmware** (requires ESP-IDF v6.1.1):
-   ```bash
-   cd esp32s3/stage-1_firmware
-   source ../prepare_runtime.sh
-   idf.py build
-   idf.py -p /dev/cu.usbmodemXXXX flash monitor
-   ```
+2. **Flash the firmware**:
+   - **Option 1 — Web Flasher (Recommended, zero setup)**: Open the [**StadiaWave Web Flasher**](https://tentacle-pro.github.io/stadia_wave/) in **Chrome / Edge**, hold the **`BOOT` (`GPIO0`)** button while plugging in the board via USB, and click **Connect & Flash** (preserves existing NVS pairing settings).
+   - **Option 2 — Build & flash from source** (requires ESP-IDF v6.1.1):
+     ```bash
+     cd esp32s3/stage-1_firmware
+     source ../prepare_runtime.sh
+     idf.py build
+     idf.py -p /dev/cu.usbmodemXXXX flash monitor
+     ```
 3. **Connect & pair**:
    - Plug the board's **USB-OTG port** into your Mac or Windows PC (the UART port is only for flashing/logs).
    - Hold **`Y + Stadia`** on the controller until the orange LED blinks (BLE setup mode).

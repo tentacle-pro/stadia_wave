@@ -150,13 +150,15 @@ flowchart LR
 1. **硬件准备**：
    - 处于 **原厂 Wi-Fi 固件（`282115`）** 的 Google Stadia 手柄*（若当前为蓝牙版，可先用路线 B 内置刷机向导一键刷回）*。
    - 一块 **`ESP32-S3-N16R8`** 双 USB 口开发板（16MB Flash / 8MB Octal PSRAM）。
-2. **编译并烧录固件**（需 ESP-IDF v6.1.1）：
-   ```bash
-   cd esp32s3/stage-1_firmware
-   source ../prepare_runtime.sh
-   idf.py build
-   idf.py -p /dev/cu.usbmodemXXXX flash monitor
-   ```
+2. **烧录固件**：
+   - **方式一：网页一键刷机（推荐，免装工具链）**：使用 **Chrome / Edge** 打开 [**StadiaWave 网页刷机工具**](https://tentacle-pro.github.io/stadia_wave/)，按住 **`BOOT`（`GPIO0`）** 键不放插入电脑 USB 口，点击 **连接并刷写固件** 即可（保留 NVS 配网配置）。
+   - **方式二：源码编译烧录**（需 ESP-IDF v6.1.1）：
+     ```bash
+     cd esp32s3/stage-1_firmware
+     source ../prepare_runtime.sh
+     idf.py build
+     idf.py -p /dev/cu.usbmodemXXXX flash monitor
+     ```
 3. **接线与一键配网**：
    - 将开发板的 **USB-OTG 口** 接入 Mac 或 Windows 电脑（UART 口仅用于烧录和查看串口日志）。
    - 手柄长按 **`Y + Stadia`** 进入橙灯闪烁配网状态。

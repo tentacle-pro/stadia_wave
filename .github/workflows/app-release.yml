@@ -1,0 +1,136 @@
+name: Companion App Release
+
+on:
+  push:
+    tags:
+      - "app-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "App version (e.g. 0.1.1) for dry-run build"
+        required: false
+        default: "0.1.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: macos
+          - os: windows-latest
+            target: windows
+          - os: ubuntu-latest
+            target: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux system dependencies
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev pkg-config libxcb1-dev libxkbcommon-dev
+
+      - name: Install NSH CLI 0.7.2
+        shell: bash
+        run: |
+          cargo install nsh-cli --version 0.7.2 --locked
+
+      - name: Resolve version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#app-v}"
+          else
+            VERSION="${{ github.event.inputs.version }}"
+            TAG="app-v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Package Wave Companion (${{ matrix.target }})
+        shell: bash
+        run: |
+          cd apps/companion
+          nsh package --target ${{ matrix.target }} --app-version ${{ steps.meta.outputs.version }}
+          ls -lh .nsh/out
+
+      - name: Upload packaged archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: companion-${{ matrix.target }}
+          path: |
+            apps/companion/.nsh/out/*.tar.gz
+            apps/companion/.nsh/out/*.zip
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download packaged archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Install NSH CLI 0.7.2
+        run: cargo install nsh-cli --version 0.7.2 --locked
+
+      - name: Generate signed latest.json manifest
+        env:
+          NSH_UPDATE_SECRET: ${{ secrets.NSH_UPDATE_SECRET }}
+        run: |
+          if [ -z "$NSH_UPDATE_SECRET" ]; then
+            echo "ERROR: Missing NSH_UPDATE_SECRET in repository secrets." >&2
+            exit 1
+          fi
+          TAG="${{ github.ref_name }}"
+          VERSION="${TAG#app-v}"
+          printf '%s' "$NSH_UPDATE_SECRET" > /tmp/update.secret
+          chmod 600 /tmp/update.secret
+
+          git tag -l --format='%(contents)' "$TAG" > /tmp/notes.md
+          if [ ! -s /tmp/notes.md ]; then
+            echo "Wave Companion v${VERSION}" > /tmp/notes.md
+          fi
+
+          shopt -s nullglob
+          ARCHIVES=(dist/*.tar.gz dist/*.zip)
+          nsh update-manifest "${ARCHIVES[@]}" \
+            --entry apps/companion \
+            --key /tmp/update.secret \
+            --notes /tmp/notes.md \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}/" \
+            -o dist
+
+          rm -f /tmp/update.secret
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "Wave Companion v${{ github.ref_name }}"
+          body_path: /tmp/notes.md
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/latest.json
+            dist/latest.json.sig

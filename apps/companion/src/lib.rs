@@ -1,5 +1,7 @@
 mod adapter_update_modal;
 mod adapter_updater;
+mod app_update_modal;
+mod app_updater;
 mod asr;
 mod asr_stream;
 mod behaviors;
@@ -188,12 +190,23 @@ pub fn App() -> impl IntoElement {
     ));
     adapter_updater::spawn_periodic_checker(fw_update_shared.clone());
     let fw_update = signal(adapter_updater::AdapterUpdateState::default());
+
+    let app_update_shared =
+        std::sync::Arc::new(std::sync::Mutex::new(app_updater::AppUpdateState::default()));
+    app_updater::spawn_periodic_checker(app_update_shared.clone());
+    let app_update = signal(app_updater::AppUpdateState::default());
+
     set_interval(Duration::from_millis(250), {
         let shared = fw_update_shared.clone();
+        let app_shared = app_update_shared.clone();
         move || {
             let next_fw = shared.lock().unwrap().clone();
             if next_fw != fw_update.get() {
                 fw_update.set(next_fw);
+            }
+            let next_app = app_shared.lock().unwrap().clone();
+            if next_app != app_update.get() {
+                app_update.set(next_app);
             }
         }
     });
@@ -228,6 +241,8 @@ pub fn App() -> impl IntoElement {
             let dictation = dictation.clone();
             let about_mark = about_mark.clone();
             let fw_update_shared = fw_update_shared.clone();
+            let app_update_shared = app_update_shared.clone();
+            let app_update_open = signal(false);
             view()
                 .flex_1()
                 .bg(rgb(pages::SURFACE))
@@ -444,22 +459,33 @@ pub fn App() -> impl IntoElement {
                                         .px_1()
                                         .pt_2()
                                         .child(
-                                            text(concat!("v", env!("CARGO_PKG_VERSION")))
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(pages::MUTED)),
+                                            text(move || {
+                                                if let Some(rel) = app_update.get().latest {
+                                                    format!("有新版 v{}", rel.version)
+                                                } else {
+                                                    concat!("v", env!("CARGO_PKG_VERSION")).into()
+                                                }
+                                            })
+                                            .text_size(px(11.0))
+                                            .text_color(move || {
+                                                rgb(if app_update.get().is_update_available() {
+                                                    0xc2410c
+                                                } else {
+                                                    pages::MUTED
+                                                })
+                                            }),
                                         )
                                         .child(
                                             button()
-                                                .on_press(move || {
-                                                    update_notice
-                                                        .set("尚未配置更新发布来源。".into());
-                                                    if page.get() == 1 && mapping_dirty.get() {
-                                                        mapping_notice.set(
-                                                            "请先保存或放弃修改，再切换页面。"
-                                                                .into(),
-                                                        );
-                                                    } else {
-                                                        page.set(3);
+                                                .on_press({
+                                                    let s = app_update_shared.clone();
+                                                    move || {
+                                                        if app_update.get().latest.is_none() {
+                                                            app_updater::trigger_check_now(
+                                                                s.clone(),
+                                                            );
+                                                        }
+                                                        app_update_open.set(true);
                                                     }
                                                 })
                                                 .child(
@@ -469,7 +495,16 @@ pub fn App() -> impl IntoElement {
                                                         .items_center()
                                                         .justify_center()
                                                         .rounded_md()
-                                                        .bg(rgb(0xd7e8e3))
+                                                        .bg(move || {
+                                                            rgb(if app_update
+                                                                .get()
+                                                                .is_update_available()
+                                                            {
+                                                                0xffedd5
+                                                            } else {
+                                                                0xd7e8e3
+                                                            })
+                                                        })
                                                         .tooltip(
                                                             tooltip().delay(180.0).child(
                                                                 view()
@@ -555,7 +590,12 @@ pub fn App() -> impl IntoElement {
                                         )
                                     },
                                 )),
-                        ),
+                        )
+                        .child(app_update_modal::modal(
+                            app_update_open,
+                            app_update,
+                            app_update_shared.clone(),
+                        )),
                 )
         })
 }
