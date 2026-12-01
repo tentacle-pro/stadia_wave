@@ -1,6 +1,21 @@
 # StadiaWave 发版操作速查手册
 
-> 固件与桌面客户端通过 **Git Tag 前缀** 彻底隔离，互不干扰。所有发版均只需在本地终端手敲 Tag 并推送，GitHub Actions 会自动完成编译、签名与发布。
+> 固件与桌面客户端通过 **Git Tag 前缀** 彻底隔离，互不干扰。推荐使用 [scripts/release.sh](file:///Users/dio/workspace/stadia_wave/scripts/release.sh) 一键同步源码/配置文件中的版本号、提交并推送 Tag，这样客户端三处显示的版本号（侧边栏、关于页、macOS 原生关于弹窗）都会保持严格一致。
+
+---
+
+## 0. 一键发版命令（推荐）
+
+```sh
+# 发布桌面客户端（自动更新 Cargo.toml / Cargo.lock / nsh.json / Info.plist，提交后打 app-v* Tag 并推送）
+./scripts/release.sh app 0.1.1 "- 新增应用自动升级与签名校验"
+
+# 发布 ESP32-S3 固件（同步默认版本号，提交后打 firmware-v* Tag 并推送）
+./scripts/release.sh firmware 0.1.2 "- 修复 USB PHY 释放，支持软件进下载模式"
+
+# 也支持从 Markdown 文件读取更新说明
+./scripts/release.sh app 0.1.1 -F release-notes.md
+```
 
 ---
 
