@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StadiaWave 接收器 · 网页刷机工具</title>
+  <script
+    type="module"
+    src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"
+  ></script>
+  <style>
+    :root {
+      --bg: #f4f8f7;
+      --card: #ffffff;
+      --ink: #172321;
+      --muted: #566864;
+      --border: #d5e5e0;
+      --mint: #0f8f72;
+      --mint-hover: #0c7860;
+      --mint-soft: #edf7f4;
+      --warn-bg: #fff7ed;
+      --warn-border: #fed7aa;
+      --warn-ink: #9a3412;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      line-height: 1.6;
+    }
+    .card {
+      width: 100%;
+      max-width: 580px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 10px 30px rgba(23, 35, 33, 0.06);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--mint-soft);
+      color: var(--mint);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .subtitle {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .notice {
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--mint-soft);
+      border: 1px solid #c7e5dc;
+      color: #1f5c4e;
+      font-size: 13px;
+      margin-bottom: 18px;
+    }
+    .warn {
+      display: none;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-ink);
+      font-size: 13px;
+      margin-bottom: 18px;
+    }
+    .steps {
+      background: #f8fbfa;
+      border: 1px solid #e4eeeb;
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 22px;
+    }
+    .steps h2 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .steps ol {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13.5px;
+      color: var(--ink);
+    }
+    .steps li + li {
+      margin-top: 6px;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .flash-btn {
+      appearance: none;
+      border: none;
+      border-radius: 10px;
+      background: var(--mint);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 11px 22px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .flash-btn:hover {
+      background: var(--mint-hover);
+    }
+    .links {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .links a {
+      color: var(--mint);
+      text-decoration: none;
+    }
+    .links a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="header">
+      <h1>StadiaWave 接收器网页刷机</h1>
+      <span class="badge" id="fw-version">加载版本中…</span>
+    </div>
+    <p class="subtitle">
+      适用于 ESP32-S3-N16R8 无线接收器的首次烧录、版本升级与救砖恢复，无需安装任何本地工具链。
+    </p>
+
+    <div class="warn" id="no-serial-warn">
+      当前浏览器不支持 Web Serial API。请使用桌面版 <strong>Google Chrome</strong>、<strong>Microsoft Edge</strong> 或 <strong>Opera</strong> 打开此页面。
+    </div>
+
+    <div class="notice">
+      ✓ <strong>保留现有配置</strong>：本页面仅写入 Bootloader、分区表与主程序，不会擦除 NVS 分区，原有的 Wi-Fi 密码与手柄配对数据均会完整保留。
+    </div>
+
+    <section class="steps">
+      <h2>刷机步骤（适配带外壳接收器）</h2>
+      <ol>
+        <li>先拔掉接收器，<strong>按住外壳上的 BLE 配网键（内部即 BOOT 键）不放</strong>。</li>
+        <li>保持按住并<strong>将接收器插入电脑 USB 口</strong>，插稳后即可松开按键（此时已进入 ROM 下载模式）。</li>
+        <li>点击下方 <strong>「连接并刷写固件」</strong>，在浏览器弹窗中选择 <code>USB JTAG/serial debug unit</code> 或串口设备并确认。</li>
+        <li>提示刷写完成后，<strong>重新插拔一次接收器</strong>即可启动新固件。</li>
+      </ol>
+    </section>
+
+    <div class="actions">
+      <esp-web-install-button manifest="./esp-web-manifest.json">
+        <button slot="activate" class="flash-btn">连接并刷写固件</button>
+        <span slot="unsupported">当前浏览器不支持 Web Serial，请改用 Chrome / Edge。</span>
+        <span slot="not-allowed">需要在 HTTPS 或 localhost 环境下运行。</span>
+      </esp-web-install-button>
+
+      <div class="links">
+        <a href="https://github.com/tentacle-pro/stadia_wave/releases" target="_blank" rel="noreferrer">查看历史固件与 Changelog ↗</a>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    if (!("serial" in navigator)) {
+      document.getElementById("no-serial-warn").style.display = "block";
+    }
+    fetch("./esp-web-manifest.json")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const el = document.getElementById("fw-version");
+        el.textContent = data && data.version ? `当前固件 v${data.version}` : "ESP32-S3";
+      })
+      .catch(() => {
+        document.getElementById("fw-version").textContent = "ESP32-S3";
+      });
+  </script>
+</body>
+</html>
