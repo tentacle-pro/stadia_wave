@@ -9,12 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_app_desc.h"
 #include "esp_audio_dec.h"
 #include "esp_audio_enc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_private/usb_phy.h"
+#include "esp_system.h"
 #include "esp_timer.h"
+#include "soc/rtc_cntl_reg.h"
+#include "soc/soc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -161,6 +165,7 @@ _Static_assert(sizeof(swav_remote_report_t) == 63, "Remote report payload must b
 #define SWAV_CMD_BLE_PROV       0x05
 #define SWAV_CMD_HID_KEYBOARD   0x06
 #define SWAV_CMD_HID_MOUSE      0x07
+#define SWAV_CMD_ENTER_BOOTLOADER 0x08
 
 #define REPORT_ID_REMOTE_KBD    0x02
 #define REPORT_ID_REMOTE_MOUSE  0x03
@@ -212,6 +217,7 @@ static volatile usb_gamepad_mode_t s_mode_switch_target = USB_GAMEPAD_MODE_DS4;
 static volatile bool s_mode_switch_save_nvs = false;
 static volatile bool s_mode_switch_rumble = false;
 static volatile bool s_ble_prov_pending = false;
+static volatile int64_t s_bootloader_reboot_us = 0;
 static volatile uint32_t s_raw_buttons = 0;
 
 // XInput TinyUSB custom class driver state
@@ -533,6 +539,34 @@ static void trigger_remote_switch(bool enter_remote)
     }
 }
 
+static void build_swav_status_payload(uint8_t *buf, size_t len)
+{
+    if (!buf || len < 9) {
+        return;
+    }
+    memset(buf, 0, len);
+    memcpy(buf, "SWAV", 4);
+    buf[4] = 0x01; // proto_ver
+    buf[5] = (uint8_t)usb_descriptors_get_mode();
+    buf[6] = (uint8_t)s_last_gamepad_mode;
+    uint8_t base_flags = 0;
+    uint8_t batt = 0xFF;
+    portENTER_CRITICAL(&s_lock);
+    base_flags = s_remote_report.flags;
+    batt = s_remote_report.battery_pct;
+    portEXIT_CRITICAL(&s_lock);
+    buf[7] = build_live_status_flags(base_flags);
+    buf[8] = batt;
+    if (len >= 41) {
+        const esp_app_desc_t *app_desc = esp_app_get_description();
+        if (app_desc && app_desc->version[0] != '\0') {
+            size_t vlen = strnlen(app_desc->version, 31);
+            memcpy(&buf[9], app_desc->version, vlen);
+            buf[9 + vlen] = '\0';
+        }
+    }
+}
+
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request)
 {
     if (stage != CONTROL_STAGE_SETUP) {
@@ -551,25 +585,18 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
         }
         // Windows Companion 1Hz telemetry query on WinUSB Interface 5: bRequest=0x57, wValue=0x0002
         if (request->bRequest == 0x57 && request->wValue == 0x0002) {
-            static uint8_t status_buf[16];
-            memset(status_buf, 0, sizeof(status_buf));
-            memcpy(status_buf, "SWAV", 4);
-            status_buf[4] = 0x01;
-            status_buf[5] = (uint8_t)usb_descriptors_get_mode();
-            status_buf[6] = (uint8_t)s_last_gamepad_mode;
-            uint8_t base_flags = 0;
-            uint8_t batt = 0xFF;
-            portENTER_CRITICAL(&s_lock);
-            base_flags = s_remote_report.flags;
-            batt = s_remote_report.battery_pct;
-            portEXIT_CRITICAL(&s_lock);
-            status_buf[7] = build_live_status_flags(base_flags);
-            status_buf[8] = batt;
+            static uint8_t status_buf[63];
+            build_swav_status_payload(status_buf, sizeof(status_buf));
             return tud_control_xfer(rhport, request, status_buf, sizeof(status_buf));
         }
         // Windows Companion BLE provisioning trigger on WinUSB Interface 5: bRequest=0x57, wValue=0x0003
         if (request->bRequest == 0x57 && request->wValue == 0x0003) {
             s_ble_prov_pending = true;
+            return tud_control_status(rhport, request);
+        }
+        // Windows Companion bootloader reboot on WinUSB Interface 5: bRequest=0x57, wValue=0x0004
+        if (request->bRequest == 0x57 && request->wValue == 0x0004) {
+            s_bootloader_reboot_us = esp_timer_get_time() + 50000;
             return tud_control_status(rhport, request);
         }
     }
@@ -657,19 +684,7 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
         return 48;
     }
     if (report_id == 0xF0 && reqlen >= 63) {
-        memset(buffer, 0, 63);
-        memcpy(buffer, "SWAV", 4);
-        buffer[4] = 0x01; // proto_ver
-        buffer[5] = (uint8_t)usb_descriptors_get_mode();
-        buffer[6] = (uint8_t)s_last_gamepad_mode;
-        uint8_t base_flags = 0;
-        uint8_t batt = 0xFF;
-        portENTER_CRITICAL(&s_lock);
-        base_flags = s_remote_report.flags;
-        batt = s_remote_report.battery_pct;
-        portEXIT_CRITICAL(&s_lock);
-        buffer[7] = build_live_status_flags(base_flags);
-        buffer[8] = batt;
+        build_swav_status_payload(buffer, 63);
         return 63;
     }
     return 0;
@@ -801,6 +816,9 @@ static void handle_swav_cmd(const uint8_t *payload, uint16_t len)
                     (int8_t)payload[9]
                 );
             }
+            break;
+        case SWAV_CMD_ENTER_BOOTLOADER:
+            s_bootloader_reboot_us = esp_timer_get_time() + 50000;
             break;
         default:
             break;
@@ -1200,6 +1218,15 @@ static void usb_hid_task(void *arg)
         if (s_ble_prov_pending) {
             s_ble_prov_pending = false;
             ble_provisioner_start_scan();
+        }
+
+        if (s_bootloader_reboot_us > 0 && esp_timer_get_time() >= s_bootloader_reboot_us) {
+            s_bootloader_reboot_us = 0;
+            ESP_LOGW(TAG, "Entering USB ROM download mode by SWAV command");
+            tud_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(50));
+            REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+            esp_restart();
         }
 
         static uint8_t remote_tel_div = 0;

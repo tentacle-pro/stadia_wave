@@ -36,6 +36,7 @@ idf_component_register(
         esp_rom
         esp_timer
         esp_ringbuf
+        esp_app_format
         espressif__cjson
         espressif__usb_device_uac
         espressif__tinyusb

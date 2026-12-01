@@ -27,6 +27,7 @@ const CMD_MIC_MODE: u8 = 0x04;
 const CMD_BLE_PROV: u8 = 0x05;
 const CMD_HID_KEYBOARD: u8 = 0x06;
 const CMD_HID_MOUSE: u8 = 0x07;
+const CMD_ENTER_BOOTLOADER: u8 = 0x08;
 
 const USAGE_PAGE_VENDOR: u16 = 0xFF00;
 
@@ -210,7 +211,7 @@ pub fn detect_mode(api: &mut HidApi) -> AdapterMode {
     AdapterMode::Disconnected
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GamepadTelemetry {
     pub ready: bool,
     pub headset: bool,
@@ -218,15 +219,26 @@ pub struct GamepadTelemetry {
     pub charging: bool,
     pub rumble_ready: bool,
     pub battery_percent: Option<u8>,
+    pub firmware_version: Option<String>,
 }
 
 fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
-    // payload starts at "SWAV" magic: [0..4]="SWAV", [4]=ver, [5]=cur_mode, [6]=fallback, [7]=flags, [8]=battery_pct
+    // payload starts at "SWAV" magic:
+    // [0..4]="SWAV", [4]=ver, [5]=cur_mode, [6]=fallback, [7]=flags, [8]=battery_pct, [9..41]=firmware_version
     if payload.len() < 9 || &payload[0..4] != SWAV_MAGIC {
         return None;
     }
     let flags = payload[7];
     let batt = payload[8];
+    let firmware_version = if payload.len() > 9 {
+        let end = payload.len().min(41);
+        let slice = &payload[9..end];
+        let nul = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        let ver = std::str::from_utf8(&slice[..nul]).ok()?.trim();
+        (!ver.is_empty()).then(|| ver.to_string())
+    } else {
+        None
+    };
     Some(GamepadTelemetry {
         ready: (flags & 0x01) != 0,
         headset: (flags & 0x02) != 0,
@@ -234,6 +246,7 @@ fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
         charging: (flags & 0x08) != 0,
         rumble_ready: (flags & 0x10) != 0,
         battery_percent: (batt <= 100).then_some(batt),
+        firmware_version,
     })
 }
 
@@ -343,7 +356,7 @@ impl GamepadConnection {
                     value: 0x0002,
                     index: 5,
                 };
-                let mut buf = [0u8; 16];
+                let mut buf = [0u8; 63];
                 let n = itf
                     .control_in_blocking(ctrl, &mut buf, Duration::from_millis(500))
                     .context("读取 WinUSB 0x57/0x02 遥测失败")?;
@@ -377,6 +390,36 @@ impl GamepadConnection {
                 };
                 itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
                     .context("发送 WinUSB BLE 配网控制传输 (0x57/0x03) 失败")?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn enter_bootloader(&self) -> Result<()> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_ENTER_BOOTLOADER, &[]);
+                macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
+                    .context("发送 DS4 Feature 0xF0 进入下载模式指令失败")
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Ds4(dev) => {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_ENTER_BOOTLOADER, &[]);
+                dev.send_feature_report(&rep)
+                    .context("发送 DS4 Feature 0xF0 进入下载模式指令失败")?;
+                Ok(())
+            }
+            Self::XInput(itf) => {
+                let ctrl = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Vendor,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0x57,
+                    value: 0x0004,
+                    index: 5,
+                };
+                itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
+                    .context("发送 WinUSB 进入下载模式控制传输 (0x57/0x04) 失败")?;
                 Ok(())
             }
         }
@@ -548,6 +591,30 @@ impl RemoteConnection {
         Ok(())
     }
 
+    pub fn read_telemetry(&self) -> Result<GamepadTelemetry> {
+        let mut buf = [0u8; 64];
+        buf[0] = REPORT_ID_FEATURE_CTRL;
+        let n = self
+            .dev
+            .get_feature_report(&mut buf)
+            .context("读取 Remote Feature 0xF0 遥测失败")?;
+        if n < 10 {
+            bail!("Feature 0xF0 响应长度不足 ({n})");
+        }
+        let payload = if buf[0] == REPORT_ID_FEATURE_CTRL {
+            &buf[1..n]
+        } else {
+            &buf[..n]
+        };
+        parse_status_payload(payload).context("解析 Remote Feature 0xF0 遥测失败")
+    }
+
+    pub fn enter_bootloader(&self) -> Result<()> {
+        let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_ENTER_BOOTLOADER, &[]);
+        self.dev.write(&rep)?;
+        Ok(())
+    }
+
     pub fn send_hid_keyboard(&self, modifiers: u8, keys: [u8; 6]) -> Result<()> {
         let args = [
             modifiers, keys[0], keys[1], keys[2], keys[3], keys[4], keys[5],
@@ -569,5 +636,25 @@ impl RemoteConnection {
         let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_HID_MOUSE, &args);
         self.dev.write(&rep)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_status_payload_handles_legacy_and_versioned_frames() {
+        let legacy = [b'S', b'W', b'A', b'V', 1, 0, 0, 0x1F, 85];
+        let parsed = parse_status_payload(&legacy).expect("legacy payload");
+        assert!(parsed.ready);
+        assert_eq!(parsed.battery_percent, Some(85));
+        assert_eq!(parsed.firmware_version, None);
+
+        let mut versioned = [0u8; 63];
+        versioned[0..9].copy_from_slice(&legacy);
+        versioned[9..14].copy_from_slice(b"0.1.0");
+        let parsed = parse_status_payload(&versioned).expect("versioned payload");
+        assert_eq!(parsed.firmware_version.as_deref(), Some("0.1.0"));
     }
 }
