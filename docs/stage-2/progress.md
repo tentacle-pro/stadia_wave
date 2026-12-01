@@ -11,6 +11,7 @@
 | 编号 | 范围 | 验证内容 | 状态 | 关键结论 / 阻塞点 |
 | :--- | :--- | :--- | :---: | :--- |
 | **Stage-2_PoC-1** | `stage-1_firmware` + `esp32s3/stage-2_PoC-1` (`hidapi` + `nusb`) | DS4/XInput → Remote (`1209:57A2`) 唤切、17 键全量上报（含 Assistant/Capture）、震动下行、麦控切换、切回 Gamepad、双 UAC 音频共存 | `已通过` | 真机一次测试通过：无感切入 `1209:57A2`、100Hz 17 键与遥测、震动/麦控下行、退出自动切回 Gamepad 全部正常 |
+| **Stage-2_PoC-2** | `stage-1_firmware` (Remote) + `crates/adapter` + `apps/companion` | Remote 模式双 HID 接口隔离（Interface 0 纯 Vendor `0xFF00` + Interface 5 `EP 0x84` Keyboard/Mouse），验证「去 macOS 辅助功能权限」与硬件级摇杆鼠标手感（详见 [hardware-hid-poc.md](./hardware-hid-poc.md)） | `已通过` | 零辅助功能权限遥控、双 UAC 2.0 耳机/麦克风并发与硬件鼠标手感全部真机通过；「新键盘向导」仅首次弹出一次；已补充 36px/格硬件滚轮亚刻度累加器校准右摇杆速度 |
 
 ---
 

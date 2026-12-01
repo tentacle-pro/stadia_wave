@@ -46,9 +46,9 @@ extern "C" {
 #define CFG_TUD_ENDPOINT0_SIZE    64
 #endif
 
-// Enable HID + 2 separate UAC 2.0 Audio Functions (Headphone + Mic)
+// Enable HID (inst 0: DS4 / Remote Vendor, inst 1: Remote Keyboard+Mouse) + 2 separate UAC 2.0 Audio Functions
 #define CFG_TUD_TASK_QUEUE_SZ     64
-#define CFG_TUD_HID               1
+#define CFG_TUD_HID               2
 #define CFG_TUD_HID_EP_BUFSIZE    64
 
 #define CFG_TUD_AUDIO                                      2

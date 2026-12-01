@@ -25,6 +25,10 @@ const CMD_RETURN_GAMEPAD: u8 = 0x02;
 const CMD_RUMBLE: u8 = 0x03;
 const CMD_MIC_MODE: u8 = 0x04;
 const CMD_BLE_PROV: u8 = 0x05;
+const CMD_HID_KEYBOARD: u8 = 0x06;
+const CMD_HID_MOUSE: u8 = 0x07;
+
+const USAGE_PAGE_VENDOR: u16 = 0xFF00;
 
 /// Stadia raw 32-bit button bitmask mapped to lowercase canonical names used by
 /// `wave-companion` (`mapping.rs` / `dictation.rs`).
@@ -177,11 +181,17 @@ fn is_stadiawave_ds4(info: &hidapi::DeviceInfo) -> bool {
     product.contains("StadiaWave") || mfg.contains("StadiaWave")
 }
 
+fn is_stadiawave_remote_vendor(info: &hidapi::DeviceInfo) -> bool {
+    info.vendor_id() == VID_STADIAWAVE
+        && info.product_id() == PID_REMOTE
+        && (info.usage_page() == USAGE_PAGE_VENDOR || info.usage_page() == 0)
+}
+
 /// Detect which mode the StadiaWave ESP32-S3 adapter is currently enumerating as.
 pub fn detect_mode(api: &mut HidApi) -> AdapterMode {
     let _ = api.refresh_devices();
     for info in api.device_list() {
-        if info.vendor_id() == VID_STADIAWAVE && info.product_id() == PID_REMOTE {
+        if is_stadiawave_remote_vendor(info) {
             return AdapterMode::Remote;
         }
     }
@@ -493,7 +503,7 @@ impl RemoteConnection {
     pub fn open(api: &mut HidApi) -> Result<Option<Self>> {
         let _ = api.refresh_devices();
         for info in api.device_list() {
-            if info.vendor_id() == VID_STADIAWAVE && info.product_id() == PID_REMOTE {
+            if is_stadiawave_remote_vendor(info) {
                 let dev = info
                     .open_device(api)
                     .context("打开 StadiaWave Remote (1209:57A2) 失败")?;
@@ -534,6 +544,29 @@ impl RemoteConnection {
 
     pub fn return_to_gamepad(&self) -> Result<()> {
         let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_RETURN_GAMEPAD, &[]);
+        self.dev.write(&rep)?;
+        Ok(())
+    }
+
+    pub fn send_hid_keyboard(&self, modifiers: u8, keys: [u8; 6]) -> Result<()> {
+        let args = [
+            modifiers, keys[0], keys[1], keys[2], keys[3], keys[4], keys[5],
+        ];
+        let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_HID_KEYBOARD, &args);
+        self.dev.write(&rep)?;
+        Ok(())
+    }
+
+    pub fn send_hid_mouse(
+        &self,
+        buttons: u8,
+        dx: i8,
+        dy: i8,
+        wheel: i8,
+        pan: i8,
+    ) -> Result<()> {
+        let args = [buttons, dx as u8, dy as u8, wheel as u8, pan as u8];
+        let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_HID_MOUSE, &args);
         self.dev.write(&rep)?;
         Ok(())
     }

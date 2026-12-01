@@ -29,28 +29,9 @@ const K_IO_HID_REPORT_TYPE_FEATURE: i32 = 2;
 const K_IO_RETURN_SUCCESS: IOReturn = 0;
 
 #[link(name = "IOKit", kind = "framework")]
-#[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFRelease(cf: CFTypeRef);
-    fn CFSetGetCount(the_set: CFSetRef) -> CFIndex;
-    fn CFSetGetValues(the_set: CFSetRef, values: *mut *const c_void);
-    fn CFStringCreateWithCString(
-        alloc: CFAllocatorRef,
-        c_str: *const c_char,
-        encoding: u32,
-    ) -> CFStringRef;
-    fn CFStringGetCString(
-        the_string: CFStringRef,
-        buffer: *mut c_char,
-        buffer_size: CFIndex,
-        encoding: u32,
-    ) -> bool;
-    fn CFNumberGetValue(number: CFNumberRef, the_type: i32, value_ptr: *mut c_void) -> bool;
-
     fn IOHIDManagerCreate(allocator: CFAllocatorRef, options: u32) -> IOHIDManagerRef;
     fn IOHIDManagerSetDeviceMatching(manager: IOHIDManagerRef, matching: CFDictionaryRef);
-    fn IOHIDManagerOpen(manager: IOHIDManagerRef, options: u32) -> IOReturn;
-    fn IOHIDManagerClose(manager: IOHIDManagerRef, options: u32) -> IOReturn;
     fn IOHIDManagerCopyDevices(manager: IOHIDManagerRef) -> CFSetRef;
 
     fn IOHIDDeviceGetProperty(device: IOHIDDeviceRef, key: CFStringRef) -> CFTypeRef;
@@ -72,28 +53,42 @@ unsafe extern "C" {
     ) -> IOReturn;
 }
 
-unsafe fn cf_str(s: &CStr) -> CFStringRef {
-    unsafe { CFStringCreateWithCString(ptr::null(), s.as_ptr(), K_CF_STRING_ENCODING_UTF8) }
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+
+    fn CFRelease(cf: CFTypeRef);
+    fn CFSetGetCount(the_set: CFSetRef) -> CFIndex;
+    fn CFSetGetValues(the_set: CFSetRef, values: *mut *const c_void);
+    fn CFStringCreateWithCString(
+        alloc: CFAllocatorRef,
+        c_str: *const c_char,
+        encoding: u32,
+    ) -> CFStringRef;
+    fn CFStringGetCString(
+        the_string: CFStringRef,
+        buffer: *mut c_char,
+        buffer_size: CFIndex,
+        encoding: u32,
+    ) -> bool;
+    fn CFNumberCreate(
+        allocator: CFAllocatorRef,
+        the_type: i32,
+        value_ptr: *const c_void,
+    ) -> CFNumberRef;
+    fn CFDictionaryCreate(
+        allocator: CFAllocatorRef,
+        keys: *const CFTypeRef,
+        values: *const CFTypeRef,
+        num_values: CFIndex,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFDictionaryRef;
 }
 
-unsafe fn get_int_prop(dev: IOHIDDeviceRef, key: &CStr) -> Option<i32> {
-    unsafe {
-        let k = cf_str(key);
-        if k.is_null() {
-            return None;
-        }
-        let val = IOHIDDeviceGetProperty(dev, k);
-        CFRelease(k);
-        if val.is_null() {
-            return None;
-        }
-        let mut out: i32 = 0;
-        if CFNumberGetValue(val, K_CF_NUMBER_SINT32_TYPE, &mut out as *mut i32 as *mut c_void) {
-            Some(out)
-        } else {
-            None
-        }
-    }
+unsafe fn cf_str(s: &CStr) -> CFStringRef {
+    unsafe { CFStringCreateWithCString(ptr::null(), s.as_ptr(), K_CF_STRING_ENCODING_UTF8) }
 }
 
 unsafe fn get_str_prop(dev: IOHIDDeviceRef, key: &CStr) -> Option<String> {
@@ -132,11 +127,48 @@ fn with_stadiawave_ds4<T>(
         if mgr.is_null() {
             bail!("IOHIDManagerCreate failed");
         }
-        IOHIDManagerSetDeviceMatching(mgr, ptr::null());
-        let rc = IOHIDManagerOpen(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
-        if rc != K_IO_RETURN_SUCCESS {
-            CFRelease(mgr);
-            bail!("IOHIDManagerOpen failed: 0x{:08x}", rc);
+
+        // Match ONLY the target VID/PID (never pass NULL, which matches keyboards and triggers
+        // macOS TCC kIOReturnNotPermitted 0xe00002e2 when Input Monitoring/Accessibility is off).
+        let k_vid = cf_str(c"VendorID");
+        let k_pid = cf_str(c"ProductID");
+        let v_vid_val = vid as i32;
+        let v_pid_val = pid as i32;
+        let v_vid = CFNumberCreate(
+            ptr::null(),
+            K_CF_NUMBER_SINT32_TYPE,
+            &v_vid_val as *const i32 as *const c_void,
+        );
+        let v_pid = CFNumberCreate(
+            ptr::null(),
+            K_CF_NUMBER_SINT32_TYPE,
+            &v_pid_val as *const i32 as *const c_void,
+        );
+        let keys = [k_vid, k_pid];
+        let vals = [v_vid as CFTypeRef, v_pid as CFTypeRef];
+        let matching = CFDictionaryCreate(
+            ptr::null(),
+            keys.as_ptr(),
+            vals.as_ptr(),
+            2,
+            &raw const kCFTypeDictionaryKeyCallBacks,
+            &raw const kCFTypeDictionaryValueCallBacks,
+        );
+        IOHIDManagerSetDeviceMatching(mgr, matching);
+        if !matching.is_null() {
+            CFRelease(matching);
+        }
+        if !k_vid.is_null() {
+            CFRelease(k_vid);
+        }
+        if !k_pid.is_null() {
+            CFRelease(k_pid);
+        }
+        if !v_vid.is_null() {
+            CFRelease(v_vid);
+        }
+        if !v_pid.is_null() {
+            CFRelease(v_pid);
         }
 
         let set = IOHIDManagerCopyDevices(mgr);
@@ -149,11 +181,6 @@ fn with_stadiawave_ds4<T>(
             }
             for raw in vals {
                 let dev = raw as IOHIDDeviceRef;
-                let v = get_int_prop(dev, c"VendorID").unwrap_or(0) as u16;
-                let p = get_int_prop(dev, c"ProductID").unwrap_or(0) as u16;
-                if v != vid || p != pid {
-                    continue;
-                }
                 let prod = get_str_prop(dev, c"Product").unwrap_or_default();
                 let mfg = get_str_prop(dev, c"Manufacturer").unwrap_or_default();
                 if prod.contains("StadiaWave") || mfg.contains("StadiaWave") {
@@ -180,7 +207,6 @@ fn with_stadiawave_ds4<T>(
         if !set.is_null() {
             CFRelease(set);
         }
-        IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
         CFRelease(mgr);
         result
     }

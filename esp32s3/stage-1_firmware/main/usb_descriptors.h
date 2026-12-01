@@ -16,6 +16,8 @@ enum {
 #define ITF_NUM_HID            ITF_NUM_GAMEPAD
 #define ITF_NUM_XINPUT_WINUSB  5
 #define ITF_NUM_TOTAL_XINPUT   6
+#define ITF_NUM_REMOTE_KBM     5
+#define ITF_NUM_TOTAL_REMOTE   6
 
 typedef enum {
     USB_GAMEPAD_MODE_DS4    = 0,

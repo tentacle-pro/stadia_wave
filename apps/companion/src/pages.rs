@@ -1,5 +1,5 @@
 use crate::{
-    asr, desktop,
+    asr,
     dictation::Dictation,
     network::{Command, ViewState},
 };
@@ -117,11 +117,6 @@ pub(crate) fn control() -> nsh_core::element::View {
         .border_color(rgb(0xb9cbc5))
         .bg(rgb(SURFACE))
 }
-
-// The modern extension host ignores `?privacy-…` as an anchor; the legacy host
-// forwards to the same pane and keeps the anchor, which the system resolves.
-const ACCESSIBILITY_SETTINGS: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement {
     let licenses = std::env::current_exe().ok().and_then(|executable| {
@@ -548,16 +543,11 @@ pub fn overview(
     page: Signal<usize>,
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
 ) -> impl IntoElement {
-    let authorized = signal(desktop::authorized());
     let stats = signal(crate::statistics::read());
     let default_output = signal(wave_adapter::audio::default_output_device_name());
     let ble_wizard = signal(false);
     let flash_wizard = signal(false);
     set_interval(std::time::Duration::from_millis(750), move || {
-        let next = desktop::authorized();
-        if next != authorized.get() {
-            authorized.set(next);
-        }
         let next = crate::statistics::read();
         if next != stats.get() {
             stats.set(next);
@@ -671,7 +661,7 @@ pub fn overview(
                     },
                     adapter_present,
                 ))
-                .child(adapter_photo(120.0))
+                .child(adapter_photo(156.0))
                 .child(connection(
                     move || {
                         let s = model.get();
@@ -703,49 +693,6 @@ pub fn overview(
                         .flex_1()
                         .gap_1()
                         .pt_3()
-                        .child(
-                            view()
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .py_1()
-                                        .child(
-                                            text("辅助功能权限")
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(MUTED)),
-                                        )
-                                        .child(
-                                            button()
-                                                .on_press(move || {
-                                                    spawn(async move {
-                                                        let _ =
-                                                            open_url(ACCESSIBILITY_SETTINGS).await;
-                                                    });
-                                                })
-                                                .child(
-                                                    text(move || {
-                                                        if authorized.get() {
-                                                            "✓ 已授权"
-                                                        } else {
-                                                            "未授权 · 去开启 ↗"
-                                                        }
-                                                    })
-                                                    .text_size(px(12.0))
-                                                    .text_color(move || {
-                                                        rgb(if authorized.get() {
-                                                            MINT
-                                                        } else {
-                                                            0xb45309
-                                                        })
-                                                    }),
-                                                ),
-                                        ),
-                                )
-                                .child(rule()),
-                        )
                         .child(
                             view()
                                 .child(

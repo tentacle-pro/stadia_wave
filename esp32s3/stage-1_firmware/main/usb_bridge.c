@@ -159,6 +159,22 @@ _Static_assert(sizeof(swav_remote_report_t) == 63, "Remote report payload must b
 #define SWAV_CMD_RUMBLE         0x03
 #define SWAV_CMD_MIC_MODE       0x04
 #define SWAV_CMD_BLE_PROV       0x05
+#define SWAV_CMD_HID_KEYBOARD   0x06
+#define SWAV_CMD_HID_MOUSE      0x07
+
+#define REPORT_ID_REMOTE_KBD    0x02
+#define REPORT_ID_REMOTE_MOUSE  0x03
+
+typedef struct {
+    uint8_t report_id;
+    uint8_t len;
+    uint8_t data[8];
+} swav_hid_out_item_t;
+
+#define SWAV_HID_OUT_Q_SIZE 32
+static swav_hid_out_item_t s_hid_out_q[SWAV_HID_OUT_Q_SIZE];
+static volatile uint8_t s_hid_out_head = 0;
+static volatile uint8_t s_hid_out_tail = 0;
 
 // NVS USB mode preference: 0=Auto (DS4 default, auto-switch to XInput on Windows 0xEE), 1=Force DS4, 2=Force XInput
 #define USB_PREF_AUTO   0
@@ -659,6 +675,84 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
     return 0;
 }
 
+static inline int8_t clamp_i8_sum(int8_t a, int8_t b)
+{
+    int sum = (int)a + (int)b;
+    if (sum > 127) return 127;
+    if (sum < -127) return -127;
+    return (int8_t)sum;
+}
+
+static void swav_hid_out_clear(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_hid_out_head = 0;
+    s_hid_out_tail = 0;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static void swav_hid_out_enqueue_kbd(uint8_t modifier, const uint8_t keys[6])
+{
+    portENTER_CRITICAL(&s_lock);
+    uint8_t next = (uint8_t)((s_hid_out_head + 1) % SWAV_HID_OUT_Q_SIZE);
+    if (next == s_hid_out_tail) {
+        s_hid_out_tail = (uint8_t)((s_hid_out_tail + 1) % SWAV_HID_OUT_Q_SIZE);
+    }
+    swav_hid_out_item_t *it = &s_hid_out_q[s_hid_out_head];
+    it->report_id = REPORT_ID_REMOTE_KBD;
+    it->len = 8;
+    it->data[0] = modifier;
+    it->data[1] = 0x00;
+    memcpy(&it->data[2], keys, 6);
+    s_hid_out_head = next;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static void swav_hid_out_enqueue_mouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel, int8_t pan)
+{
+    portENTER_CRITICAL(&s_lock);
+    // Coalesce consecutive relative mouse deltas when button state is unchanged
+    if (s_hid_out_head != s_hid_out_tail) {
+        uint8_t last = (uint8_t)((s_hid_out_head + SWAV_HID_OUT_Q_SIZE - 1) % SWAV_HID_OUT_Q_SIZE);
+        swav_hid_out_item_t *prev = &s_hid_out_q[last];
+        if (prev->report_id == REPORT_ID_REMOTE_MOUSE && prev->data[0] == buttons) {
+            prev->data[1] = (uint8_t)clamp_i8_sum((int8_t)prev->data[1], dx);
+            prev->data[2] = (uint8_t)clamp_i8_sum((int8_t)prev->data[2], dy);
+            prev->data[3] = (uint8_t)clamp_i8_sum((int8_t)prev->data[3], wheel);
+            prev->data[4] = (uint8_t)clamp_i8_sum((int8_t)prev->data[4], pan);
+            portEXIT_CRITICAL(&s_lock);
+            return;
+        }
+    }
+    uint8_t next = (uint8_t)((s_hid_out_head + 1) % SWAV_HID_OUT_Q_SIZE);
+    if (next == s_hid_out_tail) {
+        s_hid_out_tail = (uint8_t)((s_hid_out_tail + 1) % SWAV_HID_OUT_Q_SIZE);
+    }
+    swav_hid_out_item_t *it = &s_hid_out_q[s_hid_out_head];
+    it->report_id = REPORT_ID_REMOTE_MOUSE;
+    it->len = 5;
+    it->data[0] = buttons;
+    it->data[1] = (uint8_t)dx;
+    it->data[2] = (uint8_t)dy;
+    it->data[3] = (uint8_t)wheel;
+    it->data[4] = (uint8_t)pan;
+    s_hid_out_head = next;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static bool swav_hid_out_dequeue(swav_hid_out_item_t *out)
+{
+    bool ok = false;
+    portENTER_CRITICAL(&s_lock);
+    if (s_hid_out_head != s_hid_out_tail) {
+        *out = s_hid_out_q[s_hid_out_tail];
+        s_hid_out_tail = (uint8_t)((s_hid_out_tail + 1) % SWAV_HID_OUT_Q_SIZE);
+        ok = true;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    return ok;
+}
+
 static void handle_swav_cmd(const uint8_t *payload, uint16_t len)
 {
     if (len < 5 || memcmp(payload, "SWAV", 4) != 0) {
@@ -667,9 +761,11 @@ static void handle_swav_cmd(const uint8_t *payload, uint16_t len)
     uint8_t cmd = payload[4];
     switch (cmd) {
         case SWAV_CMD_ENTER_REMOTE:
+            swav_hid_out_clear();
             trigger_remote_switch(true);
             break;
         case SWAV_CMD_RETURN_GAMEPAD:
+            swav_hid_out_clear();
             display_rpc_set_mic_control_mode(2); // Restore auto PTT
             trigger_remote_switch(false);
             break;
@@ -689,6 +785,22 @@ static void handle_swav_cmd(const uint8_t *payload, uint16_t len)
             break;
         case SWAV_CMD_BLE_PROV:
             s_ble_prov_pending = true;
+            break;
+        case SWAV_CMD_HID_KEYBOARD:
+            if (len >= 12) {
+                swav_hid_out_enqueue_kbd(payload[5], &payload[6]);
+            }
+            break;
+        case SWAV_CMD_HID_MOUSE:
+            if (len >= 10) {
+                swav_hid_out_enqueue_mouse(
+                    payload[5],
+                    (int8_t)payload[6],
+                    (int8_t)payload[7],
+                    (int8_t)payload[8],
+                    (int8_t)payload[9]
+                );
+            }
             break;
         default:
             break;
@@ -1090,10 +1202,11 @@ static void usb_hid_task(void *arg)
             ble_provisioner_start_scan();
         }
 
+        static uint8_t remote_tel_div = 0;
+        usb_gamepad_mode_t cur_mode = usb_descriptors_get_mode();
         bool allow_gp = tud_mounted() && s_usb_mounted_us > 0 &&
                         (esp_timer_get_time() - s_usb_mounted_us >= 1500000);
         if (allow_gp) {
-            usb_gamepad_mode_t cur_mode = usb_descriptors_get_mode();
             if (cur_mode == USB_GAMEPAD_MODE_XINPUT) {
                 xinput_report_t xout;
                 portENTER_CRITICAL(&s_lock);
@@ -1102,16 +1215,28 @@ static void usb_hid_task(void *arg)
                 if (xinput_send_report(&xout)) {
                     sent_5s++;
                 }
-            } else if (cur_mode == USB_GAMEPAD_MODE_REMOTE && tud_hid_ready()) {
-                swav_remote_report_t rout;
-                portENTER_CRITICAL(&s_lock);
-                rout = s_remote_report;
-                portEXIT_CRITICAL(&s_lock);
-                rout.seq = seq++;
-                rout.flags = build_live_status_flags(rout.flags);
-                rout.gamepad_mode = (uint8_t)s_last_gamepad_mode;
-                if (tud_hid_report(0x10, &rout, sizeof(rout))) {
-                    sent_5s++;
+            } else if (cur_mode == USB_GAMEPAD_MODE_REMOTE) {
+                // Instance 1 (EP 0x84): Hardware Keyboard & Mouse reports at 200Hz (5ms)
+                if (tud_hid_n_ready(1)) {
+                    swav_hid_out_item_t hid_item;
+                    if (swav_hid_out_dequeue(&hid_item)) {
+                        if (tud_hid_n_report(1, hid_item.report_id, hid_item.data, hid_item.len)) {
+                            sent_5s++;
+                        }
+                    }
+                }
+                // Instance 0 (EP 0x81): Vendor 0xFF00 telemetry at 100Hz (10ms)
+                if ((++remote_tel_div & 1U) == 0 && tud_hid_n_ready(0)) {
+                    swav_remote_report_t rout;
+                    portENTER_CRITICAL(&s_lock);
+                    rout = s_remote_report;
+                    portEXIT_CRITICAL(&s_lock);
+                    rout.seq = seq++;
+                    rout.flags = build_live_status_flags(rout.flags);
+                    rout.gamepad_mode = (uint8_t)s_last_gamepad_mode;
+                    if (tud_hid_n_report(0, 0x10, &rout, sizeof(rout))) {
+                        sent_5s++;
+                    }
                 }
             } else if (cur_mode == USB_GAMEPAD_MODE_DS4 && tud_hid_ready()) {
                 ds4_input_report_t out;
@@ -1153,7 +1278,7 @@ static void usb_hid_task(void *arg)
             s_hid_in_updates = 0;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(cur_mode == USB_GAMEPAD_MODE_REMOTE ? 5 : 10));
     }
 }
 

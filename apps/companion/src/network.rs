@@ -77,6 +77,17 @@ pub enum Command {
         duration_ms: u16,
     },
     TriggerBleProv,
+    HidKeyboard {
+        modifiers: u8,
+        keys: [u8; 6],
+    },
+    HidMouse {
+        buttons: u8,
+        dx: i8,
+        dy: i8,
+        wheel: i8,
+        pan: i8,
+    },
     Shutdown(tokio::sync::oneshot::Sender<()>),
 }
 
@@ -88,6 +99,7 @@ pub struct Worker {
 pub(crate) fn start_for_desktop(dictation: Option<Dictation>) -> Worker {
     let state = Arc::new(Mutex::new(ViewState::default()));
     let (tx, rx) = mpsc::unbounded_channel();
+    crate::desktop::set_hardware_hid_sender(tx.clone());
     let shared = state.clone();
     std::thread::spawn(move || {
         run_usb_worker(shared, rx, dictation);
@@ -120,6 +132,7 @@ fn status_for_mode(mode: AdapterMode, controller_ready: bool) -> String {
 
 fn clear_remote_session(state: &Arc<Mutex<ViewState>>, mode: AdapterMode) {
     crate::mapping::release();
+    crate::desktop::set_hardware_hid_active(false);
     let mut s = state.lock().unwrap();
     s.adapter_mode = mode;
     s.switching_mode = false;
@@ -184,6 +197,7 @@ fn run_usb_worker(
                         Ok(()) => match RemoteConnection::open(&mut api) {
                             Ok(Some(remote)) => {
                                 conn = Some(remote);
+                                crate::desktop::set_hardware_hid_active(true);
                                 prev_buttons = 0;
                                 let mut s = state.lock().unwrap();
                                 s.adapter_mode = AdapterMode::Remote;
@@ -286,6 +300,22 @@ fn run_usb_worker(
                         Err(err) => format!("触发 BLE 配网失败：{err:#}"),
                     };
                     state.lock().unwrap().command_result = msg;
+                }
+                Command::HidKeyboard { modifiers, keys } => {
+                    if let Some(remote) = &conn {
+                        let _ = remote.send_hid_keyboard(modifiers, keys);
+                    }
+                }
+                Command::HidMouse {
+                    buttons,
+                    dx,
+                    dy,
+                    wheel,
+                    pan,
+                } => {
+                    if let Some(remote) = &conn {
+                        let _ = remote.send_hid_mouse(buttons, dx, dy, wheel, pan);
+                    }
                 }
                 Command::Shutdown(ack) => {
                     drop(gp_conn.take());
@@ -613,6 +643,34 @@ fn run_usb_worker(
                     } else {
                         crate::mapping::release();
                     }
+
+                    // Flush any hardware HID keyboard/mouse commands produced by mapping::input immediately
+                    if let Some(remote) = &conn {
+                        let mut deferred = Vec::new();
+                        while let Ok(cmd) = commands.try_recv() {
+                            match cmd {
+                                Command::HidKeyboard { modifiers, keys } => {
+                                    let _ = remote.send_hid_keyboard(modifiers, keys);
+                                }
+                                Command::HidMouse {
+                                    buttons,
+                                    dx,
+                                    dy,
+                                    wheel,
+                                    pan,
+                                } => {
+                                    let _ = remote.send_hid_mouse(buttons, dx, dy, wheel, pan);
+                                }
+                                other => deferred.push(other),
+                            }
+                        }
+                        if !deferred.is_empty() {
+                            for other in deferred {
+                                // Re-queue non-HID commands via desktop sender if needed
+                                let _ = crate::desktop::requeue_command(other);
+                            }
+                        }
+                    }
                 }
                 Ok(None) => {}
                 Err(err) => {
@@ -644,6 +702,7 @@ fn run_usb_worker(
                 // Adapter is already in Remote mode (e.g. Companion restarted) -> attach automatically
                 if let Ok(Some(remote)) = RemoteConnection::open(&mut api) {
                     conn = Some(remote);
+                    crate::desktop::set_hardware_hid_active(true);
                     prev_buttons = 0;
                     let mut s = state.lock().unwrap();
                     s.adapter_mode = AdapterMode::Remote;

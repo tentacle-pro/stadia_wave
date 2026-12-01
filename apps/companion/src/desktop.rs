@@ -7,6 +7,175 @@ use objc2_app_kit::{
 use objc2_core_graphics::{CGEvent, CGEventFlags};
 use objc2_foundation::NSString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+use tokio::sync::mpsc;
+
+use crate::network::Command;
+
+static HW_HID_TX: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
+static HW_HID_ACTIVE: AtomicBool = AtomicBool::new(false);
+static HW_MOUSE_BUTTONS: AtomicU8 = AtomicU8::new(0);
+static HW_MOUSE_REM: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+static HW_SCROLL_REM: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+#[cfg(not(test))]
+static HW_LAST_SCROLL_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+#[cfg(not(test))]
+const HW_SCROLL_PIXELS_PER_DETENT: f64 = 40.0;
+#[cfg(not(test))]
+const HW_SCROLL_MIN_INTERVAL_MS: u128 = 22;
+
+pub fn set_hardware_hid_sender(tx: mpsc::UnboundedSender<Command>) {
+    let _ = HW_HID_TX.set(tx);
+}
+
+pub fn set_hardware_hid_active(active: bool) {
+    HW_HID_ACTIVE.store(active, Ordering::Relaxed);
+    if !active {
+        HW_MOUSE_BUTTONS.store(0, Ordering::Relaxed);
+        if let Ok(mut rem) = HW_MOUSE_REM.lock() {
+            *rem = (0.0, 0.0);
+        }
+        if let Ok(mut rem) = HW_SCROLL_REM.lock() {
+            *rem = (0.0, 0.0);
+        }
+    }
+}
+
+pub fn hardware_hid_active() -> bool {
+    HW_HID_ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn requeue_command(cmd: Command) -> Result<(), Command> {
+    if let Some(tx) = HW_HID_TX.get() {
+        tx.send(cmd).map_err(|e| e.0)
+    } else {
+        Err(cmd)
+    }
+}
+
+fn send_hw_keyboard(modifiers: u8, keys: [u8; 6]) -> bool {
+    if !hardware_hid_active() {
+        return false;
+    }
+    HW_HID_TX
+        .get()
+        .is_some_and(|tx| tx.send(Command::HidKeyboard { modifiers, keys }).is_ok())
+}
+
+#[cfg(not(test))]
+fn send_hw_mouse(buttons: u8, dx: i8, dy: i8, wheel: i8, pan: i8) -> bool {
+    if !hardware_hid_active() {
+        return false;
+    }
+    HW_HID_TX.get().is_some_and(|tx| {
+        tx.send(Command::HidMouse {
+            buttons,
+            dx,
+            dy,
+            wheel,
+            pan,
+        })
+        .is_ok()
+    })
+}
+
+#[cfg(not(test))]
+fn mac_keycode_to_hid_modifier(code: u16) -> u8 {
+    match code {
+        59 => 0x01, // Left Control
+        56 => 0x02, // Left Shift
+        58 => 0x04, // Left Option/Alt
+        55 => 0x08, // Left Command/GUI
+        62 => 0x10, // Right Control
+        60 => 0x20, // Right Shift
+        61 => 0x40, // Right Option/Alt
+        54 => 0x80, // Right Command/GUI
+        _ => 0,
+    }
+}
+
+#[cfg(not(test))]
+fn mac_keycode_to_hid_usage(code: u16) -> Option<u8> {
+    let usage = match code {
+        0 => 0x04,   // A
+        11 => 0x05,  // B
+        8 => 0x06,   // C
+        2 => 0x07,   // D
+        14 => 0x08,  // E
+        3 => 0x09,   // F
+        5 => 0x0A,   // G
+        4 => 0x0B,   // H
+        34 => 0x0C,  // I
+        38 => 0x0D,  // J
+        40 => 0x0E,  // K
+        37 => 0x0F,  // L
+        46 => 0x10,  // M
+        45 => 0x11,  // N
+        31 => 0x12,  // O
+        35 => 0x13,  // P
+        12 => 0x14,  // Q
+        15 => 0x15,  // R
+        1 => 0x16,   // S
+        17 => 0x17,  // T
+        32 => 0x18,  // U
+        9 => 0x19,   // V
+        13 => 0x1A,  // W
+        7 => 0x1B,   // X
+        16 => 0x1C,  // Y
+        6 => 0x1D,   // Z
+        18 => 0x1E,  // 1
+        19 => 0x1F,  // 2
+        20 => 0x20,  // 3
+        21 => 0x21,  // 4
+        23 => 0x22,  // 5
+        22 => 0x23,  // 6
+        26 => 0x24,  // 7
+        28 => 0x25,  // 8
+        25 => 0x26,  // 9
+        29 => 0x27,  // 0
+        36 => 0x28,  // Return
+        53 => 0x29,  // Escape
+        51 => 0x2A,  // Backspace
+        48 => 0x2B,  // Tab
+        49 => 0x2C,  // Space
+        27 => 0x2D,  // -
+        24 => 0x2E,  // =
+        33 => 0x2F,  // [
+        30 => 0x30,  // ]
+        42 => 0x31,  // \
+        41 => 0x33,  // ;
+        39 => 0x34,  // '
+        50 => 0x35,  // `
+        43 => 0x36,  // ,
+        47 => 0x37,  // .
+        44 => 0x38,  // /
+        57 => 0x39,  // CapsLock
+        122 => 0x3A, // F1
+        120 => 0x3B, // F2
+        99 => 0x3C,  // F3
+        118 => 0x3D, // F4
+        96 => 0x3E,  // F5
+        97 => 0x3F,  // F6
+        98 => 0x40,  // F7
+        100 => 0x41, // F8
+        101 => 0x42, // F9
+        109 => 0x43, // F10
+        103 => 0x44, // F11
+        111 => 0x45, // F12
+        115 => 0x4A, // Home
+        116 => 0x4B, // PageUp
+        117 => 0x4C, // ForwardDelete
+        119 => 0x4D, // End
+        121 => 0x4E, // PageDown
+        124 => 0x4F, // RightArrow
+        123 => 0x50, // LeftArrow
+        125 => 0x51, // DownArrow
+        126 => 0x52, // UpArrow
+        _ => return None,
+    };
+    Some(usage)
+}
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -50,7 +219,7 @@ pub fn set_dock_visible(visible: bool) {
 }
 
 pub fn authorized() -> bool {
-    unsafe { AXIsProcessTrusted() }
+    hardware_hid_active() || unsafe { AXIsProcessTrusted() }
 }
 
 pub fn copy(text: &str) -> Result<()> {
@@ -66,8 +235,8 @@ pub fn copy(text: &str) -> Result<()> {
 impl Target {
     pub fn prepare(&self) -> Result<()> {
         ensure!(
-            unsafe { AXIsProcessTrusted() },
-            "请在「系统设置 → 隐私与安全性 → 辅助功能」启用 Wave Companion，或先使用复制"
+            authorized(),
+            "请在「系统设置 → 隐私与安全性 → 辅助功能」启用 Wave Companion，或切换适配器至遥控模式"
         );
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
             .context("录音时的应用已关闭")?;
@@ -98,6 +267,13 @@ impl Target {
         if frontmost_target().as_ref() != Some(self) {
             return Ok(false);
         }
+        if hardware_hid_active() {
+            copy(text)?;
+            // Send physical USB HID Cmd+V (Left GUI 0x08 + Usage 'V' 0x19) then release
+            let _ = send_hw_keyboard(0x08, [0x19, 0, 0, 0, 0, 0]);
+            let _ = send_hw_keyboard(0x00, [0; 6]);
+            return Ok(true);
+        }
         ensure!(unsafe { AXIsProcessTrusted() }, "辅助功能权限不可用");
         let mut events = Vec::with_capacity(2);
         for down in [true, false] {
@@ -118,6 +294,37 @@ impl Target {
 // movement and repeated keyboard events consistently.
 #[cfg(not(test))]
 pub fn mapping_key(code: u16, down: bool, held: &std::collections::BTreeSet<u16>) {
+    if hardware_hid_active() {
+        let mut modifiers = 0u8;
+        let mut keys = [0u8; 6];
+        let mut count = 0usize;
+
+        let mut push_code = |c: u16| {
+            let m = mac_keycode_to_hid_modifier(c);
+            if m != 0 {
+                modifiers |= m;
+            } else if let Some(u) = mac_keycode_to_hid_usage(c)
+                && count < keys.len()
+                && !keys[..count].contains(&u)
+            {
+                keys[count] = u;
+                count += 1;
+            }
+        };
+
+        for &c in held {
+            if c == code && !down {
+                continue;
+            }
+            push_code(c);
+        }
+        if down {
+            push_code(code);
+        }
+        let _ = send_hw_keyboard(modifiers, keys);
+        return;
+    }
+
     use objc2_core_graphics::CGEventTapLocation;
     if let Some(event) = CGEvent::new_keyboard_event(None, code, down) {
         let mut flags = CGEventFlags::empty();
@@ -142,6 +349,15 @@ pub fn mapping_key(code: u16, down: bool, held: &std::collections::BTreeSet<u16>
 }
 #[cfg(not(test))]
 pub fn mapping_mouse_button(button: usize, down: bool) {
+    if hardware_hid_active() {
+        let bit = if button == 0 { 0x01 } else { 0x02 };
+        let prev = HW_MOUSE_BUTTONS.load(Ordering::Relaxed);
+        let next = if down { prev | bit } else { prev & !bit };
+        HW_MOUSE_BUTTONS.store(next, Ordering::Relaxed);
+        let _ = send_hw_mouse(next, 0, 0, 0, 0);
+        return;
+    }
+
     use objc2_core_graphics::{CGEventTapLocation, CGEventType, CGMouseButton};
     if let Some(current) = CGEvent::new(None)
         && let Some(event) = CGEvent::new_mouse_event(
@@ -165,10 +381,33 @@ pub fn mapping_mouse_button(button: usize, down: bool) {
 }
 #[cfg(not(test))]
 pub fn mapping_move(dx: f64, dy: f64, buttons: [bool; 2]) {
-    use objc2_core_graphics::{CGEventTapLocation, CGEventType, CGMouseButton};
     if dx == 0.0 && dy == 0.0 {
         return;
     }
+    if hardware_hid_active() {
+        let btns = (if buttons[0] { 0x01 } else { 0 }) | (if buttons[1] { 0x02 } else { 0 });
+        HW_MOUSE_BUTTONS.store(btns, Ordering::Relaxed);
+        let (ix, iy) = if let Ok(mut rem) = HW_MOUSE_REM.lock() {
+            let tx = rem.0 + dx;
+            let ty = rem.1 + dy;
+            let ix = tx.trunc().clamp(-127.0, 127.0) as i8;
+            let iy = ty.trunc().clamp(-127.0, 127.0) as i8;
+            rem.0 = tx - f64::from(ix);
+            rem.1 = ty - f64::from(iy);
+            (ix, iy)
+        } else {
+            (
+                dx.round().clamp(-127.0, 127.0) as i8,
+                dy.round().clamp(-127.0, 127.0) as i8,
+            )
+        };
+        if ix != 0 || iy != 0 {
+            let _ = send_hw_mouse(btns, ix, iy, 0, 0);
+        }
+        return;
+    }
+
+    use objc2_core_graphics::{CGEventTapLocation, CGEventType, CGMouseButton};
     if let Some(current) = CGEvent::new(None) {
         let mut point = CGEvent::location(Some(&current));
         point.x += dx;
@@ -195,10 +434,77 @@ pub fn mapping_move(dx: f64, dy: f64, buttons: [bool; 2]) {
 }
 #[cfg(not(test))]
 pub fn mapping_scroll(dx: i32, dy: i32) {
-    use objc2_core_graphics::{CGEventTapLocation, CGScrollEventUnit};
     if dx == 0 && dy == 0 {
         return;
     }
+    if hardware_hid_active() {
+        // Dominant-axis lock: prevent slight thumb horizontal drift from firing sudden pan jumps
+        // while scrolling vertically (and vice versa).
+        let (eff_dx, eff_dy) = if dy.abs() >= dx.abs().saturating_mul(2) {
+            (0, dy)
+        } else if dx.abs() >= dy.abs().saturating_mul(2) {
+            (dx, 0)
+        } else {
+            (dx, dy)
+        };
+
+        let (pan, wheel) = if let Ok(mut rem) = HW_SCROLL_REM.lock() {
+            let step_x = f64::from(-eff_dx) / HW_SCROLL_PIXELS_PER_DETENT;
+            let step_y = f64::from(eff_dy) / HW_SCROLL_PIXELS_PER_DETENT;
+
+            // Reset stale remainder when direction reverses or axis goes idle
+            if step_x == 0.0 || (rem.0 != 0.0 && rem.0.signum() != step_x.signum()) {
+                rem.0 = 0.0;
+            }
+            if step_y == 0.0 || (rem.1 != 0.0 && rem.1.signum() != step_y.signum()) {
+                rem.1 = 0.0;
+            }
+
+            let tx = rem.0 + step_x;
+            let ty = rem.1 + step_y;
+
+            // Rate-limit individual HID scroll packets so two detents never bunch up and trigger
+            // macOS non-linear scroll acceleration lurches.
+            let now = std::time::Instant::now();
+            let ready = HW_LAST_SCROLL_AT
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .is_none_or(|t| now.duration_since(t).as_millis() >= HW_SCROLL_MIN_INTERVAL_MS);
+
+            if ready && (tx.abs() >= 1.0 || ty.abs() >= 1.0) {
+                let ix = if tx.abs() >= 1.0 {
+                    tx.signum() as i8
+                } else {
+                    0
+                };
+                let iy = if ty.abs() >= 1.0 {
+                    ty.signum() as i8
+                } else {
+                    0
+                };
+                rem.0 = (tx - f64::from(ix)).clamp(-0.99, 0.99);
+                rem.1 = (ty - f64::from(iy)).clamp(-0.99, 0.99);
+                if let Ok(mut last) = HW_LAST_SCROLL_AT.lock() {
+                    *last = Some(now);
+                }
+                (ix, iy)
+            } else {
+                rem.0 = tx.clamp(-1.99, 1.99);
+                rem.1 = ty.clamp(-1.99, 1.99);
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
+        if pan != 0 || wheel != 0 {
+            let btns = HW_MOUSE_BUTTONS.load(Ordering::Relaxed);
+            let _ = send_hw_mouse(btns, 0, 0, wheel, pan);
+        }
+        return;
+    }
+
+    use objc2_core_graphics::{CGEventTapLocation, CGScrollEventUnit};
     if let Some(event) =
         CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, dy, dx, 0)
     {

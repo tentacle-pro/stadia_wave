@@ -212,12 +212,20 @@ static uint8_t const desc_hid_report_remote[] = {
     0xC0               // End Collection
 };
 
+// Stage-2_PoC-2: Separate HID Interface (Instance 1, EP 0x84) for Standard Keyboard + Mouse.
+// Kept isolated from Interface 0 (Vendor 0xFF00) so macOS TCC never taints the Vendor device
+// with Keyboard Input Monitoring restrictions (0xE00002E2).
+static uint8_t const desc_hid_report_remote_kbm[] = {
+    TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(0x02)),
+    TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(0x03))
+};
+
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 {
-    (void)instance;
-    return (s_gamepad_mode == USB_GAMEPAD_MODE_REMOTE)
-               ? desc_hid_report_remote
-               : desc_hid_report;
+    if (s_gamepad_mode == USB_GAMEPAD_MODE_REMOTE) {
+        return (instance == 1) ? desc_hid_report_remote_kbm : desc_hid_report_remote;
+    }
+    return desc_hid_report;
 }
 
 //--------------------------------------------------------------------+
@@ -231,11 +239,12 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 //   0x82: UAC Microphone IN
 //   0x83: UAC Speaker Feedback IN
 // Total active IN = 4 (<= 5), Total active OUT = 3.
-#define EPNUM_HID_OUT     0x01
-#define EPNUM_HID_IN      0x81
-#define EPNUM_AUDIO_OUT   0x02
-#define EPNUM_AUDIO_IN    0x82
-#define EPNUM_AUDIO_FB    0x83
+#define EPNUM_HID_OUT         0x01
+#define EPNUM_HID_IN          0x81
+#define EPNUM_AUDIO_OUT       0x02
+#define EPNUM_AUDIO_IN        0x82
+#define EPNUM_AUDIO_FB        0x83
+#define EPNUM_REMOTE_KBM_IN   0x84
 
 #define TUD_AUDIO_SPK_FUNC_DESCRIPTOR(_itfnum, _stridx, _epout, _epfb) \
     TUD_AUDIO_DESC_IAD(_itfnum, 2, _stridx), \
@@ -283,7 +292,7 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 
 #define CONFIG_TOTAL_LEN_DS4    (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
 #define CONFIG_TOTAL_LEN_XINPUT (TUD_CONFIG_DESC_LEN + TUD_XINPUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_WINUSB_CTRL_DESC_LEN)
-#define CONFIG_TOTAL_LEN_REMOTE (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
+#define CONFIG_TOTAL_LEN_REMOTE (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_HID_DESC_LEN)
 
 static uint8_t const desc_configuration_ds4[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN_DS4, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
@@ -320,7 +329,7 @@ static uint8_t const desc_configuration_xinput[] = {
 _Static_assert(sizeof(desc_configuration_xinput) == CONFIG_TOTAL_LEN_XINPUT, "XInput config desc length mismatch");
 
 static uint8_t const desc_configuration_remote[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN_REMOTE, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_REMOTE, 0, CONFIG_TOTAL_LEN_REMOTE, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
 
     // StadiaWave Remote Vendor HID Interface (0)
     TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_HID, 8, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report_remote),
@@ -331,6 +340,10 @@ static uint8_t const desc_configuration_remote[] = {
 
     // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
+
+    // Standard HID Keyboard + Mouse Interface (5, EP 0x84 IN-only) for zero-permission OS input
+    TUD_HID_DESCRIPTOR(ITF_NUM_REMOTE_KBM, 9, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report_remote_kbm),
+                       EPNUM_REMOTE_KBM_IN, 16, 5),
 };
 
 _Static_assert(sizeof(desc_configuration_remote) == CONFIG_TOTAL_LEN_REMOTE, "Remote config desc length mismatch");
@@ -360,6 +373,7 @@ static char const *string_desc_arr[] = {
     "StadiaWave Mic",                 // 6: UAC Mic
     "StadiaWave Gamepad",             // 7: DS4 / XInput
     "StadiaWave Remote",              // 8: Companion Remote HID / Control
+    "StadiaWave Input",               // 9: Hardware Keyboard + Mouse HID
 };
 
 static uint16_t _desc_str[32];
