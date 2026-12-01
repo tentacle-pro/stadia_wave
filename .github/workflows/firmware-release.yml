@@ -1,0 +1,108 @@
+name: Firmware Release
+
+on:
+  push:
+    tags:
+      - "firmware-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Firmware version (e.g. 0.1.1) for dry-run build"
+        required: false
+        default: "0.1.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.1.1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve firmware version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#firmware-v}"
+          else
+            VERSION="${{ github.event.inputs.version }}"
+            TAG="firmware-v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build ESP32-S3 Stage-1 firmware
+        shell: bash
+        env:
+          WAVE_FIRMWARE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          [ -n "${IDF_PATH:-}" ] || . /opt/esp/idf/export.sh
+          cd esp32s3/stage-1_firmware
+          idf.py build
+
+      - name: Package artifacts and generate manifest.json
+        shell: bash
+        env:
+          FW_VERSION: ${{ steps.meta.outputs.version }}
+          FW_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p release-assets
+          cp esp32s3/stage-1_firmware/build/bootloader/bootloader.bin release-assets/bootloader.bin
+          cp esp32s3/stage-1_firmware/build/partition_table/partition-table.bin release-assets/partition-table.bin
+          cp esp32s3/stage-1_firmware/build/stadia_wireless_adapter.bin release-assets/stadia_wireless_adapter.bin
+
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          out = pathlib.Path("release-assets")
+          parts_spec = [
+              ("bootloader.bin", "0x0"),
+              ("partition-table.bin", "0x8000"),
+              ("stadia_wireless_adapter.bin", "0x10000"),
+          ]
+          parts = []
+          for name, offset in parts_spec:
+              data = (out / name).read_bytes()
+              parts.append({
+                  "path": name,
+                  "offset": offset,
+                  "size": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+              })
+
+          manifest = {
+              "version": os.environ["FW_VERSION"],
+              "tag": os.environ["FW_TAG"],
+              "chip": "esp32s3",
+              "preserve_nvs": True,
+              "flash": {
+                  "mode": "dio",
+                  "size": "16MB",
+                  "freq": "80m",
+              },
+              "parts": parts,
+          }
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          ls -lh release-assets
+          cat release-assets/manifest.json
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Firmware v${{ steps.meta.outputs.version }}"
+          generate_release_notes: true
+          files: |
+            release-assets/bootloader.bin
+            release-assets/partition-table.bin
+            release-assets/stadia_wireless_adapter.bin
+            release-assets/manifest.json
