@@ -42,7 +42,7 @@ jobs:
         env:
           WAVE_FIRMWARE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          [ -n "${IDF_PATH:-}" ] || . /opt/esp/idf/export.sh
+          command -v idf.py >/dev/null || . /opt/esp/idf/export.sh
           cd esp32s3/stage-1_firmware
           idf.py build
 
