@@ -77,6 +77,12 @@ def main():
             # The published crate declares "MIT OR Apache-2.0" in Cargo.toml without bundling a LICENSE file.
             files[Path("Cargo.toml")] = source_dir / "Cargo.toml"
             files[Path("LICENSE-APACHE.txt")] = destination / "Stadia-Wave-LICENSE.txt"
+        if label == "parse_int-0.9.0":
+            # The published crate declares "Apache-2.0/MIT/BSL-1.0/CC0-1.0" in Cargo.toml
+            # and its README without bundling a LICENSE file; Apache-2.0 is one of the options.
+            files[Path("README.md")] = source_dir / "README.md"
+            files[Path("Cargo.toml")] = source_dir / "Cargo.toml"
+            files[Path("LICENSE-APACHE.txt")] = destination / "Stadia-Wave-LICENSE.txt"
         if not files:
             sys.exit(f"{label}: no license files found. Add the upstream notices before packaging.")
         for relative, path in sorted(files.items()):

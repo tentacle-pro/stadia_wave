@@ -24,6 +24,14 @@
   "0c29b5e3351128f489fe53bfb167160801707191": {
     "nsh-0c29b5e-LICENSE-APACHE.txt": "https://github.com/longbridge/nsh/blob/0c29b5e3351128f489fe53bfb167160801707191/LICENSE-APACHE"
   },
+  "8b1f5af4dbe082007a6c807871f955e5993a54c6": {
+    "deku-8b1f5af-LICENSE-APACHE.txt": "https://github.com/sharksforarms/deku/blob/8b1f5af4dbe082007a6c807871f955e5993a54c6/LICENSE-APACHE",
+    "deku-8b1f5af-LICENSE-MIT.txt": "https://github.com/sharksforarms/deku/blob/8b1f5af4dbe082007a6c807871f955e5993a54c6/LICENSE-MIT"
+  },
+  "b70182e37b364eee2686799194ffae10783f3a0a": {
+    "esp-metadata-generated-b70182e-LICENSE-APACHE.txt": "https://github.com/esp-rs/esp-hal/blob/b70182e37b364eee2686799194ffae10783f3a0a/LICENSE-APACHE",
+    "esp-metadata-generated-b70182e-LICENSE-MIT.txt": "https://github.com/esp-rs/esp-hal/blob/b70182e37b364eee2686799194ffae10783f3a0a/LICENSE-MIT"
+  },
   "5f3ea5ba03395f2f2908e3587e01788cfdfd3555": {
     "rust-i18n-5f3ea5b-LICENSE.txt": "https://github.com/longbridge/rust-i18n/blob/5f3ea5ba03395f2f2908e3587e01788cfdfd3555/LICENSE"
   },

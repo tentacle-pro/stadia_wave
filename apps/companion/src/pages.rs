@@ -542,11 +542,14 @@ pub fn overview(
     endpoint: Signal<String>,
     page: Signal<usize>,
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    fw_update: Signal<crate::adapter_updater::AdapterUpdateState>,
+    fw_update_shared: std::sync::Arc<std::sync::Mutex<crate::adapter_updater::AdapterUpdateState>>,
 ) -> impl IntoElement {
     let stats = signal(crate::statistics::read());
     let default_output = signal(wave_adapter::audio::default_output_device_name());
     let ble_wizard = signal(false);
     let flash_wizard = signal(false);
+    let adapter_update_open = signal(false);
     set_interval(std::time::Duration::from_millis(750), move || {
         let next = crate::statistics::read();
         if next != stats.get() {
@@ -570,6 +573,7 @@ pub fn overview(
     let cmd_rumble = commands.clone();
     let cmd_to_gamepad = commands.clone();
     let cmd_to_remote = commands.clone();
+    let cmd_fw_flash = commands.clone();
     let cmd_ble = commands;
     view()
         .flex_1()
@@ -850,6 +854,70 @@ pub fn overview(
                                 "—"
                             };
                             compact_row("音频", audio.into())
+                        }))
+                        .child(dynamic({
+                            let fw_shared_btn = fw_update_shared.clone();
+                            move || {
+                                let m = model.get();
+                                let st = fw_update.get();
+                                let cur_label = m
+                                    .firmware_version
+                                    .as_deref()
+                                    .map(|v| format!("v{v}"))
+                                    .unwrap_or_else(|| "—".into());
+                                let has_update =
+                                    st.is_update_available(m.firmware_version.as_deref());
+                                let latest_ver = st
+                                    .latest
+                                    .as_ref()
+                                    .map(|r| format!("v{}", r.version))
+                                    .unwrap_or_default();
+                                let shared_click = fw_shared_btn.clone();
+
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .py_1()
+                                    .child(
+                                        text(format!("固件 {cur_label}"))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(MUTED)),
+                                    )
+                                    .child(
+                                        button()
+                                            .on_press(move || {
+                                                if fw_update.get().latest.is_none() {
+                                                    crate::adapter_updater::trigger_check_now(
+                                                        shared_click.clone(),
+                                                    );
+                                                }
+                                                adapter_update_open.set(true);
+                                            })
+                                            .child(
+                                                text(if has_update {
+                                                    format!("发现新固件 {latest_ver} · 查看日志")
+                                                } else if st.checking {
+                                                    "正在检查更新…".into()
+                                                } else if st.latest.is_some() {
+                                                    "已是最新 · 查看日志".into()
+                                                } else {
+                                                    "检查固件更新".into()
+                                                })
+                                                .text_size(px(11.5))
+                                                .font_weight(if has_update {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(rgb(if has_update {
+                                                    0xc2410c
+                                                } else {
+                                                    MINT
+                                                })),
+                                            ),
+                                    )
+                            }
                         }))
                         .child(
                             view()
@@ -1229,6 +1297,13 @@ pub fn overview(
             },
         ))
         .child(crate::flasher_modal::wizard(flash_wizard, ble_wizard))
+        .child(crate::adapter_update_modal::modal(
+            adapter_update_open,
+            fw_update,
+            fw_update_shared,
+            model,
+            cmd_fw_flash,
+        ))
 }
 
 fn saved_endpoint_for(p: &asr::Provider) -> String {

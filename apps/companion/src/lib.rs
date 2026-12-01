@@ -1,3 +1,5 @@
+mod adapter_update_modal;
+mod adapter_updater;
 mod asr;
 mod asr_stream;
 mod behaviors;
@@ -181,6 +183,20 @@ pub fn App() -> impl IntoElement {
             model.set(next);
         }
     });
+    let fw_update_shared = std::sync::Arc::new(std::sync::Mutex::new(
+        adapter_updater::AdapterUpdateState::default(),
+    ));
+    adapter_updater::spawn_periodic_checker(fw_update_shared.clone());
+    let fw_update = signal(adapter_updater::AdapterUpdateState::default());
+    set_interval(Duration::from_millis(250), {
+        let shared = fw_update_shared.clone();
+        move || {
+            let next_fw = shared.lock().unwrap().clone();
+            if next_fw != fw_update.get() {
+                fw_update.set(next_fw);
+            }
+        }
+    });
     let adapter_commands = worker.commands.clone();
     let main_title = std::env::var("WAVE_COMPANION_PROFILE")
         .map(|profile| format!("Wave Companion · {profile}"))
@@ -211,6 +227,7 @@ pub fn App() -> impl IntoElement {
             let adapter_commands = adapter_commands.clone();
             let dictation = dictation.clone();
             let about_mark = about_mark.clone();
+            let fw_update_shared = fw_update_shared.clone();
             view()
                 .flex_1()
                 .bg(rgb(pages::SURFACE))
@@ -482,6 +499,8 @@ pub fn App() -> impl IntoElement {
                                             endpoint,
                                             page,
                                             adapter_commands.clone(),
+                                            fw_update,
+                                            fw_update_shared.clone(),
                                         )
                                     },
                                 ))

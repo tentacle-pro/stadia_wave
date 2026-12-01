@@ -27,6 +27,11 @@ reqwest.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 flate2 = "1"
+espflash = { version = "4", default-features = false, features = ["serialport"] }
+serialport = "4"
+semver = "1"
+sha2 = "0.10"
+hex = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.7.2", default-features = false }

@@ -39,6 +39,7 @@ pub struct ViewState {
     pub mic_on: bool,
     pub charging: bool,
     pub fallback_xinput: bool,
+    pub firmware_version: Option<String>,
     pub recording: Option<String>,
     pub audio: Option<ReceivedRecording>,
     pub command_result: String,
@@ -61,6 +62,7 @@ impl Default for ViewState {
             mic_on: false,
             charging: false,
             fallback_xinput: false,
+            firmware_version: None,
             recording: None,
             audio: None,
             command_result: String::new(),
@@ -77,6 +79,7 @@ pub enum Command {
         duration_ms: u16,
     },
     TriggerBleProv,
+    EnterBootloader,
     HidKeyboard {
         modifiers: u8,
         keys: [u8; 6],
@@ -196,6 +199,10 @@ fn run_usb_worker(
                     match switch_res {
                         Ok(()) => match RemoteConnection::open(&mut api) {
                             Ok(Some(remote)) => {
+                                let fw_ver = remote
+                                    .read_telemetry()
+                                    .ok()
+                                    .and_then(|t| t.firmware_version);
                                 conn = Some(remote);
                                 crate::desktop::set_hardware_hid_active(true);
                                 prev_buttons = 0;
@@ -205,6 +212,9 @@ fn run_usb_worker(
                                 s.connected = true;
                                 s.active_bridge = Some(USB_BRIDGE_ID.into());
                                 s.session_id = Some(USB_SESSION_ID.into());
+                                if fw_ver.is_some() {
+                                    s.firmware_version = fw_ver;
+                                }
                                 s.status = status_for_mode(AdapterMode::Remote, false);
                                 s.command_result = "已切换至遥控模式".into();
                             }
@@ -300,6 +310,38 @@ fn run_usb_worker(
                         Err(err) => format!("触发 BLE 配网失败：{err:#}"),
                     };
                     state.lock().unwrap().command_result = msg;
+                }
+                Command::EnterBootloader => {
+                    let res = if let Some(remote) = conn.take() {
+                        let r = remote.enter_bootloader();
+                        drop(remote);
+                        r
+                    } else if let Some(gp) = gp_conn.take() {
+                        let r = gp.enter_bootloader();
+                        drop(gp);
+                        r
+                    } else {
+                        let mode = wave_adapter::detect_mode(&mut api);
+                        match GamepadConnection::open(&mut api, mode) {
+                            Ok(Some(gp)) => gp.enter_bootloader(),
+                            Ok(None) => Err(anyhow::anyhow!("未检测到 StadiaWave USB 适配器")),
+                            Err(err) => Err(err),
+                        }
+                    };
+                    crate::desktop::set_hardware_hid_active(false);
+                    let mut s = state.lock().unwrap();
+                    match res {
+                        Ok(()) => {
+                            s.adapter_mode = AdapterMode::Disconnected;
+                            s.connected = false;
+                            s.firmware_version = None;
+                            s.status = "适配器正在进入下载模式…".into();
+                            s.command_result = "已发送进入下载模式指令".into();
+                        }
+                        Err(err) => {
+                            s.command_result = format!("进入下载模式失败：{err:#}");
+                        }
+                    }
                 }
                 Command::HidKeyboard { modifiers, keys } => {
                     if let Some(remote) = &conn {
@@ -701,6 +743,10 @@ fn run_usb_worker(
                 gp_conn = None;
                 // Adapter is already in Remote mode (e.g. Companion restarted) -> attach automatically
                 if let Ok(Some(remote)) = RemoteConnection::open(&mut api) {
+                    let fw_ver = remote
+                        .read_telemetry()
+                        .ok()
+                        .and_then(|t| t.firmware_version);
                     conn = Some(remote);
                     crate::desktop::set_hardware_hid_active(true);
                     prev_buttons = 0;
@@ -710,6 +756,9 @@ fn run_usb_worker(
                     s.connected = true;
                     s.active_bridge = Some(USB_BRIDGE_ID.into());
                     s.session_id = Some(USB_SESSION_ID.into());
+                    if fw_ver.is_some() {
+                        s.firmware_version = fw_ver;
+                    }
                     s.status = status_for_mode(AdapterMode::Remote, false);
                     continue;
                 }
@@ -722,6 +771,7 @@ fn run_usb_worker(
                 s.adapter_mode = mode;
                 s.status = status_for_mode(mode, false);
                 if !mode.is_gamepad() {
+                    s.firmware_version = None;
                     s.hardware = HardwareState::default();
                     s.headset = false;
                     s.mic_on = false;
@@ -744,6 +794,9 @@ fn run_usb_worker(
                             s.headset = tel.headset;
                             s.mic_on = tel.mic_on;
                             s.charging = tel.charging;
+                            if tel.firmware_version.is_some() {
+                                s.firmware_version = tel.firmware_version;
+                            }
                             s.hardware = HardwareState {
                                 running: true,
                                 version: Some("USB Gamepad".into()),
