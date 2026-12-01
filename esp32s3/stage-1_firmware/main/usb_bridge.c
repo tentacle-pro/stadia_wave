@@ -1225,6 +1225,10 @@ static void usb_hid_task(void *arg)
             ESP_LOGW(TAG, "Entering USB ROM download mode by SWAV command");
             tud_disconnect();
             vTaskDelay(pdMS_TO_TICKS(50));
+            if (s_phy_hdl) {
+                usb_del_phy(s_phy_hdl);
+                s_phy_hdl = NULL;
+            }
             REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
             esp_restart();
         }

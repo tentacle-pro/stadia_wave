@@ -226,29 +226,61 @@ pub(crate) fn modal(
                                         .into_element()
                                 }))
                                 .child(rule())
-                                .child(
+                                .child(dynamic(move || {
+                                    let st = fw_update.get();
+                                    let is_done = matches!(st.stage, FlashStage::Done);
+                                    let is_busy = st.stage.is_busy();
+                                    let is_checking = st.checking;
+                                    let has_latest = st.latest.is_some();
+                                    let is_failed = matches!(st.stage, FlashStage::Failed(_));
+
+                                    if is_done {
+                                        return view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_end()
+                                            .child(
+                                                button()
+                                                    .on_press(move || open.set(false))
+                                                    .child(
+                                                        view()
+                                                            .px_4()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .bg(rgb(MINT))
+                                                            .child(
+                                                                text("关闭")
+                                                                    .text_size(px(12.0))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(rgb(0xffffff)),
+                                                            ),
+                                                    ),
+                                            )
+                                            .into_element();
+                                    }
+
+                                    let s_chk = shared_check.clone();
+                                    let s_fl = shared_flash.clone();
+                                    let tx_fl = cmd_flash.clone();
+
                                     view()
                                         .flex_row()
                                         .items_center()
                                         .justify_between()
                                         .child(
                                             button()
-                                                .disabled(move || {
-                                                    let st = fw_update.get();
-                                                    st.checking || st.stage.is_busy()
-                                                })
-                                                .on_press({
-                                                    let s = shared_check.clone();
-                                                    move || adapter_updater::trigger_check_now(s.clone())
+                                                .disabled(move || is_checking || is_busy)
+                                                .on_press(move || {
+                                                    adapter_updater::trigger_check_now(
+                                                        s_chk.clone(),
+                                                    )
                                                 })
                                                 .child(
                                                     control().child(
-                                                        text(move || {
-                                                            if fw_update.get().checking {
-                                                                "正在检查…"
-                                                            } else {
-                                                                "重新检查"
-                                                            }
+                                                        text(if is_checking {
+                                                            "正在检查…"
+                                                        } else {
+                                                            "重新检查"
                                                         })
                                                         .text_size(px(12.0))
                                                         .text_color(rgb(INK)),
@@ -262,7 +294,7 @@ pub(crate) fn modal(
                                                 .gap_2()
                                                 .child(
                                                     button()
-                                                        .disabled(move || fw_update.get().stage.is_busy())
+                                                        .disabled(move || is_busy)
                                                         .on_press(move || open.set(false))
                                                         .child(
                                                             control().child(
@@ -274,21 +306,16 @@ pub(crate) fn modal(
                                                 )
                                                 .child(
                                                     button()
-                                                        .disabled(move || {
-                                                            let st = fw_update.get();
-                                                            st.stage.is_busy() || st.latest.is_none()
-                                                        })
-                                                        .on_press({
-                                                            let s = shared_flash.clone();
-                                                            let tx = cmd_flash.clone();
-                                                            move || {
-                                                                if let Some(rel) = fw_update.get().latest {
-                                                                    adapter_updater::start_flash_update(
-                                                                        s.clone(),
-                                                                        tx.clone(),
-                                                                        rel,
-                                                                    );
-                                                                }
+                                                        .disabled(move || is_busy || !has_latest)
+                                                        .on_press(move || {
+                                                            if let Some(rel) =
+                                                                fw_update.get().latest
+                                                            {
+                                                                adapter_updater::start_flash_update(
+                                                                    s_fl.clone(),
+                                                                    tx_fl.clone(),
+                                                                    rel,
+                                                                );
                                                             }
                                                         })
                                                         .child(
@@ -298,23 +325,12 @@ pub(crate) fn modal(
                                                                 .rounded_md()
                                                                 .bg(rgb(MINT))
                                                                 .child(
-                                                                    text(move || {
-                                                                        let st = fw_update.get();
-                                                                        if st.stage.is_busy() {
-                                                                            "正在升级…"
-                                                                        } else if matches!(
-                                                                            st.stage,
-                                                                            FlashStage::Failed(_)
-                                                                        ) {
-                                                                            "重试升级"
-                                                                        } else if matches!(
-                                                                            st.stage,
-                                                                            FlashStage::Done
-                                                                        ) {
-                                                                            "重新刷写"
-                                                                        } else {
-                                                                            "立即升级固件"
-                                                                        }
+                                                                    text(if is_busy {
+                                                                        "正在升级…"
+                                                                    } else if is_failed {
+                                                                        "重试升级"
+                                                                    } else {
+                                                                        "立即升级固件"
                                                                     })
                                                                     .text_size(px(12.0))
                                                                     .font_weight(FontWeight::MEDIUM)
@@ -322,8 +338,9 @@ pub(crate) fn modal(
                                                                 ),
                                                         ),
                                                 ),
-                                        ),
-                                ),
+                                        )
+                                        .into_element()
+                                })),
                         ),
                 )
         },

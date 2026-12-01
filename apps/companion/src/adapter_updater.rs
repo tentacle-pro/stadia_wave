@@ -466,11 +466,16 @@ fn run_flash_pipeline(
         .open_native()
         .with_context(|| format!("打开串口 {port_name} 失败"))?;
 
+    let before_reset = if usb_info.vid == 0x303A && usb_info.pid != 0x1001 {
+        ResetBeforeOperation::NoResetNoSync
+    } else {
+        ResetBeforeOperation::DefaultReset
+    };
     let connection = Connection::new(
         serial,
         usb_info,
         ResetAfterOperation::HardReset,
-        ResetBeforeOperation::DefaultReset,
+        before_reset,
         460_800,
     );
 
@@ -502,15 +507,18 @@ fn run_flash_pipeline(
         .map_err(|e| anyhow::anyhow!("写入 Flash 失败：{e}"))?;
 
     let keep_note = if manifest.preserve_nvs {
-        "原有 Wi-Fi 与手柄配网配置已完整保留。"
+        "已完整保留现有配网配置，"
     } else {
-        "固件已更新。"
+        ""
     };
     set_flash_status(
         shared,
         FlashStage::Done,
         1.0,
-        format!("固件已升级至 v{}！设备正在重启，{keep_note}", release.version),
+        format!(
+            "固件 v{} 刷机成功！{keep_note}请重新插拔接收器（或按一次 RESET 按钮）以重启进入新固件。",
+            release.version
+        ),
     );
     Ok(())
 }
