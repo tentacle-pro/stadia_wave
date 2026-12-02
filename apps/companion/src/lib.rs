@@ -21,9 +21,9 @@ mod voxtmini;
 
 use base64::Engine;
 use nsh_base::{button, dialog, tooltip};
-use nsh_core::desktop::{
-    TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind, WindowPosition,
-};
+#[cfg(target_os = "macos")]
+use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
+use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
 use nsh_core::element::desktop::{
     MenuItem, current_window, on_app_quit, open_window, quit, set_tray, tray,
     window as desktop_window,

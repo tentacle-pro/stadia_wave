@@ -990,7 +990,7 @@ pub fn overview(
                                 .gap_1()
                                 .child(compact_row("麦克风", "StadiaWave Mic".into()))
                                 .child(compact_row("耳机", "StadiaWave Headphone".into()))
-                                .child(compact_row("键盘", "StadiaWave Input".into()))
+                                .child(compact_row("键盘", "StadiaWave Remote".into()))
                                 .child(
                                     view().pt_1().child(
                                         button()
@@ -1396,7 +1396,7 @@ pub fn overview(
                                                 })
                                                 .on_press(move || {
                                                     let _ = cmd_ble.send(Command::TriggerBleProv);
-                                                    ble_countdown.set(Some(20));
+                                                    ble_countdown.set(Some(40));
                                                 })
                                                 .child(
                                                     view()

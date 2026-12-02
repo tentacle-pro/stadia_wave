@@ -561,11 +561,12 @@ fn run_usb_worker(
                     }
 
                     if released.iter().any(|b| b == "assistant") {
-                        if let Some(rec_id) = voxtmini_rec_id.take() {
+                        if let Some(_rec_id) = voxtmini_rec_id.take() {
                             // Keep controller mic open briefly so VoxtMini captures the last syllable
                             mic_restore_at = Some(Instant::now() + Duration::from_millis(180));
                             #[cfg(target_os = "macos")]
                             {
+                                let rec_id = _rec_id;
                                 let st = state.clone();
                                 let dict = dictation.clone();
                                 std::thread::spawn(move || {

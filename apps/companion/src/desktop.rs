@@ -1,10 +1,16 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use anyhow::Context;
+#[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, rc::autoreleasepool};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSPasteboard,
     NSPasteboardTypeString, NSRunningApplication, NSWorkspace,
 };
+#[cfg(target_os = "macos")]
 use objc2_core_graphics::{CGEvent, CGEventFlags};
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -177,6 +183,7 @@ fn mac_keycode_to_hid_usage(code: u16) -> Option<u8> {
     Some(usage)
 }
 
+#[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
@@ -184,11 +191,14 @@ unsafe extern "C" {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
+    #[allow(dead_code)]
     pid: i32,
+    #[allow(dead_code)]
     launched: f64,
     pub name: String,
 }
 
+#[cfg(target_os = "macos")]
 pub fn frontmost_target() -> Option<Target> {
     autoreleasepool(|_| {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
@@ -204,6 +214,12 @@ pub fn frontmost_target() -> Option<Target> {
     })
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn frontmost_target() -> Option<Target> {
+    None
+}
+
+#[cfg(target_os = "macos")]
 pub fn set_dock_visible(visible: bool) {
     dispatch2::DispatchQueue::main().exec_async(move || {
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
@@ -218,10 +234,21 @@ pub fn set_dock_visible(visible: bool) {
     });
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn set_dock_visible(_visible: bool) {}
+
 pub fn authorized() -> bool {
-    hardware_hid_active() || unsafe { AXIsProcessTrusted() }
+    #[cfg(target_os = "macos")]
+    {
+        hardware_hid_active() || unsafe { AXIsProcessTrusted() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        hardware_hid_active()
+    }
 }
 
+#[cfg(target_os = "macos")]
 pub fn copy(text: &str) -> Result<()> {
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();
@@ -232,61 +259,107 @@ pub fn copy(text: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn copy(text: &str) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $input | Set-Clipboard",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("无法启动剪贴板工具")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(text.as_bytes())?;
+        }
+        let status = child.wait()?;
+        ensure!(status.success(), "无法写入剪贴板");
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = text;
+        bail!("当前平台暂不支持剪贴板写入")
+    }
+}
+
 impl Target {
     pub fn prepare(&self) -> Result<()> {
-        ensure!(
-            authorized(),
-            "请在「系统设置 → 隐私与安全性 → 辅助功能」启用 Wave Companion，或切换适配器至遥控模式"
-        );
-        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
-            .context("录音时的应用已关闭")?;
-        ensure!(
-            app.launchDate()
-                .is_some_and(|date| date.timeIntervalSinceReferenceDate() == self.launched),
-            "录音时的应用已重新启动"
-        );
-        let front = NSWorkspace::sharedWorkspace()
-            .frontmostApplication()
-            .context("无法确认前台应用")?
-            .processIdentifier();
-        if front == self.pid {
-            return Ok(());
+        #[cfg(target_os = "macos")]
+        {
+            ensure!(
+                authorized(),
+                "请在「系统设置 → 隐私与安全性 → 辅助功能」启用 Wave Companion，或切换适配器至遥控模式"
+            );
+            let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
+                .context("录音时的应用已关闭")?;
+            ensure!(
+                app.launchDate()
+                    .is_some_and(|date| date.timeIntervalSinceReferenceDate() == self.launched),
+                "录音时的应用已重新启动"
+            );
+            let front = NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .context("无法确认前台应用")?
+                .processIdentifier();
+            if front == self.pid {
+                return Ok(());
+            }
+            if front as u32 != std::process::id() {
+                bail!("请切回 {} 后再确认粘贴", self.name);
+            }
+            ensure!(
+                app.activateWithOptions(NSApplicationActivationOptions::empty()),
+                "无法切回 {}，请手动切回后再确认粘贴",
+                self.name
+            );
+            Ok(())
         }
-        if front as u32 != std::process::id() {
-            bail!("请切回 {} 后再确认粘贴", self.name);
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(())
         }
-        ensure!(
-            app.activateWithOptions(NSApplicationActivationOptions::empty()),
-            "无法切回 {}，请手动切回后再确认粘贴",
-            self.name
-        );
-        Ok(())
     }
 
     pub fn paste_if_frontmost(&self, text: &str) -> Result<bool> {
-        if frontmost_target().as_ref() != Some(self) {
-            return Ok(false);
-        }
-        if hardware_hid_active() {
+        #[cfg(target_os = "macos")]
+        {
+            if frontmost_target().as_ref() != Some(self) {
+                return Ok(false);
+            }
+            if hardware_hid_active() {
+                copy(text)?;
+                // Send physical USB HID Cmd+V (Left GUI 0x08 + Usage 'V' 0x19) then release
+                let _ = send_hw_keyboard(0x08, [0x19, 0, 0, 0, 0, 0]);
+                let _ = send_hw_keyboard(0x00, [0; 6]);
+                return Ok(true);
+            }
+            ensure!(unsafe { AXIsProcessTrusted() }, "辅助功能权限不可用");
+            let mut events = Vec::with_capacity(2);
+            for down in [true, false] {
+                let event =
+                    CGEvent::new_keyboard_event(None, 9, down).context("无法创建 macOS 粘贴事件")?;
+                CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
+                events.push(event);
+            }
             copy(text)?;
-            // Send physical USB HID Cmd+V (Left GUI 0x08 + Usage 'V' 0x19) then release
-            let _ = send_hw_keyboard(0x08, [0x19, 0, 0, 0, 0, 0]);
-            let _ = send_hw_keyboard(0x00, [0; 6]);
-            return Ok(true);
+            for event in &events {
+                CGEvent::post_to_pid(self.pid, Some(event));
+            }
+            Ok(true)
         }
-        ensure!(unsafe { AXIsProcessTrusted() }, "辅助功能权限不可用");
-        let mut events = Vec::with_capacity(2);
-        for down in [true, false] {
-            let event =
-                CGEvent::new_keyboard_event(None, 9, down).context("无法创建 macOS 粘贴事件")?;
-            CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
-            events.push(event);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = text;
+            Ok(false)
         }
-        copy(text)?;
-        for event in &events {
-            CGEvent::post_to_pid(self.pid, Some(event));
-        }
-        Ok(true)
     }
 }
 
@@ -325,26 +398,29 @@ pub fn mapping_key(code: u16, down: bool, held: &std::collections::BTreeSet<u16>
         return;
     }
 
-    use objc2_core_graphics::CGEventTapLocation;
-    if let Some(event) = CGEvent::new_keyboard_event(None, code, down) {
-        let mut flags = CGEventFlags::empty();
-        // AppKit identifies arrow/navigation keys with the secondary Fn flag.
-        // System symbolic shortcuts include that flag when matching arrows.
-        if matches!(code, 115..=117 | 119 | 121 | 123..=126) {
-            flags |= CGEventFlags::MaskSecondaryFn;
-        }
-        for (key, flag) in [
-            (55, CGEventFlags::MaskCommand),
-            (56, CGEventFlags::MaskShift),
-            (58, CGEventFlags::MaskAlternate),
-            (59, CGEventFlags::MaskControl),
-        ] {
-            if (held.contains(&key) && (key != code || down)) || (key == code && down) {
-                flags |= flag;
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_core_graphics::CGEventTapLocation;
+        if let Some(event) = CGEvent::new_keyboard_event(None, code, down) {
+            let mut flags = CGEventFlags::empty();
+            // AppKit identifies arrow/navigation keys with the secondary Fn flag.
+            // System symbolic shortcuts include that flag when matching arrows.
+            if matches!(code, 115..=117 | 119 | 121 | 123..=126) {
+                flags |= CGEventFlags::MaskSecondaryFn;
             }
+            for (key, flag) in [
+                (55, CGEventFlags::MaskCommand),
+                (56, CGEventFlags::MaskShift),
+                (58, CGEventFlags::MaskAlternate),
+                (59, CGEventFlags::MaskControl),
+            ] {
+                if (held.contains(&key) && (key != code || down)) || (key == code && down) {
+                    flags |= flag;
+                }
+            }
+            CGEvent::set_flags(Some(&event), flags);
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
         }
-        CGEvent::set_flags(Some(&event), flags);
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     }
 }
 #[cfg(not(test))]
@@ -358,25 +434,28 @@ pub fn mapping_mouse_button(button: usize, down: bool) {
         return;
     }
 
-    use objc2_core_graphics::{CGEventTapLocation, CGEventType, CGMouseButton};
-    if let Some(current) = CGEvent::new(None)
-        && let Some(event) = CGEvent::new_mouse_event(
-            None,
-            match (button, down) {
-                (0, true) => CGEventType::LeftMouseDown,
-                (0, false) => CGEventType::LeftMouseUp,
-                (_, true) => CGEventType::RightMouseDown,
-                (_, false) => CGEventType::RightMouseUp,
-            },
-            CGEvent::location(Some(&current)),
-            if button == 0 {
-                CGMouseButton::Left
-            } else {
-                CGMouseButton::Right
-            },
-        )
+    #[cfg(target_os = "macos")]
     {
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        use objc2_core_graphics::{CGEventTapLocation, CGEventType, CGMouseButton};
+        if let Some(current) = CGEvent::new(None)
+            && let Some(event) = CGEvent::new_mouse_event(
+                None,
+                match (button, down) {
+                    (0, true) => CGEventType::LeftMouseDown,
+                    (0, false) => CGEventType::LeftMouseUp,
+                    (_, true) => CGEventType::RightMouseDown,
+                    (_, false) => CGEventType::RightMouseUp,
+                },
+                CGEvent::location(Some(&current)),
+                if button == 0 {
+                    CGMouseButton::Left
+                } else {
+                    CGMouseButton::Right
+                },
+            )
+        {
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        }
     }
 }
 #[cfg(not(test))]
@@ -407,28 +486,31 @@ pub fn mapping_move(dx: f64, dy: f64, buttons: [bool; 2]) {
         return;
     }
 
-    use objc2_core_graphics::{CGEventTapLocation, CGEventType, CGMouseButton};
-    if let Some(current) = CGEvent::new(None) {
-        let mut point = CGEvent::location(Some(&current));
-        point.x += dx;
-        point.y += dy;
-        if let Some(event) = CGEvent::new_mouse_event(
-            None,
-            if buttons[0] {
-                CGEventType::LeftMouseDragged
-            } else if buttons[1] {
-                CGEventType::RightMouseDragged
-            } else {
-                CGEventType::MouseMoved
-            },
-            point,
-            if buttons[1] && !buttons[0] {
-                CGMouseButton::Right
-            } else {
-                CGMouseButton::Left
-            },
-        ) {
-            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_core_graphics::{CGEventTapLocation, CGEventType, CGMouseButton};
+        if let Some(current) = CGEvent::new(None) {
+            let mut point = CGEvent::location(Some(&current));
+            point.x += dx;
+            point.y += dy;
+            if let Some(event) = CGEvent::new_mouse_event(
+                None,
+                if buttons[0] {
+                    CGEventType::LeftMouseDragged
+                } else if buttons[1] {
+                    CGEventType::RightMouseDragged
+                } else {
+                    CGEventType::MouseMoved
+                },
+                point,
+                if buttons[1] && !buttons[0] {
+                    CGMouseButton::Right
+                } else {
+                    CGMouseButton::Left
+                },
+            ) {
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+            }
         }
     }
 }
@@ -504,11 +586,14 @@ pub fn mapping_scroll(dx: i32, dy: i32) {
         return;
     }
 
-    use objc2_core_graphics::{CGEventTapLocation, CGScrollEventUnit};
-    if let Some(event) =
-        CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, dy, dx, 0)
+    #[cfg(target_os = "macos")]
     {
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        use objc2_core_graphics::{CGEventTapLocation, CGScrollEventUnit};
+        if let Some(event) =
+            CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, dy, dx, 0)
+        {
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        }
     }
 }
 
@@ -600,6 +685,7 @@ fn is_shell(executable: &Path) -> bool {
     )
 }
 
+#[cfg(target_os = "macos")]
 fn parent_of(pid: i32) -> Option<i32> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -618,6 +704,12 @@ fn parent_of(pid: i32) -> Option<i32> {
     Some(unsafe { info.assume_init() }.pbi_ppid as i32)
 }
 
+#[cfg(not(target_os = "macos"))]
+fn parent_of(_pid: i32) -> Option<i32> {
+    None
+}
+
+#[cfg(target_os = "macos")]
 fn executable_of(pid: i32) -> Option<PathBuf> {
     let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let size = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
@@ -626,6 +718,11 @@ fn executable_of(pid: i32) -> Option<PathBuf> {
     }
     let path = String::from_utf8_lossy(&buffer[..size as usize]);
     Some(PathBuf::from(path.into_owned()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn executable_of(_pid: i32) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]
