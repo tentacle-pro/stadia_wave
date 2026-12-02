@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/bridge", "apps/companion", "crates/adapter", "crates/flasher", "crates/protocol", "crates/behavior"]
+members = ["apps/companion", "crates/adapter", "crates/flasher", "crates/protocol", "crates/behavior"]
 resolver = "2"
 
 [workspace.package]

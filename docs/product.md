@@ -91,11 +91,11 @@ Companion 平时在后台运行。临时浮窗展示录音、转写、草稿及�
 
 ## Brand Commitments
 
-产品名为 Stadia Wave，两个应用名为 Wave Bridge 和 Wave Companion。沿用 Stadia 名称是用户明确选择。
+产品名为 Stadia Wave，桌面应用名为 Wave Companion。沿用 Stadia 名称是用户明确选择。
 
 ## Evidence on Hand
 
-代码位于 apps/companion、apps/bridge 和 crates/protocol，技术实现和验收记录位于 docs/architecture.md。实机已验证 Wi-Fi 录音、ASR 草稿编辑、按 A 向 ChatGPT 输入框粘贴、按 B 丢弃及震动。睡眠唤醒后连接与震动有效。Wi-Fi 恢复后曾需要重启手柄，恢复后按键、震动和单次粘贴有效。
+代码位于 `apps/companion` 和 `crates/*`，硬件直连协议见 [esp32-modes-and-protocol.md](esp32-modes-and-protocol.md)。实机已验证 Wi-Fi 录音、ASR 草稿编辑、按 A 向目标输入框粘贴、按 B 丢弃及震动。
 
 ## Product Principles
 

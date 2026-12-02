@@ -1,15 +1,17 @@
 # Stadia Wave 技术方案
 
-首版目标是让 Wave Bridge 和 Wave Companion 在当前 macOS 上通过 DNS-SD 发现和 WebSocket 通信，完成录音转写与震动测试。产品流程和验收条件见[产品文档](product.md)。
+> 注：早期 `apps/bridge`（`wave-bridge` + `stadiacast`）软件转发原型已于 Stage 2 全面淘汰并移除，现统一由 `Wave Companion`（`apps/companion`）通过 `crates/adapter` 物理 USB 直连 ESP32-S3 适配器（详见 [esp32-modes-and-protocol.md](esp32-modes-and-protocol.md) 与 [stage-2/plan.md](stage-2/plan.md)）。以下内容保留早期桌面端状态流与安全设计参考。
 
 ## 代码组织与依赖
 
-一个 Rust workspace 构建两个程序。Bridge 使用 Rust 实现后台服务和命令行入口。Companion 使用 Rust 和 Native Shell（NSH）实现桌面界面。菜单栏常驻、浮窗焦点、辅助功能和 Keychain 通过 macOS 适配层处理，具体接入方式在原型中验证。共享 crate 放置协议类型和版本。 [NSH 开发文档](https://nsh.dev/docs/)
+Companion 使用 Rust 和 Native Shell（NSH）实现桌面界面，通过 `crates/adapter` 直连 ESP32-S3 硬件适配器。共享 crate 放置协议、行为编排与刷机能力。 [NSH 开发文档](https://nsh.dev/docs/)
 
 ```text
-apps/bridge/       Stadiacast 子进程、发现发布、WebSocket 服务
-apps/companion/    桌面界面、发现浏览、WebSocket 客户端、ASR、文字输入
-crates/protocol/   消息类型、版本、录音与请求标识
+apps/companion/    桌面界面、USB 遥控接入、ASR、文字输入
+crates/adapter/    ESP32-S3 USB HID / WinUSB / UAC 驱动与音频采集
+crates/behavior/   按键组合与脚本化行为编排状态机
+crates/flasher/    Stadia 手柄官方固件刷写引擎
+crates/protocol/   共享状态与消息结构定义
 ```
 
 初版对接 Stadiacast 1.3.0，配置显式指定可执行文件。Bridge 启动时检查路径与运行参数，在用户数据目录为每次运行分配独立的 `--log-dir`。Stadia Wave 的构建无需相邻的 Stadiacast 和 StadiaEnhanced 仓库。

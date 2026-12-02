@@ -24,8 +24,6 @@ jobs:
             target: macos
           - os: windows-latest
             target: windows
-          - os: ubuntu-latest
-            target: linux
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -33,12 +31,6 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux system dependencies
-        if: matrix.target == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev pkg-config libxcb1-dev libxkbcommon-dev
 
       - name: Install NSH CLI 0.7.2
         shell: bash
@@ -59,16 +51,114 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Import Apple signing certificate
+        if: matrix.target == 'macos'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "ERROR: Missing APPLE_CERTIFICATE secret." >&2
+            exit 1
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASS="nsh-ci-keychain-$(date +%s)"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > /tmp/cert.p12
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import /tmp/cert.p12 -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -s "$KEYCHAIN_PATH"
+          rm -f /tmp/cert.p12
+
       - name: Package Wave Companion (${{ matrix.target }})
         shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           cd apps/companion
           if [ "${{ matrix.target }}" = "macos" ]; then
-            CARGO_PROFILE_RELEASE_STRIP=none nsh package --target ${{ matrix.target }} --app-version ${{ steps.meta.outputs.version }}
+            if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+              echo "ERROR: Missing APPLE_SIGNING_IDENTITY secret." >&2
+              exit 1
+            fi
+            CARGO_PROFILE_RELEASE_STRIP=none nsh package \
+              --target macos \
+              --arch arm64 \
+              --app-version ${{ steps.meta.outputs.version }} \
+              --sign "$APPLE_SIGNING_IDENTITY"
           else
             nsh package --target ${{ matrix.target }} --app-version ${{ steps.meta.outputs.version }}
           fi
           ls -lh .nsh/out
+
+      - name: Notarize macOS app and build signed DMG
+        if: matrix.target == 'macos'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          OUT_DIR="apps/companion/.nsh/out"
+          APP_PATH="$OUT_DIR/Wave Companion.app"
+          DMG_PATH="$OUT_DIR/Wave-Companion-${VER}-macos-aarch64.dmg"
+          TAR_PATH="$OUT_DIR/Wave-Companion-${VER}-macos-aarch64.tar.gz"
+
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Expected app bundle not found at $APP_PATH" >&2
+            exit 1
+          fi
+
+          # Ensure Hardened Runtime + secure timestamp on all Mach-O binaries
+          codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
+
+          # Notarize .app and staple ticket
+          ditto -c -k --keepParent "$APP_PATH" /tmp/app-notarize.zip
+          xcrun notarytool submit /tmp/app-notarize.zip \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          rm -f /tmp/app-notarize.zip
+          xcrun stapler staple "$APP_PATH"
+          xcrun stapler validate "$APP_PATH"
+
+          # Refresh .tar.gz from the notarized & stapled .app for OTA updater
+          rm -f "$OUT_DIR"/*.tar.gz
+          tar -C "$OUT_DIR" -czf "$TAR_PATH" "Wave Companion.app"
+
+          # Package .dmg with /Applications symlink, sign, notarize, and staple
+          rm -rf /tmp/dmg-src
+          mkdir -p /tmp/dmg-src
+          cp -R "$APP_PATH" /tmp/dmg-src/
+          ln -s /Applications /tmp/dmg-src/Applications
+          hdiutil create -volname "Wave Companion" -srcfolder /tmp/dmg-src -ov -format UDZO "$DMG_PATH"
+          rm -rf /tmp/dmg-src
+
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_PATH"
+          xcrun notarytool submit "$DMG_PATH" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$DMG_PATH"
+          xcrun stapler validate "$DMG_PATH"
+          ls -lh "$OUT_DIR"
+
+      - name: Cleanup Apple keychain
+        if: always() && matrix.target == 'macos'
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          security default-keychain -s login.keychain-db || true
 
       - name: Build Windows NSIS installer
         if: matrix.target == 'windows'
@@ -97,6 +187,7 @@ jobs:
           path: |
             apps/companion/.nsh/out/*.tar.gz
             apps/companion/.nsh/out/*.zip
+            apps/companion/.nsh/out/*.dmg
             apps/companion/.nsh/out/*-setup.exe
 
   release:
@@ -157,6 +248,7 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.dmg
             dist/*-setup.exe
             dist/latest.json
             dist/latest.json.sig
