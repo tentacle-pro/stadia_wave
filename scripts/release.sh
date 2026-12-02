@@ -4,18 +4,41 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  ./scripts/release.sh app v<X.Y.Z> [changelog | -F notes.md]
-  ./scripts/release.sh firmware v<X.Y.Z> [changelog | -F notes.md]
+  ./scripts/release.sh [--dry-run] app v<X.Y.Z> [changelog | -F notes.md]
+  ./scripts/release.sh [--dry-run] firmware v<X.Y.Z> [changelog | -F notes.md]
+
+Options:
+  --dry-run   Bump version files and build/package locally without git commit, tag, or push.
 
 Examples:
   ./scripts/release.sh app v0.1.1 "- feat: auto update"
   ./scripts/release.sh app v0.1.1 -F release-notes.md
+  ./scripts/release.sh --dry-run app v0.1.1
   ./scripts/release.sh firmware v0.1.2 "- fix: USB PHY release on bootloader"
 EOF
   exit 1
 }
 
-[ $# -ge 2 ] || usage
+DRY_RUN=0
+POSITIONAL=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      ;;
+    *)
+      POSITIONAL+=("$1")
+      shift
+      ;;
+  esac
+done
+
+[ "${#POSITIONAL[@]}" -ge 2 ] || usage
+set -- "${POSITIONAL[@]}"
 
 KIND="$1"
 VERSION="${2#v}"
@@ -42,14 +65,16 @@ esac
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-if [ -n "$(git status --porcelain)" ]; then
-  echo "Error: git working tree is not clean. Please commit or stash changes first." >&2
-  exit 1
-fi
+if [ "$DRY_RUN" -eq 0 ]; then
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "Error: git working tree is not clean. Please commit or stash changes first." >&2
+    exit 1
+  fi
 
-if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-  echo "Error: tag '${TAG}' already exists." >&2
-  exit 1
+  if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+    echo "Error: tag '${TAG}' already exists." >&2
+    exit 1
+  fi
 fi
 
 TAG_ARGS=()
@@ -110,6 +135,28 @@ print(f"Updated app version to {ver} (build {new_build})")
 PY
 
   cargo check -p wave-companion
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if command -v nsh >/dev/null 2>&1; then
+      case "$(uname -s)" in
+        Darwin) NSH_TARGET="macos" ;;
+        Linux)  NSH_TARGET="linux" ;;
+        MINGW*|MSYS*|CYGWIN*) NSH_TARGET="windows" ;;
+        *) echo "Error: unsupported OS '$(uname -s)' for nsh package" >&2; exit 1 ;;
+      esac
+      if [ "$NSH_TARGET" = "macos" ]; then
+        (cd apps/companion && CARGO_PROFILE_RELEASE_STRIP=none nsh package --target "$NSH_TARGET" --app-version "$VERSION")
+      else
+        (cd apps/companion && nsh package --target "$NSH_TARGET" --app-version "$VERSION")
+      fi
+      echo "[dry-run] Local package generated under apps/companion/.nsh/out/"
+    else
+      echo "[dry-run] 'nsh' CLI not found; skipped nsh package."
+    fi
+    echo "[dry-run] Skipped git commit, git tag ($TAG), and git push."
+    exit 0
+  fi
+
   git add Cargo.toml Cargo.lock apps/companion/nsh.json scripts/companion-Info.plist
   git commit -m "chore(release): wave companion v${VERSION}"
 else
@@ -130,6 +177,20 @@ if n != 1:
 cmake_path.write_text(new_cmake, encoding="utf-8")
 print(f"Updated firmware default PROJECT_VER to {ver}")
 PY
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    (
+      cd esp32s3/stage-1_firmware
+      if [ -f ../prepare_runtime.sh ]; then
+        # shellcheck disable=SC1091
+        source ../prepare_runtime.sh >/dev/null
+      fi
+      WAVE_FIRMWARE_VERSION="$VERSION" idf.py build
+    )
+    echo "[dry-run] Firmware built under esp32s3/stage-1_firmware/build/"
+    echo "[dry-run] Skipped git commit, git tag ($TAG), and git push."
+    exit 0
+  fi
 
   if [ -n "$(git status --porcelain esp32s3/stage-1_firmware/CMakeLists.txt)" ]; then
     git add esp32s3/stage-1_firmware/CMakeLists.txt

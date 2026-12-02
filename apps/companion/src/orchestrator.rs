@@ -67,10 +67,10 @@ pub fn build_system_prompt(target_plugin_id: Option<&str>) -> String {
 
     let current_plugin_section = match target_plugin_id.and_then(mapping::behavior_definition) {
         Some(def) => format!(
-            "## 当前会话绑定的插件（你的编辑目标）\n```json\n{}\n```",
+            "## 当前会话绑定的插件（你的编辑目标，含最新标题、启用状态、描述与代码实现）\n```json\n{}\n```",
             serde_json::to_string_pretty(&def).unwrap_or_default()
         ),
-        None => "## 当前会话状态\n这是一个「新建插件」会话。请根据用户描述设计一个干净的插件 ID（小写字母/数字/连字符，如 `window-switcher`）并调用 `validate_and_mount_plugin` 立即热挂载生效。".into(),
+        None => "## 当前会话状态\n这是一个「未命名插件」新建草稿会话。\n- **严禁抢先创建或命名**：如果用户只是打招呼、闲聊，或需求尚未明确，请先自然对话沟通、确认具体按键与动作，**不要**调用 `validate_and_mount_plugin`。\n- 只有在需求讨论清楚、准备交付可执行代码时，再起一个简洁直观的中文名称与干净的 ID（小写字母/数字/连字符，如 `window-switcher`），调用 `validate_and_mount_plugin` 热挂载生效，并在回复中请用户确认或按需修改名称。".into(),
     };
 
     format!(
@@ -296,12 +296,12 @@ pub fn check_enable_conflicts(plugin_id: &str) -> Vec<String> {
 /// Run one conversational turn with up to 4 automatic tool-calling iterations
 /// (allowing the model to self-heal validation/compile errors and hot-mount).
 pub async fn run_turn(
+    target: &llm::LlmTarget,
     target_plugin_id: Option<&str>,
     history: &[ChatMessage],
     user_input: &str,
     mut on_stage: impl FnMut(&str),
 ) -> Result<OrchestratorReply> {
-    let target = llm::active_target();
     let provider_label = llm::provider_by_id(&target.provider).label;
     let tools = tool_definitions();
 
@@ -334,7 +334,7 @@ pub async fn run_turn(
             target.model,
             round + 1
         ));
-        let resp = llm::chat_with_tools(&target, &messages, &tools).await?;
+        let resp = llm::chat_with_tools(target, &messages, &tools).await?;
         if resp.tool_calls.is_empty() {
             final_text = resp.content;
             break;

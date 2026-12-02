@@ -143,6 +143,35 @@ fn set_action(draft: Signal<Config>, selected: Signal<String>, action: Action) {
     draft.set(config);
 }
 
+fn format_plugin_source(def: &wave_behavior::Definition) -> String {
+    match &def.program {
+        wave_behavior::Program::Script { source } => {
+            let inputs: Vec<&str> = def.inputs.iter().map(String::as_str).collect();
+            let app = if def.app_filter.is_empty() {
+                "全局".to_owned()
+            } else {
+                def.app_filter.join(", ")
+            };
+            format!(
+                "// 插件：{} ({})\n// 按键：{}  |  生效范围：{}\n// 说明：{}\n\n{}",
+                def.name,
+                def.id,
+                inputs.join(", "),
+                app,
+                if def.description.is_empty() {
+                    "-"
+                } else {
+                    &def.description
+                },
+                source.trim()
+            )
+        }
+        wave_behavior::Program::Rules { .. } => {
+            serde_json::to_string_pretty(def).unwrap_or_default()
+        }
+    }
+}
+
 pub fn page(
     model: Signal<ViewState>,
     nav_page: Signal<usize>,
@@ -156,6 +185,8 @@ pub fn page(
     let base_ver = signal(0u64);
     let inspected_btn = signal("options".to_owned());
     let show_code = signal(false);
+    let renaming = signal(false);
+    let rename_draft = signal(String::new());
     let composer = signal(String::new());
     let sending = signal(false);
     let stage_text = signal(String::new());
@@ -246,6 +277,15 @@ pub fn page(
                 orchestrator::trim_history(entry);
                 prev
             };
+            // Must read Storage/Keychain on the UI thread before spawning worker thread!
+            let target = llm::active_target();
+            diag_log::push(
+                "LLM",
+                format!(
+                    "开始编排对话：provider={} model={} endpoint={}",
+                    target.provider, target.model, target.endpoint
+                ),
+            );
             composer.set(String::new());
             chat_error.set(String::new());
             *live_stage.lock().unwrap() = "正在准备请求…".into();
@@ -256,20 +296,31 @@ pub fn page(
             let pending = pending_reply.clone();
             let stage_cb = live_stage.clone();
             std::thread::spawn(move || {
-                let res = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|rt| {
-                        rt.block_on(orchestrator::run_turn(
-                            key.as_deref(),
-                            &history_snapshot,
-                            &trimmed,
-                            |st| {
-                                *stage_cb.lock().unwrap() = st.to_owned();
-                            },
-                        ))
-                    });
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(anyhow::Error::from)
+                        .and_then(|rt| {
+                            rt.block_on(orchestrator::run_turn(
+                                &target,
+                                key.as_deref(),
+                                &history_snapshot,
+                                &trimmed,
+                                |st| {
+                                    *stage_cb.lock().unwrap() = st.to_owned();
+                                },
+                            ))
+                        })
+                }))
+                .unwrap_or_else(|panic_val| {
+                    let msg = panic_val
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| panic_val.downcast_ref::<String>().map(String::as_str))
+                        .unwrap_or("unknown panic");
+                    Err(anyhow::anyhow!("后台编排线程异常终止：{msg}"))
+                });
                 *pending.lock().unwrap() = Some((key, res));
             });
         }
@@ -283,7 +334,8 @@ pub fn page(
             move || !show_base.get(),
             move || {
                 let sessions_view = sessions.clone();
-                let sessions_clear = sessions.clone();
+                let sessions_pills = sessions.clone();
+                let sessions_ctrl = sessions.clone();
                 let send_btn = send_prompt.clone();
                 let send_conflict = send_prompt.clone();
                 let send_chip1 = send_prompt.clone();
@@ -769,7 +821,7 @@ pub fn page(
                                     .min_h(px(0.0))
                                     .gap_2()
                                     .child(
-                                        // Top horizontal Session Pills (1 Session = 1 Plugin)
+                                        // Top horizontal Session Pills (1 Session = 1 Plugin; switching preserves in-memory 5-turn chat)
                                         view()
                                             .flex_row()
                                             .items_center()
@@ -780,11 +832,8 @@ pub fn page(
                                                     .on_press(move || {
                                                         selected_plugin.set(None);
                                                         show_code.set(false);
+                                                        renaming.set(false);
                                                         chat_error.set(String::new());
-                                                        sessions_clear
-                                                            .lock()
-                                                            .unwrap()
-                                                            .remove(&None);
                                                         chat_ver.set(chat_ver.get() + 1);
                                                     })
                                                     .child(
@@ -823,13 +872,78 @@ pub fn page(
                                             )
                                             .child(dynamic(move || {
                                                 let _ = plugin_ver.get();
+                                                let _ = chat_ver.get();
+                                                let has_draft_chat = sessions_pills
+                                                    .lock()
+                                                    .unwrap()
+                                                    .get(&None)
+                                                    .is_some_and(|v| !v.is_empty());
                                                 let defs = mapping::behavior_definitions();
                                                 let cur = selected_plugin.get();
+                                                let cur_is_none = cur.is_none();
                                                 view()
                                                     .flex_row()
                                                     .items_center()
                                                     .gap_1()
                                                     .flex_wrap()
+                                                    .child(when(
+                                                        move || has_draft_chat,
+                                                        move || {
+                                                            let is_sel = cur_is_none;
+                                                            button()
+                                                                .on_press(move || {
+                                                                    selected_plugin.set(None);
+                                                                    show_code.set(false);
+                                                                    renaming.set(false);
+                                                                    chat_error.set(String::new());
+                                                                    chat_ver
+                                                                        .set(chat_ver.get() + 1);
+                                                                })
+                                                                .child(
+                                                                    view()
+                                                                        .flex_row()
+                                                                        .items_center()
+                                                                        .gap_1()
+                                                                        .px_2()
+                                                                        .py_1()
+                                                                        .rounded_full()
+                                                                        .bg(rgb(if is_sel {
+                                                                            0xedf7f4
+                                                                        } else {
+                                                                            0xffffff
+                                                                        }))
+                                                                        .border_1()
+                                                                        .border_color(rgb(
+                                                                            if is_sel {
+                                                                                pages::MINT
+                                                                            } else {
+                                                                                0xdde8e4
+                                                                            },
+                                                                        ))
+                                                                        .child(
+                                                                            text("○")
+                                                                                .text_size(px(9.0))
+                                                                                .text_color(rgb(
+                                                                                    0x9aa9a3,
+                                                                                )),
+                                                                        )
+                                                                        .child(
+                                                                            text("未命名插件")
+                                                                                .text_size(px(11.0))
+                                                                                .font_weight(
+                                                                                    if is_sel {
+                                                                                        FontWeight::SEMIBOLD
+                                                                                    } else {
+                                                                                        FontWeight::NORMAL
+                                                                                    },
+                                                                                )
+                                                                                .text_color(rgb(
+                                                                                    pages::INK,
+                                                                                )),
+                                                                        ),
+                                                                )
+                                                        },
+                                                    ))
                                                     .children(defs.into_iter().map(|def| {
                                                         let id = def.id.clone();
                                                         let is_sel = cur.as_deref() == Some(&id);
@@ -844,6 +958,7 @@ pub fn page(
                                                                 selected_plugin
                                                                     .set(Some(id.clone()));
                                                                 show_code.set(false);
+                                                                renaming.set(false);
                                                                 chat_error.set(String::new());
                                                                 chat_ver.set(chat_ver.get() + 1);
                                                             })
@@ -892,11 +1007,18 @@ pub fn page(
                                             })),
                                     )
                                     .child(
-                                        // Plugin Control Bar above ChatBot (Enable switch with AI conflict check + JSON + Delete)
+                                        // Plugin Control Bar above ChatBot (Enable switch with AI conflict check + Rename + Source + Delete)
                                         dynamic(move || {
                                             let _ = plugin_ver.get();
+                                            let _ = chat_ver.get();
+                                            let is_renaming = renaming.get();
                                             let send_c = send_conflict.clone();
                                             let Some(id) = selected_plugin.get() else {
+                                                let has_draft_chat = sessions_ctrl
+                                                    .lock()
+                                                    .unwrap()
+                                                    .get(&None)
+                                                    .is_some_and(|v| !v.is_empty());
                                                 return view()
                                                     .px_3()
                                                     .py_2()
@@ -905,9 +1027,13 @@ pub fn page(
                                                     .border_1()
                                                     .border_color(rgb(0xdde8e4))
                                                     .child(
-                                                        text("新建 AI 插件会话（描述想法即可自动生成并热挂载）")
-                                                            .text_size(px(11.0))
-                                                            .text_color(rgb(pages::MUTED)),
+                                                        text(if has_draft_chat {
+                                                            "未命名插件（讨论中 · 代码落地后将自动命名）"
+                                                        } else {
+                                                            "新建 AI 插件会话（描述想法即可自动生成并热挂载）"
+                                                        })
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(pages::MUTED)),
                                                     );
                                             };
                                             let Some(def) = mapping::behavior_definition(&id)
@@ -915,6 +1041,7 @@ pub fn page(
                                                 return view();
                                             };
                                             let is_enabled = def.enabled;
+                                            let def_name_for_rename = def.name.clone();
                                             let id_sw = id.clone();
                                             let id_del = id.clone();
                                             let keys_text = if def.inputs.is_empty() {
@@ -1041,6 +1168,29 @@ pub fn page(
                                                         .child(
                                                             button()
                                                                 .on_press(move || {
+                                                                    if is_renaming {
+                                                                        renaming.set(false);
+                                                                    } else {
+                                                                        rename_draft.set(
+                                                                            def_name_for_rename
+                                                                                .clone(),
+                                                                        );
+                                                                        renaming.set(true);
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    text(if is_renaming {
+                                                                        "取消改名"
+                                                                    } else {
+                                                                        "改名"
+                                                                    })
+                                                                    .text_size(px(10.5))
+                                                                    .text_color(rgb(pages::INK)),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            button()
+                                                                .on_press(move || {
                                                                     show_code.set(!show_code.get());
                                                                 })
                                                                 .child(
@@ -1070,6 +1220,7 @@ pub fn page(
                                                                     );
                                                                     selected_plugin.set(None);
                                                                     show_code.set(false);
+                                                                    renaming.set(false);
                                                                     plugin_ver
                                                                         .set(plugin_ver.get() + 1);
                                                                 })
@@ -1083,24 +1234,89 @@ pub fn page(
                                         }),
                                     )
                                     .child(when(
+                                        move || renaming.get() && selected_plugin.get().is_some(),
+                                        move || {
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .bg(rgb(0xffffff))
+                                                .border_1()
+                                                .border_color(rgb(pages::MINT))
+                                                .child(
+                                                    input()
+                                                        .value(move || rename_draft.get())
+                                                        .placeholder("输入新的插件名称…")
+                                                        .on_change(move |v: &str| {
+                                                            rename_draft.set(v.to_owned());
+                                                        })
+                                                        .flex_1()
+                                                        .h(px(26.0))
+                                                        .px_2()
+                                                        .text_size(px(11.5))
+                                                        .border(px(0.0)),
+                                                )
+                                                .child(
+                                                    button()
+                                                        .on_press(move || {
+                                                            if let Some(id) = selected_plugin.get()
+                                                            {
+                                                                let next = rename_draft.get();
+                                                                if mapping::rename_behavior(
+                                                                    &id, &next,
+                                                                )
+                                                                .is_ok()
+                                                                {
+                                                                    diag_log::push(
+                                                                        "PLUGIN",
+                                                                        format!(
+                                                                            "已将插件 `{id}` 重命名为「{}」",
+                                                                            next.trim()
+                                                                        ),
+                                                                    );
+                                                                    renaming.set(false);
+                                                                    plugin_ver
+                                                                        .set(plugin_ver.get() + 1);
+                                                                }
+                                                            }
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .px_2()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .bg(rgb(pages::MINT))
+                                                                .child(
+                                                                    text("保存")
+                                                                        .text_size(px(10.5))
+                                                                        .text_color(rgb(0xffffff)),
+                                                                ),
+                                                        ),
+                                                )
+                                        },
+                                    ))
+                                    .child(when(
                                         move || show_code.get() && selected_plugin.get().is_some(),
                                         move || {
-                                            let json_str = selected_plugin
+                                            let src_str = selected_plugin
                                                 .get()
                                                 .and_then(|id| mapping::behavior_definition(&id))
-                                                .and_then(|d| serde_json::to_string_pretty(&d).ok())
+                                                .map(|d| format_plugin_source(&d))
                                                 .unwrap_or_default();
                                             scroll()
-                                                .h(px(96.0))
+                                                .h(px(120.0))
                                                 .p_2()
                                                 .rounded_md()
                                                 .bg(rgb(0xf8faf9))
                                                 .border_1()
                                                 .border_color(rgb(pages::RULE))
                                                 .child(
-                                                    text(json_str)
-                                                        .text_size(px(10.0))
-                                                        .text_color(rgb(pages::MUTED)),
+                                                    text(src_str)
+                                                        .text_size(px(10.5))
+                                                        .text_color(rgb(pages::INK)),
                                                 )
                                         },
                                     ))
@@ -1121,43 +1337,81 @@ pub fn page(
                                             let send_c3 = send_chip3.clone();
 
                                             if msgs.is_empty() {
+                                                let is_new = key.is_none();
                                                 let intro = match key
                                                     .as_deref()
                                                     .and_then(mapping::behavior_definition)
                                                 {
                                                     Some(def) => format!(
-                                                        "当前正在编排插件「{}」：{}。直接告诉我你想怎么调整它（如更换按键、限定应用、增加震动反馈）。",
+                                                        "已读取插件「{}」的完整配置与源码（{}）。告诉我你想怎么微调它吧：",
                                                         def.name,
                                                         if def.description.is_empty() {
-                                                            "已读取完整源码作为上下文"
+                                                            if def.enabled {
+                                                                "当前已启用"
+                                                            } else {
+                                                                "当前未启用"
+                                                            }
                                                         } else {
                                                             &def.description
                                                         }
                                                     ),
-                                                    None => "描述你想让手柄实现什么能力，我会为你编写插件并立刻热挂载到当前手柄！".into(),
+                                                    None => "你好！告诉我你想让手柄实现什么顺手的操作，我会帮你编排好并立刻热挂载生效。".into(),
                                                 };
-                                                return view()
-                                                    .p_2()
-                                                    .gap_2()
-                                                    .child(
-                                                        text(intro)
-                                                            .text_size(px(12.0))
-                                                            .text_color(rgb(pages::INK)),
-                                                    )
-                                                    .child(when(
-                                                        move || key.is_none(),
-                                                        move || {
-                                                            let c1 = send_c1.clone();
-                                                            let c2 = send_c2.clone();
-                                                            let c3 = send_c3.clone();
+                                                let c1 = send_c1.clone();
+                                                let c2 = send_c2.clone();
+                                                let c3 = send_c3.clone();
+                                                return view().p_1().child(
+                                                    view()
+                                                        .p_3()
+                                                        .gap_2()
+                                                        .rounded_lg()
+                                                        .bg(rgb(0xffffff))
+                                                        .border_1()
+                                                        .border_color(rgb(0xdde8e4))
+                                                        .child(
                                                             view()
-                                                                .gap_1()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .justify_between()
                                                                 .child(
-                                                                    text("试试这样说：")
-                                                                        .text_size(px(11.0))
+                                                                    text("AI 编排助手")
+                                                                        .text_size(px(10.5))
+                                                                        .font_weight(
+                                                                            FontWeight::SEMIBOLD,
+                                                                        )
+                                                                        .text_color(rgb(
+                                                                            pages::MINT,
+                                                                        )),
+                                                                )
+                                                                .child(
+                                                                    text("快速开始")
+                                                                        .text_size(px(9.5))
                                                                         .text_color(rgb(
                                                                             pages::MUTED,
                                                                         )),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            text(intro)
+                                                                .text_size(px(12.0))
+                                                                .text_color(rgb(pages::INK)),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .p_2()
+                                                                .gap_1()
+                                                                .rounded_md()
+                                                                .bg(rgb(0xf4f9f7))
+                                                                .border_1()
+                                                                .border_color(rgb(0xdcece6))
+                                                                .child(
+                                                                    text(if is_new {
+                                                                        "点选灵感直接开始："
+                                                                    } else {
+                                                                        "快捷调整建议："
+                                                                    })
+                                                                    .text_size(px(10.5))
+                                                                    .text_color(rgb(pages::MUTED)),
                                                                 )
                                                                 .child(
                                                                     view()
@@ -1165,20 +1419,32 @@ pub fn page(
                                                                         .gap_1()
                                                                         .flex_wrap()
                                                                         .child(starter_chip(
-                                                                            "按住 L1 + 左右方向键切换浏览器标签页，并给一声轻震动",
+                                                                            if is_new {
+                                                                                "按住 L1 + 左右方向键切换浏览器标签页，并给一声轻震动"
+                                                                            } else {
+                                                                                "帮我换一组更顺手且不冲突的触发按键"
+                                                                            },
                                                                             c1,
                                                                         ))
                                                                         .child(starter_chip(
-                                                                            "只在 Cursor 里按 Capture 键触发格式化代码",
+                                                                            if is_new {
+                                                                                "只在 Cursor 里按 Capture 键触发格式化代码"
+                                                                            } else {
+                                                                                "给这个插件限定只在特定前台应用里生效"
+                                                                            },
                                                                             c2,
                                                                         ))
                                                                         .child(starter_chip(
-                                                                            "按 X 复制、按 Y 粘贴，每次成功轻震 50ms",
+                                                                            if is_new {
+                                                                                "按 X 复制、按 Y 粘贴，每次成功轻震 50ms"
+                                                                            } else {
+                                                                                "每次触发成功时加一声 50ms 轻震动反馈"
+                                                                            },
                                                                             c3,
                                                                         )),
-                                                                )
-                                                        },
-                                                    ));
+                                                                ),
+                                                        ),
+                                                );
                                             }
 
                                             view()
@@ -1228,18 +1494,100 @@ pub fn page(
                                                                         )),
                                                                 )
                                                                 .child(when(
-                                                                    move || mounted.is_some(),
-                                                                    move || {
-                                                                        view().pt_1().child(
-                                                                            text("✓ 插件已校验并热挂载生效，现在就可以按手柄测试！")
-                                                                                .text_size(px(10.5))
-                                                                                .font_weight(
-                                                                                    FontWeight::MEDIUM,
+                                                                    {
+                                                                        let has_mounted =
+                                                                            mounted.is_some();
+                                                                        move || has_mounted
+                                                                    },
+                                                                    {
+                                                                        let mounted_id =
+                                                                            mounted.clone();
+                                                                        move || {
+                                                                            let pid = mounted_id
+                                                                                .clone()
+                                                                                .unwrap_or_default();
+                                                                            let initial_name =
+                                                                                mapping::behavior_definition(&pid)
+                                                                                    .map(|d| d.name)
+                                                                                    .unwrap_or_else(|| pid.clone());
+                                                                            let card_name =
+                                                                                signal(initial_name);
+                                                                            let card_saved =
+                                                                                signal(false);
+                                                                            view()
+                                                                                .mt_1()
+                                                                                .p_2()
+                                                                                .gap_1()
+                                                                                .rounded_md()
+                                                                                .bg(rgb(0xf2faf7))
+                                                                                .border_1()
+                                                                                .border_color(rgb(
+                                                                                    0xbce0d4,
+                                                                                ))
+                                                                                .child(
+                                                                                    text("✓ 插件已校验并热挂载生效 · 可直接测试或确认名称")
+                                                                                        .text_size(px(10.5))
+                                                                                        .font_weight(
+                                                                                            FontWeight::MEDIUM,
+                                                                                        )
+                                                                                        .text_color(rgb(
+                                                                                            pages::MINT,
+                                                                                        )),
                                                                                 )
-                                                                                .text_color(rgb(
-                                                                                    pages::MINT,
-                                                                                )),
-                                                                        )
+                                                                                .child(
+                                                                                    view()
+                                                                                        .flex_row()
+                                                                                        .items_center()
+                                                                                        .gap_2()
+                                                                                        .child(
+                                                                                            input()
+                                                                                                .value(move || card_name.get())
+                                                                                                .on_change(move |v: &str| {
+                                                                                                    card_name.set(v.to_owned());
+                                                                                                    card_saved.set(false);
+                                                                                                })
+                                                                                                .flex_1()
+                                                                                                .h(px(26.0))
+                                                                                                .px_2()
+                                                                                                .rounded_md()
+                                                                                                .bg(rgb(0xffffff))
+                                                                                                .border_1()
+                                                                                                .border_color(rgb(0xd4e2dd))
+                                                                                                .text_size(px(11.0)),
+                                                                                        )
+                                                                                        .child(
+                                                                                            button()
+                                                                                                .on_press({
+                                                                                                    let pid = pid.clone();
+                                                                                                    move || {
+                                                                                                        let next = card_name.get();
+                                                                                                        if mapping::rename_behavior(&pid, &next).is_ok() {
+                                                                                                            card_saved.set(true);
+                                                                                                            plugin_ver.set(plugin_ver.get() + 1);
+                                                                                                        }
+                                                                                                    }
+                                                                                                })
+                                                                                                .child(
+                                                                                                    view()
+                                                                                                        .px_2()
+                                                                                                        .py_1()
+                                                                                                        .rounded_md()
+                                                                                                        .bg(rgb(pages::MINT))
+                                                                                                        .child(
+                                                                                                            text(move || {
+                                                                                                                if card_saved.get() {
+                                                                                                                    "已确认 ✓"
+                                                                                                                } else {
+                                                                                                                    "确认名称"
+                                                                                                                }
+                                                                                                            })
+                                                                                                            .text_size(px(10.5))
+                                                                                                            .text_color(rgb(0xffffff)),
+                                                                                                        ),
+                                                                                                ),
+                                                                                        ),
+                                                                                )
+                                                                        }
                                                                     },
                                                                 ))
                                                         })

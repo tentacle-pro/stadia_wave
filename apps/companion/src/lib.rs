@@ -61,6 +61,7 @@ pub fn App() -> impl IntoElement {
     let update_notice = signal(String::new());
     let mut window_attributes = WindowAttributes::default();
     window_attributes.close_on_press = Some(false);
+    window_attributes.min_size = Some(Some(Size::new(px(1020.0), px(520.0))));
     #[cfg(target_os = "macos")]
     {
         let mut title_bar = TitleBarOptions::default();

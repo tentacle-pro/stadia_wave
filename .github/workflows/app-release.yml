@@ -63,8 +63,32 @@ jobs:
         shell: bash
         run: |
           cd apps/companion
-          nsh package --target ${{ matrix.target }} --app-version ${{ steps.meta.outputs.version }}
+          if [ "${{ matrix.target }}" = "macos" ]; then
+            CARGO_PROFILE_RELEASE_STRIP=none nsh package --target ${{ matrix.target }} --app-version ${{ steps.meta.outputs.version }}
+          else
+            nsh package --target ${{ matrix.target }} --app-version ${{ steps.meta.outputs.version }}
+          fi
           ls -lh .nsh/out
+
+      - name: Build Windows NSIS installer
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $nsis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
+          if (-not $nsis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $nsis) {
+            choco install nsis -y
+            $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          $ver = "${{ steps.meta.outputs.version }}"
+          $srcDir = Resolve-Path "apps/companion/.nsh/out/Wave Companion"
+          $exeName = (Get-ChildItem -Path $srcDir -Filter "*.exe" | Select-Object -First 1).Name
+          if (-not $exeName) { throw "No .exe found in $srcDir" }
+          $outFile = Join-Path (Resolve-Path "apps/companion/.nsh/out") "Wave-Companion-$ver-windows-x86_64-setup.exe"
+          & $nsis "/DVERSION=$ver" "/DEXE_NAME=$exeName" "/DSOURCE_DIR=$srcDir" "/DOUT_FILE=$outFile" "scripts/windows-installer.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload packaged archive
         uses: actions/upload-artifact@v4
@@ -73,6 +97,7 @@ jobs:
           path: |
             apps/companion/.nsh/out/*.tar.gz
             apps/companion/.nsh/out/*.zip
+            apps/companion/.nsh/out/*-setup.exe
 
   release:
     needs: build
@@ -132,5 +157,6 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*-setup.exe
             dist/latest.json
             dist/latest.json.sig

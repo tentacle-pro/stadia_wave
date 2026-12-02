@@ -924,6 +924,20 @@ pub fn install_and_save_behavior(definition: Definition) -> Result<Vec<Conflict>
     Ok(engine.behaviors.conflicts())
 }
 
+/// Rename an installed plugin in-place (preserves ID, enabled state, and file path).
+pub fn rename_behavior(id: &str, new_name: &str) -> Result<()> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("插件名称不能为空");
+    }
+    let Some(mut def) = behavior_definition(id) else {
+        anyhow::bail!("未找到插件 {id}");
+    };
+    def.name = trimmed.to_owned();
+    let _ = install_and_save_behavior(def)?;
+    Ok(())
+}
+
 /// Unload and delete a plugin from disk and runtime.
 pub fn delete_behavior(id: &str) -> Result<()> {
     let mut engine = engine().lock().unwrap();

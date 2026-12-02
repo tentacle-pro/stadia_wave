@@ -15,6 +15,10 @@
 
 # 也支持从 Markdown 文件读取更新说明
 ./scripts/release.sh app v0.1.1 -F release-notes.md
+
+# 仅本地生产打包验证（不提交、不打 Tag、不推送）
+./scripts/release.sh --dry-run app v0.1.1
+./scripts/release.sh --dry-run firmware v0.1.2
 ```
 
 ---
@@ -24,7 +28,7 @@
 | 目标 | Tag 格式 | 触发的工作流 | 产出位置 |
 | :--- | :--- | :--- | :--- |
 | **ESP32-S3 接收器固件** | `firmware-vX.Y.Z` | [firmware-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/firmware-release.yml) | GitHub Release（供 Companion App 检测刷写）+ [Web 刷机页](https://tentacle-pro.github.io/stadia_wave/) |
-| **Wave Companion 桌面端** | `app-vX.Y.Z` | [app-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/app-release.yml) | GitHub Release（macOS / Windows / Linux 安装包 + `latest.json` + `.sig`） |
+| **Wave Companion 桌面端** | `app-vX.Y.Z` | [app-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/app-release.yml) | GitHub Release（macOS `.tar.gz` / Windows NSIS `*-setup.exe` + `.zip` / Linux `.tar.gz` + `latest.json` + `.sig`） |
 
 ---
 
