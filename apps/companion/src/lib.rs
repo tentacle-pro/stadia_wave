@@ -6,6 +6,7 @@ mod asr;
 mod asr_stream;
 mod behaviors;
 mod desktop;
+mod diag_log;
 mod dictation;
 mod flasher_modal;
 mod llm;
@@ -19,7 +20,7 @@ mod statistics;
 mod voxtmini;
 
 use base64::Engine;
-use nsh_base::{button, tooltip};
+use nsh_base::{button, dialog, tooltip};
 use nsh_core::desktop::{
     TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind, WindowPosition,
 };
@@ -52,6 +53,9 @@ pub fn App() -> impl IntoElement {
         })
         .unwrap_or(WindowPosition::Center);
     let page = signal(0usize);
+    let log_drawer_open = signal(false);
+    let log_ver = signal(0u64);
+    let last_show_seq = signal(0u64);
     let mapping_dirty = signal(false);
     let mapping_notice = signal(String::new());
     let update_notice = signal(String::new());
@@ -161,6 +165,17 @@ pub fn App() -> impl IntoElement {
             let (draft, notice) = poll.update_desktop(view.active_bridge.as_deref());
             (view.clone(), draft, notice)
         };
+        if next.show_window_seq != last_show_seq.get() {
+            last_show_seq.set(next.show_window_seq);
+            desktop::set_dock_visible(true);
+            let _ = open_window(desktop_window().id("main"));
+        }
+        if log_drawer_open.get() {
+            let v = diag_log::version();
+            if v != log_ver.get() {
+                log_ver.set(v);
+            }
+        }
         let draft_value = draft
             .as_ref()
             .map(|draft| draft.text.as_str())
@@ -404,7 +419,7 @@ pub fn App() -> impl IntoElement {
                                         ),
                                 )
                                 .children(
-                                    ["概览", "编排", "设置", "关于"]
+                                    ["概览", "插件", "设置", "关于"]
                                         .into_iter()
                                         .enumerate()
                                         .map(|(index, label)| {
@@ -540,7 +555,23 @@ pub fn App() -> impl IntoElement {
                                     },
                                 ))
                                 .child(when(
-                                    move || page.get() != 0,
+                                    move || page.get() == 1,
+                                    move || {
+                                        view()
+                                            .flex_1()
+                                            .min_h(px(0.0))
+                                            .p_5()
+                                            .child(mapping_page::page(
+                                                model,
+                                                page,
+                                                log_drawer_open,
+                                                mapping_dirty,
+                                                mapping_notice,
+                                            ))
+                                    },
+                                ))
+                                .child(when(
+                                    move || page.get() == 2 || page.get() == 3,
                                     move || {
                                         let settings_dictation = dictation.clone();
                                         let about_icon = about_mark.clone();
@@ -548,17 +579,6 @@ pub fn App() -> impl IntoElement {
                                             view()
                                                 .p_5()
                                                 .gap_4()
-                                                .child(when(
-                                                    move || page.get() == 1,
-                                                    move || {
-                                                        mapping_page::page(
-                                                            model,
-                                                            page,
-                                                            mapping_dirty,
-                                                            mapping_notice,
-                                                        )
-                                                    },
-                                                ))
                                                 .child(when(
                                                     move || page.get() == 2,
                                                     move || {
@@ -595,6 +615,158 @@ pub fn App() -> impl IntoElement {
                             app_update_open,
                             app_update,
                             app_update_shared.clone(),
+                        ))
+                        .child(when(
+                            move || log_drawer_open.get(),
+                            move || {
+                                let copy_notice = signal(String::new());
+                                dialog()
+                                    .on_cancel(move || log_drawer_open.set(false))
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .justify_end()
+                                            .pt(px(56.0))
+                                            .px_4()
+                                            .pb_3()
+                                            .bg(rgba(0x17232124))
+                                            .child(
+                                                view()
+                                                    .w_full()
+                                                    .flex_1()
+                                                    .min_h(px(0.0))
+                                                    .p_4()
+                                                    .gap_2()
+                                                    .rounded_xl()
+                                                    .bg(rgb(0xffffff))
+                                                    .text_color(rgb(pages::INK))
+                                                    .border_1()
+                                                    .border_color(rgb(0xd5e2de))
+                                                    .shadow_lg()
+                                                    .child(
+                                                        view()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap_2()
+                                                            .child(
+                                                                view()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .child(
+                                                                        text("诊断日志（AI 模型 / 工具调用 / 插件运行）")
+                                                                            .text_size(px(13.0))
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .text_color(rgb(pages::INK)),
+                                                                    )
+                                                                    .child(
+                                                                        text(move || copy_notice.get())
+                                                                            .text_size(px(11.0))
+                                                                            .text_color(rgb(pages::MINT)),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                view()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .child(
+                                                                        button()
+                                                                            .on_press(move || {
+                                                                                let all = diag_log::format_all();
+                                                                                match desktop::copy(&all) {
+                                                                                    Ok(()) => copy_notice.set("已复制全部日志".into()),
+                                                                                    Err(e) => copy_notice.set(format!("复制失败：{e}")),
+                                                                                }
+                                                                            })
+                                                                            .child(
+                                                                                view()
+                                                                                    .px_2()
+                                                                                    .py_1()
+                                                                                    .rounded_md()
+                                                                                    .bg(rgb(0xf0f4f2))
+                                                                                    .child(
+                                                                                        text("复制全部")
+                                                                                            .text_size(px(11.0))
+                                                                                            .text_color(rgb(pages::INK)),
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        button()
+                                                                            .on_press(move || {
+                                                                                diag_log::clear();
+                                                                                log_ver.set(diag_log::version());
+                                                                                copy_notice.set("已清空".into());
+                                                                            })
+                                                                            .child(
+                                                                                view()
+                                                                                    .px_2()
+                                                                                    .py_1()
+                                                                                    .rounded_md()
+                                                                                    .bg(rgb(0xf0f4f2))
+                                                                                    .child(
+                                                                                        text("清空")
+                                                                                            .text_size(px(11.0))
+                                                                                            .text_color(rgb(pages::INK)),
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        button()
+                                                                            .on_press(move || log_drawer_open.set(false))
+                                                                            .child(
+                                                                                view()
+                                                                                    .px_2()
+                                                                                    .py_1()
+                                                                                    .rounded_md()
+                                                                                    .bg(rgb(pages::MINT))
+                                                                                    .child(
+                                                                                        text("收起 ▾")
+                                                                                            .text_size(px(11.0))
+                                                                                            .text_color(rgb(0xffffff)),
+                                                                                    ),
+                                                                            ),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .child(pages::rule())
+                                                    .child(
+                                                        scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
+                                                            let _ = log_ver.get();
+                                                            let entries = diag_log::snapshot();
+                                                            if entries.is_empty() {
+                                                                return view().p_2().child(
+                                                                    text("暂无诊断日志。发一条 AI 编排消息或切换插件开关后，完整请求与返回将实时显示在这里。")
+                                                                        .text_size(px(11.5))
+                                                                        .text_color(rgb(pages::MUTED)),
+                                                                );
+                                                            }
+                                                            view().gap_1().p_1().children(
+                                                                entries
+                                                                    .into_iter()
+                                                                    .rev()
+                                                                    .map(|e| {
+                                                                        text(format!(
+                                                                            "[{}] [{}] {}",
+                                                                            e.time, e.tag, e.message
+                                                                        ))
+                                                                        .text_size(px(11.0))
+                                                                        .text_color(rgb(match e.tag {
+                                                                            "ERROR" => 0xb91c1c,
+                                                                            "TOOL" | "PLUGIN" => 0x0f766e,
+                                                                            "LLM" => 0x1d4ed8,
+                                                                            _ => pages::INK,
+                                                                        }))
+                                                                    })
+                                                                    .collect::<Vec<_>>(),
+                                                            )
+                                                        })),
+                                                    ),
+                                            ),
+                                    )
+                            },
                         )),
                 )
         })

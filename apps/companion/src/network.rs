@@ -43,6 +43,7 @@ pub struct ViewState {
     pub recording: Option<String>,
     pub audio: Option<ReceivedRecording>,
     pub command_result: String,
+    pub show_window_seq: u64,
 }
 
 impl Default for ViewState {
@@ -66,6 +67,7 @@ impl Default for ViewState {
             recording: None,
             audio: None,
             command_result: String::new(),
+            show_window_seq: 0,
         }
     }
 }
@@ -172,6 +174,7 @@ fn run_usb_worker(
     let mut active_rec: Option<(String, ActiveRecording, bool)> = None;
     let mut voxtmini_rec_id: Option<String> = None;
     let mut mic_restore_at: Option<Instant> = None;
+    let mut stadia_solo_pressed_at: Option<Instant> = None;
     let mut last_poll = Instant::now() - Duration::from_secs(1);
     let mut last_gp_tel = Instant::now() - Duration::from_secs(2);
 
@@ -410,6 +413,24 @@ fn run_usb_worker(
                 Ok(Some(tel)) => {
                     let (pressed, released) = diff_buttons(prev_buttons, tel.buttons_mask);
                     prev_buttons = tel.buttons_mask;
+
+                    // Layer 0: solo short press of Stadia button (< 600ms, no combo) focuses Companion window.
+                    if pressed.iter().any(|b| b == "stadia") {
+                        if tel.held.len() == 1 {
+                            stadia_solo_pressed_at = Some(Instant::now());
+                        } else {
+                            stadia_solo_pressed_at = None;
+                        }
+                    } else if tel.held.len() > 1 {
+                        stadia_solo_pressed_at = None;
+                    }
+                    if released.iter().any(|b| b == "stadia")
+                        && let Some(t) = stadia_solo_pressed_at.take()
+                        && t.elapsed() < Duration::from_millis(600)
+                    {
+                        crate::diag_log::push("INPUT", "Stadia 独立短按 -> 唤起 Wave Companion 窗口");
+                        state.lock().unwrap().show_window_seq += 1;
+                    }
 
                     // Mid-recording cancel via B button (works for both VoxtMini and local mic)
                     if pressed.iter().any(|b| b == "b") {

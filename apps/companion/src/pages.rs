@@ -991,6 +991,17 @@ pub fn overview(
                                 .child(compact_row("麦克风", "StadiaWave Mic".into()))
                                 .child(compact_row("耳机", "StadiaWave Headphone".into()))
                                 .child(compact_row("键盘", "StadiaWave Input".into()))
+                                .child(
+                                    view().pt_1().child(
+                                        button()
+                                            .on_press(move || page.set(1))
+                                            .child(
+                                                text("查看遥控按键说明 ↗")
+                                                    .text_size(px(11.5))
+                                                    .text_color(rgb(MINT)),
+                                            ),
+                                    ),
+                                )
                         })),
                 )
                 .child(

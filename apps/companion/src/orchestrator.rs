@@ -250,14 +250,59 @@ fn execute_tool(
     }
 }
 
+/// Check whether enabling `plugin_id` would conflict with any currently enabled
+/// Layer 2 plugin (or active Layer 1 base binding when global).
+pub fn check_enable_conflicts(plugin_id: &str) -> Vec<String> {
+    let mut defs = mapping::behavior_definitions();
+    let mut target_inputs = std::collections::BTreeSet::new();
+    let mut target_global = true;
+    for d in &mut defs {
+        if d.id == plugin_id {
+            d.enabled = true;
+            target_inputs = d.inputs.clone();
+            target_global = d.app_filter.is_empty();
+        }
+    }
+    let mut reasons: Vec<String> = wave_behavior::detect_conflicts(defs.iter())
+        .into_iter()
+        .filter(|c| c.plugin_a == plugin_id || c.plugin_b == plugin_id)
+        .map(|c| c.message)
+        .collect();
+
+    // Also check active Layer 1 base mapping if the plugin is global
+    if target_global {
+        let (cfg, _) = mapping::load();
+        if cfg.enabled {
+            let overlap: Vec<String> = target_inputs
+                .iter()
+                .filter(|k| {
+                    cfg.bindings
+                        .get(*k)
+                        .is_some_and(|a| !matches!(a, mapping::Action::None))
+                })
+                .cloned()
+                .collect();
+            if !overlap.is_empty() {
+                reasons.push(format!(
+                    "与已启用的 Layer 1 基础操控共用按键 [{}]（可关闭对应基础键、改用组合键，或为插件添加前台 App 限定）",
+                    overlap.join(", ")
+                ));
+            }
+        }
+    }
+    reasons
+}
+
 /// Run one conversational turn with up to 4 automatic tool-calling iterations
 /// (allowing the model to self-heal validation/compile errors and hot-mount).
 pub async fn run_turn(
     target_plugin_id: Option<&str>,
     history: &[ChatMessage],
     user_input: &str,
+    mut on_stage: impl FnMut(&str),
 ) -> Result<OrchestratorReply> {
     let target = llm::active_target();
+    let provider_label = llm::provider_by_id(&target.provider).label;
     let tools = tool_definitions();
 
     let mut messages = vec![json!({
@@ -283,7 +328,12 @@ pub async fn run_turn(
     let mut mounted_plugin_id: Option<String> = None;
     let mut final_text = String::new();
 
-    for _round in 0..4 {
+    for round in 0..4 {
+        on_stage(&format!(
+            "正在请求 {provider_label} ({}) · 第 {} 轮…",
+            target.model,
+            round + 1
+        ));
         let resp = llm::chat_with_tools(&target, &messages, &tools).await?;
         if resp.tool_calls.is_empty() {
             final_text = resp.content;
@@ -291,7 +341,24 @@ pub async fn run_turn(
         }
         messages.push(resp.raw_assistant_message);
         for call in resp.tool_calls {
+            on_stage(&format!("正在执行工具 {}…", call.name));
+            crate::diag_log::push(
+                "TOOL",
+                format!(
+                    "call {} args={}",
+                    call.name,
+                    call.arguments.chars().take(240).collect::<String>()
+                ),
+            );
             let result = execute_tool(&call.name, &call.arguments, &mut mounted_plugin_id);
+            crate::diag_log::push(
+                "TOOL",
+                format!(
+                    "result {} -> {}",
+                    call.name,
+                    result.to_string().chars().take(240).collect::<String>()
+                ),
+            );
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call.id,

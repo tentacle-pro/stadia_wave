@@ -85,7 +85,7 @@ impl Action {
             Self::Pointer => "移动指针".into(),
             Self::Scroll => "滚动".into(),
             Self::Faster => "指针与滚动加速".into(),
-            Self::Slower => "精细控制".into(),
+            Self::Slower => "指针与滚轮减速，方便精细控制".into(),
         }
     }
 }

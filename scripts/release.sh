@@ -4,13 +4,13 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  ./scripts/release.sh app <X.Y.Z> [changelog | -F notes.md]
-  ./scripts/release.sh firmware <X.Y.Z> [changelog | -F notes.md]
+  ./scripts/release.sh app v<X.Y.Z> [changelog | -F notes.md]
+  ./scripts/release.sh firmware v<X.Y.Z> [changelog | -F notes.md]
 
 Examples:
-  ./scripts/release.sh app 0.1.1 "- feat: auto update"
-  ./scripts/release.sh app 0.1.1 -F release-notes.md
-  ./scripts/release.sh firmware 0.1.2 "- fix: USB PHY release on bootloader"
+  ./scripts/release.sh app v0.1.1 "- feat: auto update"
+  ./scripts/release.sh app v0.1.1 -F release-notes.md
+  ./scripts/release.sh firmware v0.1.2 "- fix: USB PHY release on bootloader"
 EOF
   exit 1
 }

@@ -287,21 +287,47 @@ pub async fn chat_with_tools(
     }
 
     let url = chat_completions_url(&endpoint)?;
-    let mut req = client(Duration::from_secs(90))?.post(url).json(&body);
+    let started = std::time::Instant::now();
+    crate::diag_log::push(
+        "LLM",
+        format!(
+            "POST {} | model={} | messages={} | tools={}",
+            url,
+            model,
+            messages.len(),
+            tools.len()
+        ),
+    );
+    let mut req = client(Duration::from_secs(35))?.post(url).json(&body);
     if !target.api_key.trim().is_empty() {
         req = req.header("Authorization", format!("Bearer {}", target.api_key.trim()));
     }
-    let resp = req
-        .send()
-        .await
-        .context("请求大模型失败，请检查网络或接口地址")?;
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(err) => {
+            let msg = format!("请求大模型失败（{:.1}s）：{err}", started.elapsed().as_secs_f32());
+            crate::diag_log::push("ERROR", &msg);
+            bail!("{msg}");
+        }
+    };
     let status = resp.status();
     let raw_text = resp.text().await.unwrap_or_default();
+    crate::diag_log::push(
+        "LLM",
+        format!(
+            "HTTP {} ({:.1}s) | body={}",
+            status,
+            started.elapsed().as_secs_f32(),
+            raw_text.trim().chars().take(400).collect::<String>()
+        ),
+    );
     if !status.is_success() {
-        bail!(
+        let err_msg = format!(
             "大模型返回 HTTP {status}：{}",
             raw_text.trim().chars().take(240).collect::<String>()
         );
+        crate::diag_log::push("ERROR", &err_msg);
+        bail!("{err_msg}");
     }
     let v: Value = serde_json::from_str(&raw_text).context("大模型返回内容不是有效 JSON")?;
     let msg = v
@@ -327,11 +353,11 @@ pub async fn chat_with_tools(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            let arguments = tc
-                .pointer("/function/arguments")
-                .and_then(Value::as_str)
-                .unwrap_or("{}")
-                .to_owned();
+            let arguments = match tc.pointer("/function/arguments") {
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+                None => "{}".to_owned(),
+            };
             if !name.is_empty() {
                 tool_calls.push(ToolCall {
                     id,
