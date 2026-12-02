@@ -2,7 +2,7 @@
   "name": "Wave Companion",
   "id": "dev.stadiawave.companion",
   "version": "0.1.2",
-  "build": 4,
+  "build": 5,
   "rust": ".",
   "root": "App",
   "updater": {
