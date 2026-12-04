@@ -11,6 +11,13 @@ set -eu
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+project_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
+cd "$project_dir"
+
+. "$script_dir/macos-preflight.sh"
+wave_preflight_build_env
+
 identity=${APPLE_SIGNING_IDENTITY:-${WAVE_SIGN_IDENTITY:-}}
 [ -n "$identity" ] || die 'Set APPLE_SIGNING_IDENTITY (or WAVE_SIGN_IDENTITY) to a code-signing identity first.
 Ad-hoc signatures change on every build, so macOS asks for permissions again each time.
@@ -28,8 +35,6 @@ security find-identity -v -p codesigning | awk -v identity="$identity" '
     END { exit !found }
 ' || die "Signing identity not found in the Keychain: $identity"
 
-project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-cd "$project_dir"
 cargo build -p wave-companion --bin wave-companion
 bundle="$project_dir/target/debug/Wave Companion.app"
 icon_source="$project_dir/apps/companion/assets/StadiaWave.icns"

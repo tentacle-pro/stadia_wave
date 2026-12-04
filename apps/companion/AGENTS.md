@@ -23,4 +23,5 @@
 ## 3. macOS 运行与权限要点
 
 - 开发启动优先使用 `./scripts/run-companion.sh`（需设置 `APPLE_SIGNING_IDENTITY`），避免 ad-hoc 签名导致 macOS 反复索要 **本地网络** 与 **设备控制和数据访问（辅助功能）** 权限。
+- 两个 macOS 构建脚本（`run-companion.sh` / `package-macos.sh`）在编译前都会调用 [scripts/macos-preflight.sh](../../scripts/macos-preflight.sh)：校验 macOS 平台、Rust 版本（pin `1.97`）、Xcode/CLT 的 macOS SDK、`libclang.dylib` 以及 `CoreAudio` 头文件可用性，再校验签名身份。缺前置时直接给出可执行的修复命令，而不是抛出 `coreaudio-sys` 的 bindgen panic（exit 101）。新增构建前置检查请统一改这个文件，不要在脚本里重复实现。
 - 涉及权限、ASR 接口或按键编排改动时，同步更新 [docs/macos-permissions.md](../../docs/macos-permissions.md)、[docs/asr-providers.md](../../docs/asr-providers.md) 或 [docs/button-mapping.md](../../docs/button-mapping.md)。

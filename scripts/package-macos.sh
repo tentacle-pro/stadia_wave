@@ -6,6 +6,9 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_dir"
+. "$project_dir/scripts/macos-preflight.sh"
+wave_preflight_build_env
+
 identity=${WAVE_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-}}
 notarize=${WAVE_NOTARIZE:-0}
 destination=${WAVE_PACKAGE_OUTPUT:-"$project_dir/target/macos"}

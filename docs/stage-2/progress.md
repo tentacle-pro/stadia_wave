@@ -30,6 +30,8 @@
 ## 3. 决策与变更日志
 
 - **2026-12-04**：
+  - 新增 macOS 构建前置自检 [scripts/macos-preflight.sh](../../scripts/macos-preflight.sh)，由 [scripts/run-companion.sh](../../scripts/run-companion.sh) 与 [scripts/package-macos.sh](../../scripts/package-macos.sh) 在编译前调用：依次校验 macOS 平台、Rust 版本（pin `1.97`）、Xcode/CLT 的 `macOS SDK`、`libclang.dylib`，以及 `#include <CoreAudio/CoreAudio.h>` 的 clang 编译探测，随后再校验签名身份。此前新机器缺 SDK 时只会看到 `coreaudio-sys` 的 bindgen panic（`failed to run custom build command` / exit 101），现在直接给出 `xcode-select --install`、`sudo xcodebuild -license accept`、`rustup update` 等对应修复命令。
+  - 重新解析并提交 `Cargo.lock`（仅 lock 文件，+45/−119，无 manifest/源码改动）：升级 27 个传递依赖（`rustls 0.23.48`、`http 1.6.0`、`jiff 1.1.0`、`anstyle` 系列等），移除已无引用的 `windows-sys 0.60.2` / `windows-targets 0.53.5` 子树；消除过期 lock 导致构建脚本（如 `coreaudio-sys`）复用陈旧指纹产物而偶发 panic 的隐患，`cargo check --workspace --all-targets --locked` 通过。
   - 完成 `Wave Companion` 中英文双语界面与标准 i18n 架构：新增 [i18n.rs](../../apps/companion/src/i18n.rs) 与独立语言资源文件 [en.json](../../apps/companion/locales/en.json)、[zh-Hans.json](../../apps/companion/locales/zh-Hans.json)（通过 `key_parity_and_placeholders_match` 单测强校验词条与占位符一致性，后续扩展其他语种只需新增 `Locale` 枚举变体与对应 JSON 文件）；默认语言设为英文（`en`），并通过 `Storage` 持久化偏好。
   - 在左侧主导航下方、「版本号 / 检查更新」上方增加 `EN / 中文` 切换控件，支持界面（导航、概览、插件与 AI 编排、按键映射、设置、关于、托盘菜单、语音浮窗、诊断日志抽屉、软件/固件更新弹窗、手柄刷写向导）以及各 ASR/LLM/网络/听写提示与报错信息的实时无重启切换。
 

@@ -166,7 +166,7 @@ Already flashed your Stadia Controller to Google's official Bluetooth mode and w
 
 ### Path B: Desktop Companion, Voice Vibe Coding & Firmware Flasher (Stage 2 + 2.5)
 
-Requires **Rust 1.97** (automatically picked up via `rust-toolchain.toml`).
+Requires **Rust 1.97** (automatically picked up via `rust-toolchain.toml`), plus the **Xcode / Command Line Tools macOS SDK with `libclang`** (`xcode-select --install`) because `cpal` → `coreaudio-sys` generates CoreAudio bindings with bindgen. Both macOS scripts below self-check the toolchain, the SDK and the signing identity first, and stop with an actionable message instead of a `coreaudio-sys` build-script panic.
 
 - **Run on macOS (signed `.app` bundle for persistent Accessibility permissions)**:
   ```bash
