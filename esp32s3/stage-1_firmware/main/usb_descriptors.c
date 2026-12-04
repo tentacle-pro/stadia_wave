@@ -58,7 +58,7 @@ static tusb_desc_device_t const desc_device_xinput = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = XINPUT_VID,
     .idProduct          = XINPUT_PID,
-    .bcdDevice          = 0x0114,
+    .bcdDevice          = 0x0115,
     .iManufacturer      = 0x01,
     .iProduct           = 0x02,
     .iSerialNumber      = 0x03,
@@ -322,8 +322,8 @@ static uint8_t const desc_configuration_xinput[] = {
     // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
 
-    // WinUSB 0-EP Control Interface (5) for Companion XInput -> Remote switch
-    TUD_WINUSB_CTRL_DESCRIPTOR(ITF_NUM_XINPUT_WINUSB, 8),
+    // WinUSB 0-EP Control Interface (5) for Companion XInput telemetry & Remote switch
+    TUD_WINUSB_CTRL_DESCRIPTOR(ITF_NUM_XINPUT_WINUSB, 10),
 };
 
 _Static_assert(sizeof(desc_configuration_xinput) == CONFIG_TOTAL_LEN_XINPUT, "XInput config desc length mismatch");
@@ -372,8 +372,9 @@ static char const *string_desc_arr[] = {
     "StadiaWave Headphone",           // 5: UAC Speaker
     "StadiaWave Mic",                 // 6: UAC Mic
     "StadiaWave Gamepad",             // 7: DS4 / XInput
-    "StadiaWave Remote",              // 8: Companion Remote HID / Control
+    "StadiaWave Remote",              // 8: Companion Remote HID
     "StadiaWave Input",               // 9: Hardware Keyboard + Mouse HID
+    "StadiaWave Control",             // 10: XInput WinUSB Control Interface (MI_05)
 };
 
 static uint16_t _desc_str[32];

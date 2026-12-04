@@ -512,6 +512,35 @@ static uint8_t const s_ms_os_compat_id_xusb10[64] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 
+// Microsoft OS 1.0 Extended Properties Descriptor (146B) for Interface 5 (MI_05):
+// Registers DeviceInterfaceGUIDs (REG_MULTI_SZ) so Windows user-mode WinUSB / nusb
+// can open MI_05 without Zadig or manual registry edits.
+static uint8_t const s_ms_os_ext_prop_winusb[146] = {
+    // Header (10 bytes)
+    0x92, 0x00, 0x00, 0x00, // dwLength = 146
+    0x00, 0x01,             // bcdVersion = 1.00
+    0x05, 0x00,             // wIndex = 0x0005 (Extended Properties)
+    0x01, 0x00,             // wCount = 1 custom property section
+    // Custom Property Section 0 (136 bytes)
+    0x88, 0x00, 0x00, 0x00, // dwSize = 136
+    0x07, 0x00, 0x00, 0x00, // dwPropertyDataType = 7 (REG_MULTI_SZ)
+    0x2A, 0x00,             // wPropertyNameLength = 42 bytes ("DeviceInterfaceGUIDs\0" UTF-16LE)
+    'D', 0x00, 'e', 0x00, 'v', 0x00, 'i', 0x00, 'c', 0x00, 'e', 0x00,
+    'I', 0x00, 'n', 0x00, 't', 0x00, 'e', 0x00, 'r', 0x00, 'f', 0x00,
+    'a', 0x00, 'c', 0x00, 'e', 0x00, 'G', 0x00, 'U', 0x00, 'I', 0x00,
+    'D', 0x00, 's', 0x00, 0x00, 0x00,
+    0x50, 0x00, 0x00, 0x00, // dwPropertyDataLength = 80 bytes (GUID + double NUL UTF-16LE)
+    '{', 0x00, '9', 0x00, 'C', 0x00, '6', 0x00, 'A', 0x00, '4', 0x00,
+    'E', 0x00, '2', 0x00, '1', 0x00, '-', 0x00, '7', 0x00, 'D', 0x00,
+    '3', 0x00, 'B', 0x00, '-', 0x00, '4', 0x00, 'B', 0x00, '9', 0x00,
+    'E', 0x00, '-', 0x00, '8', 0x00, 'F', 0x00, '1', 0x00, 'A', 0x00,
+    '-', 0x00, '5', 0x00, '7', 0x00, 'A', 0x00, '1', 0x00, '0', 0x00,
+    '0', 0x00, '0', 0x00, '0', 0x00, '0', 0x00, '0', 0x00, '0', 0x00,
+    '5', 0x00, '}', 0x00, 0x00, 0x00, 0x00, 0x00
+};
+
+_Static_assert(sizeof(s_ms_os_ext_prop_winusb) == 146, "MS OS 1.0 Ext Prop size mismatch");
+
 static uint8_t build_live_status_flags(uint8_t base_flags)
 {
     uint8_t flags = base_flags & (1U << 1); // preserve headset_plugged
@@ -577,6 +606,11 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
         if (request->bRequest == 0x01 && request->wIndex == 0x0004) {
             return tud_control_xfer(rhport, request, (void *)(uintptr_t)s_ms_os_compat_id_xusb10,
                                     sizeof(s_ms_os_compat_id_xusb10));
+        }
+        if (request->bRequest == 0x01 && request->wIndex == 0x0005 &&
+            (request->wValue & 0xFF) == ITF_NUM_XINPUT_WINUSB) {
+            return tud_control_xfer(rhport, request, (void *)(uintptr_t)s_ms_os_ext_prop_winusb,
+                                    sizeof(s_ms_os_ext_prop_winusb));
         }
         // Windows Companion wake command on WinUSB Interface 5: bRequest=0x57, wValue=0x0001 -> enter Remote
         if (request->bRequest == 0x57 && request->wValue == 0x0001) {
