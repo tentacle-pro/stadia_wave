@@ -29,8 +29,8 @@ fn main() -> impl std::process::Termination {
         platform::AppSource::Rust(platform::Root::of::<wave_companion::App>()),
         platform::AppOptions {
             title: std::env::var("WAVE_COMPANION_PROFILE")
-                .map(|profile| format!("Wave Companion · {profile}"))
-                .unwrap_or_else(|_| "Wave Companion".to_owned()),
+                .map(|profile| format!("StadiaWave Companion · {profile}"))
+                .unwrap_or_else(|_| "StadiaWave Companion".to_owned()),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "dev.stadiawave.companion".to_owned(),
             #[cfg(target_os = "macos")]

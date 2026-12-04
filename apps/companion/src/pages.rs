@@ -1081,6 +1081,11 @@ pub fn overview(
                                         compact_row(locale, "overview.emulated_device", kind.into())
                                     }))
                                     .child(
+                                        text(move || i18n::tr(locale, "overview.mode_switch_hint"))
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(MUTED)),
+                                    )
+                                    .child(
                                         view()
                                             .flex_row()
                                             .items_center()
@@ -2104,12 +2109,14 @@ pub(crate) fn asr_settings(
                                         .child(
                                             input()
                                                 .value(move || draft_key.get())
-                                                .placeholder(if key_optional {
-                                                    i18n::t("settings.api_key_placeholder_optional")
-                                                } else if has_app_id {
-                                                    i18n::t("settings.api_key_placeholder_doubao")
-                                                } else {
-                                                    "sk-…"
+                                                .placeholder(move || {
+                                                    if key_optional {
+                                                        i18n::tr(locale, "settings.api_key_placeholder_optional")
+                                                    } else if has_app_id {
+                                                        i18n::tr(locale, "settings.api_key_placeholder_doubao")
+                                                    } else {
+                                                        "sk-…".into()
+                                                    }
                                                 })
                                                 .masked(true)
                                                 .on_change(move |val: &str| {
@@ -2135,7 +2142,7 @@ pub(crate) fn asr_settings(
                                             .child(
                                                 input()
                                                     .value(move || draft_app_id.get())
-                                                    .placeholder(i18n::t("settings.app_id_placeholder"))
+                                                    .placeholder(move || i18n::tr(locale, "settings.app_id_placeholder"))
                                                     .on_change(move |val: &str| {
                                                         draft_app_id.set(val.to_owned());
                                                     })
@@ -2159,10 +2166,12 @@ pub(crate) fn asr_settings(
                                         .child(
                                             input()
                                                 .value(move || draft_model.get())
-                                                .placeholder(if p.default_model.is_empty() {
-                                                    i18n::t("settings.model_placeholder_asr")
-                                                } else {
-                                                    p.default_model
+                                                .placeholder(move || {
+                                                    if p.default_model.is_empty() {
+                                                        i18n::tr(locale, "settings.model_placeholder_asr")
+                                                    } else {
+                                                        p.default_model.into()
+                                                    }
                                                 })
                                                 .on_change(move |val: &str| {
                                                     draft_model.set(val.to_owned());
@@ -3174,10 +3183,12 @@ pub(crate) fn llm_settings(locale: Signal<Locale>) -> impl IntoElement {
                                         .child(
                                             input()
                                                 .value(move || draft_key.get())
-                                                .placeholder(if key_optional {
-                                                    i18n::t("settings.api_key_placeholder_ollama")
-                                                } else {
-                                                    "sk-…"
+                                                .placeholder(move || {
+                                                    if key_optional {
+                                                        i18n::tr(locale, "settings.api_key_placeholder_ollama")
+                                                    } else {
+                                                        "sk-…".into()
+                                                    }
                                                 })
                                                 .masked(true)
                                                 .on_change(move |val: &str| {
@@ -3201,10 +3212,12 @@ pub(crate) fn llm_settings(locale: Signal<Locale>) -> impl IntoElement {
                                         .child(
                                             input()
                                                 .value(move || draft_model.get())
-                                                .placeholder(if p.default_model.is_empty() {
-                                                    i18n::t("settings.model_placeholder_llm")
-                                                } else {
-                                                    p.default_model
+                                                .placeholder(move || {
+                                                    if p.default_model.is_empty() {
+                                                        i18n::tr(locale, "settings.model_placeholder_llm")
+                                                    } else {
+                                                        p.default_model.into()
+                                                    }
                                                 })
                                                 .on_change(move |val: &str| {
                                                     draft_model.set(val.to_owned());

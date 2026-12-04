@@ -1321,7 +1321,7 @@ pub fn page(
                                                 .child(
                                                     input()
                                                         .value(move || rename_draft.get())
-                                                        .placeholder(i18n::t("plugins.rename_placeholder"))
+                                                        .placeholder(move || i18n::tr(locale, "plugins.rename_placeholder"))
                                                         .on_change(move |v: &str| {
                                                             rename_draft.set(v.to_owned());
                                                         })
@@ -1721,7 +1721,7 @@ pub fn page(
                                             .child(
                                                 input()
                                                     .value(move || composer.get())
-                                                    .placeholder(i18n::t("plugins.input_placeholder"))
+                                                    .placeholder(move || i18n::tr(locale, "plugins.input_placeholder"))
                                                     .multiline(true)
                                                     .on_change(move |v: &str| {
                                                         composer.set(v.to_owned());
@@ -1865,6 +1865,7 @@ fn starter_chip(
     on_send: impl Fn(String) + 'static,
 ) -> impl IntoElement {
     button()
+        .group()
         .on_press(move || on_send(i18n::tr(locale, key)))
         .child(
             view()
@@ -1874,10 +1875,13 @@ fn starter_chip(
                 .bg(rgb(0xedf7f4))
                 .border_1()
                 .border_color(rgb(0xc8e4dc))
+                .group_hover(|s| s.bg(rgb(pages::MINT)).border_color(rgb(pages::MINT)))
+                .group_active(|s| s.bg(rgb(0x178a74)))
                 .child(
                     text(move || i18n::tr(locale, key))
                         .text_size(px(11.0))
-                        .text_color(rgb(pages::MINT)),
+                        .text_color(rgb(pages::MINT))
+                        .group_hover(|s| s.text_color(rgb(0xffffff))),
                 ),
         )
 }

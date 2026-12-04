@@ -106,7 +106,7 @@ jobs:
         run: |
           VER="${{ steps.meta.outputs.version }}"
           OUT_DIR="apps/companion/.nsh/out"
-          APP_PATH="$OUT_DIR/StadiaWave companion.app"
+          APP_PATH="$OUT_DIR/StadiaWave Companion.app"
           DMG_PATH="$OUT_DIR/Wave-Companion-${VER}-macos-aarch64.dmg"
           TAR_PATH="$OUT_DIR/Wave-Companion-${VER}-macos-aarch64.tar.gz"
 
@@ -132,14 +132,14 @@ jobs:
 
           # Refresh .tar.gz from the notarized & stapled .app for OTA updater
           rm -f "$OUT_DIR"/*.tar.gz
-          tar -C "$OUT_DIR" -czf "$TAR_PATH" "StadiaWave companion.app"
+          tar -C "$OUT_DIR" -czf "$TAR_PATH" "StadiaWave Companion.app"
 
           # Package .dmg with /Applications symlink, sign, notarize, and staple
           rm -rf /tmp/dmg-src
           mkdir -p /tmp/dmg-src
           cp -R "$APP_PATH" /tmp/dmg-src/
           ln -s /Applications /tmp/dmg-src/Applications
-          hdiutil create -volname "StadiaWave companion" -srcfolder /tmp/dmg-src -ov -format UDZO "$DMG_PATH"
+          hdiutil create -volname "StadiaWave Companion" -srcfolder /tmp/dmg-src -ov -format UDZO "$DMG_PATH"
           rm -rf /tmp/dmg-src
 
           codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_PATH"
@@ -173,7 +173,7 @@ jobs:
             $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
           }
           $ver = "${{ steps.meta.outputs.version }}"
-          $srcDir = Resolve-Path "apps/companion/.nsh/out/StadiaWave companion"
+          $srcDir = Resolve-Path "apps/companion/.nsh/out/StadiaWave Companion"
           $exeName = (Get-ChildItem -Path $srcDir -Filter "*.exe" | Select-Object -First 1).Name
           if (-not $exeName) { throw "No .exe found in $srcDir" }
           $outFile = Join-Path (Resolve-Path "apps/companion/.nsh/out") "Wave-Companion-$ver-windows-x86_64-setup.exe"

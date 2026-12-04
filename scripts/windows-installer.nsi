@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
 Unicode true
-Name "StadiaWave companion"
+Name "StadiaWave Companion"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Wave Companion"
 InstallDirRegKey HKCU "Software\WaveCompanion" "InstallDir"
@@ -30,7 +30,7 @@ Section "Wave Companion" SecMain
   WriteRegStr HKCU "Software\WaveCompanion" "InstallDir" "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "DisplayName" "StadiaWave companion"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "DisplayName" "StadiaWave Companion"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "DisplayIcon" "$INSTDIR\${EXE_NAME},0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "Publisher" "StadiaWave"
@@ -38,17 +38,17 @@ Section "Wave Companion" SecMain
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "NoRepair" 1
 
-  CreateDirectory "$SMPROGRAMS\StadiaWave companion"
-  CreateShortcut "$SMPROGRAMS\StadiaWave companion\StadiaWave companion.lnk" "$INSTDIR\${EXE_NAME}"
-  CreateShortcut "$SMPROGRAMS\StadiaWave companion\Uninstall.lnk" "$INSTDIR\uninstall.exe"
-  CreateShortcut "$DESKTOP\StadiaWave companion.lnk" "$INSTDIR\${EXE_NAME}"
+  CreateDirectory "$SMPROGRAMS\StadiaWave Companion"
+  CreateShortcut "$SMPROGRAMS\StadiaWave Companion\StadiaWave Companion.lnk" "$INSTDIR\${EXE_NAME}"
+  CreateShortcut "$SMPROGRAMS\StadiaWave Companion\Uninstall.lnk" "$INSTDIR\uninstall.exe"
+  CreateShortcut "$DESKTOP\StadiaWave Companion.lnk" "$INSTDIR\${EXE_NAME}"
 SectionEnd
 
 Section "Uninstall"
-  Delete "$DESKTOP\StadiaWave companion.lnk"
-  Delete "$SMPROGRAMS\StadiaWave companion\StadiaWave companion.lnk"
-  Delete "$SMPROGRAMS\StadiaWave companion\Uninstall.lnk"
-  RMDir "$SMPROGRAMS\StadiaWave companion"
+  Delete "$DESKTOP\StadiaWave Companion.lnk"
+  Delete "$SMPROGRAMS\StadiaWave Companion\StadiaWave Companion.lnk"
+  Delete "$SMPROGRAMS\StadiaWave Companion\Uninstall.lnk"
+  RMDir "$SMPROGRAMS\StadiaWave Companion"
 
   RMDir /r "$INSTDIR"
 

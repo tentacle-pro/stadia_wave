@@ -73,6 +73,19 @@ pub fn App() -> impl IntoElement {
     let flash_wizard = signal(false);
     let onboarding_open = signal(Storage::get_item("onboarding.wifi282115.seen").is_none());
     let log_drawer_open = signal(false);
+
+    // Single-instance & Dock/Finder reopen: bring main window back even if hidden to tray.
+    nsh_core::element::desktop::on_reopen(move || {
+        desktop::set_dock_visible(true);
+        let _ = open_window(desktop_window().id("main"));
+    });
+    spawn(async move {
+        loop {
+            let _ = next_second_instance().await;
+            desktop::set_dock_visible(true);
+            let _ = open_window(desktop_window().id("main"));
+        }
+    });
     let log_ver = signal(0u64);
     let last_show_seq = signal(0u64);
     let mapping_dirty = signal(false);
@@ -246,8 +259,8 @@ pub fn App() -> impl IntoElement {
     });
     let adapter_commands = worker.commands.clone();
     let main_title = std::env::var("WAVE_COMPANION_PROFILE")
-        .map(|profile| format!("StadiaWave companion · {profile}"))
-        .unwrap_or_else(|_| "StadiaWave companion".to_owned());
+        .map(|profile| format!("StadiaWave Companion · {profile}"))
+        .unwrap_or_else(|_| "StadiaWave Companion".to_owned());
     desktop_window()
         .id("main")
         .kind(WindowKind::Normal)
@@ -704,7 +717,9 @@ pub fn App() -> impl IntoElement {
                             move || onboarding_open.get(),
                             {
                                 let onboarding_icon = onboarding_mark.clone();
+                                let onboarding_tray_mark = onboarding_mark.clone();
                                 move || {
+                                    let tray_mark_for_lang = onboarding_tray_mark.clone();
                                     let close_onboarding = move || {
                                         let _ = Storage::set_item("onboarding.wifi282115.seen", "1");
                                         onboarding_open.set(false);
@@ -733,25 +748,84 @@ pub fn App() -> impl IntoElement {
                                                             view()
                                                                 .flex_row()
                                                                 .items_center()
+                                                                .justify_between()
                                                                 .gap_3()
                                                                 .child(
                                                                     view()
-                                                                        .w(px(36.0))
-                                                                        .h(px(36.0))
-                                                                        .rounded_lg()
-                                                                        .bg(rgb(0xe8f3f0))
+                                                                        .flex_row()
                                                                         .items_center()
-                                                                        .justify_center()
+                                                                        .gap_3()
                                                                         .child(
-                                                                            image(onboarding_icon.clone())
-                                                                                .w(px(22.0))
-                                                                                .h(px(22.0)),
+                                                                            view()
+                                                                                .w(px(36.0))
+                                                                                .h(px(36.0))
+                                                                                .rounded_lg()
+                                                                                .bg(rgb(0xe8f3f0))
+                                                                                .items_center()
+                                                                                .justify_center()
+                                                                                .child(
+                                                                                    image(onboarding_icon.clone())
+                                                                                        .w(px(22.0))
+                                                                                        .h(px(22.0)),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            text(move || i18n::tr(locale, "onboarding.title"))
+                                                                                .text_size(px(16.0))
+                                                                                .font_weight(FontWeight::SEMIBOLD),
                                                                         ),
                                                                 )
                                                                 .child(
-                                                                    text(move || i18n::tr(locale, "onboarding.title"))
-                                                                        .text_size(px(16.0))
-                                                                        .font_weight(FontWeight::SEMIBOLD),
+                                                                    view()
+                                                                        .flex_row()
+                                                                        .items_center()
+                                                                        .gap_1()
+                                                                        .p_1()
+                                                                        .rounded_md()
+                                                                        .bg(rgb(0xe4f1ee))
+                                                                        .children(
+                                                                            i18n::Locale::ALL
+                                                                                .iter()
+                                                                                .copied()
+                                                                                .map(|loc| {
+                                                                                    let tray_mark = tray_mark_for_lang.clone();
+                                                                                    button()
+                                                                                        .on_press(move || {
+                                                                                            if locale.get() != loc {
+                                                                                                i18n::set_locale(loc);
+                                                                                                locale.set(loc);
+                                                                                                update_tray(tray_mark.clone());
+                                                                                            }
+                                                                                        })
+                                                                                        .child(
+                                                                                            view()
+                                                                                                .px_2()
+                                                                                                .h(px(22.0))
+                                                                                                .items_center()
+                                                                                                .justify_center()
+                                                                                                .rounded_sm()
+                                                                                                .bg(move || {
+                                                                                                    rgb(if locale.get() == loc {
+                                                                                                        0xffffff
+                                                                                                    } else {
+                                                                                                        0xe4f1ee
+                                                                                                    })
+                                                                                                })
+                                                                                                .child(
+                                                                                                    text(loc.short_label())
+                                                                                                        .text_size(px(10.5))
+                                                                                                        .text_color(move || {
+                                                                                                            rgb(if locale.get() == loc {
+                                                                                                                pages::INK
+                                                                                                            } else {
+                                                                                                                pages::MUTED
+                                                                                                            })
+                                                                                                        }),
+                                                                                                ),
+                                                                                        )
+                                                                                })
+                                                                                .collect::<Vec<_>>(),
+                                                                        ),
                                                                 ),
                                                         )
                                                         .child(
