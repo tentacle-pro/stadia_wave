@@ -23,6 +23,8 @@ pub struct Frame {
     pub dt_ms: u64,
     #[serde(default)]
     pub frontmost_app: String,
+    #[serde(default)]
+    pub os: String,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

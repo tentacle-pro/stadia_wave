@@ -1,6 +1,7 @@
 use crate::{
     asr,
     dictation::Dictation,
+    i18n::{self, Locale},
     network::{Command, ViewState},
 };
 use base64::Engine;
@@ -53,7 +54,7 @@ fn macbook_photo(width: f32) -> impl IntoElement {
     macbook_image().w(px(width)).h(px(width * 246.0 / 380.0))
 }
 
-fn info_hint(tip: &'static str) -> impl IntoElement {
+fn info_hint(locale: Signal<Locale>, key: &'static str) -> impl IntoElement {
     view()
         .w(px(16.0))
         .h(px(16.0))
@@ -71,13 +72,13 @@ fn info_hint(tip: &'static str) -> impl IntoElement {
                     .bg(rgb(0x1f2d2a))
                     .text_color(rgb(0xf4f8f7))
                     .text_size(px(11.5))
-                    .child(text(tip)),
+                    .child(text(move || i18n::tr(locale, key))),
             ),
         )
         .child(text("ⓘ").text_size(px(12.0)).text_color(rgb(MUTED)))
 }
 
-fn compact_row(label: &'static str, value: String) -> impl IntoElement {
+fn compact_row(locale: Signal<Locale>, key: &'static str, value: String) -> impl IntoElement {
     view()
         .child(
             view()
@@ -86,8 +87,39 @@ fn compact_row(label: &'static str, value: String) -> impl IntoElement {
                 .justify_between()
                 .gap_2()
                 .py_1()
-                .child(text(label).text_size(px(12.0)).text_color(rgb(MUTED)))
+                .child(
+                    text(move || i18n::tr(locale, key))
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED)),
+                )
                 .child(text(value).text_size(px(12.0)).text_color(rgb(INK))),
+        )
+        .child(rule())
+}
+
+fn compact_row_tr(
+    locale: Signal<Locale>,
+    key: &'static str,
+    val_key: &'static str,
+) -> impl IntoElement {
+    view()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .py_1()
+                .child(
+                    text(move || i18n::tr(locale, key))
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED)),
+                )
+                .child(
+                    text(move || i18n::tr(locale, val_key))
+                        .text_size(px(12.0))
+                        .text_color(rgb(INK)),
+                ),
         )
         .child(rule())
 }
@@ -100,6 +132,12 @@ pub(crate) const SURFACE: u32 = 0xf8faf9;
 
 fn heading(label: &'static str, size: f32) -> impl IntoElement {
     text(label)
+        .text_size(px(size))
+        .font_weight(FontWeight::SEMIBOLD)
+}
+
+fn heading_tr(locale: Signal<Locale>, key: &'static str, size: f32) -> impl IntoElement {
+    text(move || i18n::tr(locale, key))
         .text_size(px(size))
         .font_weight(FontWeight::SEMIBOLD)
 }
@@ -118,7 +156,11 @@ pub(crate) fn control() -> nsh_core::element::View {
         .bg(rgb(SURFACE))
 }
 
-pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement {
+pub fn about(
+    locale: Signal<Locale>,
+    mark: ImageSrc,
+    update_notice: Signal<String>,
+) -> impl IntoElement {
     let licenses = std::env::current_exe().ok().and_then(|executable| {
         let contents = executable.parent()?.parent()?;
         let directory = contents.join("Resources/Licenses");
@@ -129,7 +171,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
         .map(|directory| directory.join("Stadia-Wave-LICENSE.txt"))
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../LICENSE"));
     let notice_feedback = signal(String::new());
-    let open_licenses = |label: &'static str, path: PathBuf| {
+    let open_licenses = |key: &'static str, path: PathBuf| {
         button()
             .on_press(move || {
                 if std::process::Command::new("/usr/bin/open")
@@ -139,17 +181,17 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                 {
                     notice_feedback.set(String::new());
                 } else {
-                    notice_feedback.set("无法打开许可文件。".into());
+                    notice_feedback.set(i18n::t("about.err_open_license").into());
                 }
             })
-            .child(control().child(text(label).text_size(px(12.0))))
+            .child(control().child(text(move || i18n::tr(locale, key)).text_size(px(12.0))))
     };
 
     view()
         .gap_4()
         .text_color(rgb(INK))
         .text_size(px(12.5))
-        .child(heading("关于", 19.0))
+        .child(heading_tr(locale, "about.title", 19.0))
         .child(rule())
         .child(
             view()
@@ -184,15 +226,79 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                         ),
                 )
                 .child(
-                    button()
-                        .on_press(move || update_notice.set("尚未配置更新发布来源。".into()))
-                        .child(control().child(text("检查更新").text_size(px(12.0)))),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            button()
+                                .on_press(move || {
+                                    spawn(async move {
+                                        let _ = open_url("https://github.com/tentacle-pro/stadia_wave")
+                                            .await;
+                                    });
+                                })
+                                .child(
+                                    view()
+                                        .w(px(34.0))
+                                        .h(px(34.0))
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(0xb9cbc5))
+                                        .bg(rgb(SURFACE))
+                                        .items_center()
+                                        .justify_center()
+                                        .tooltip(
+                                            tooltip().delay(180.0).child(
+                                                view()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .rounded_md()
+                                                    .bg(rgb(0x1f2d2a))
+                                                    .text_color(rgb(0xf4f8f7))
+                                                    .text_size(px(11.5))
+                                                    .child(text("GitHub")),
+                                            ),
+                                        )
+                                        .child(github_icon()),
+                                ),
+                        )
+                        .child(
+                            button()
+                                .on_press(move || {
+                                    spawn(async move {
+                                        let _ = open_url("https://x.com/GANDAOfoo").await;
+                                    });
+                                })
+                                .child(
+                                    view()
+                                        .w(px(34.0))
+                                        .h(px(34.0))
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(0xb9cbc5))
+                                        .bg(rgb(SURFACE))
+                                        .items_center()
+                                        .justify_center()
+                                        .tooltip(
+                                            tooltip().delay(180.0).child(
+                                                view()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .rounded_md()
+                                                    .bg(rgb(0x1f2d2a))
+                                                    .text_color(rgb(0xf4f8f7))
+                                                    .text_size(px(11.5))
+                                                    .child(text("Twitter / X")),
+                                            ),
+                                        )
+                                        .child(twitter_bird_icon()),
+                                ),
+                        ),
                 ),
         )
         .child(
-            text(
-                "配合 StadiaWave USB 适配器，让每一支 Stadia 手柄重新焕发生命——在即插即用的游戏手柄与桌面遥控之间自由切换，通过高度个性化的按键功能编排与无线语音输入，释放这支如今最好玩的开源手柄的无限潜能。",
-            )
+            text(move || i18n::tr(locale, "about.tagline"))
             .text_size(px(12.5))
             .text_color(rgb(MUTED)),
         )
@@ -207,7 +313,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
         .child(
             view()
                 .gap_2()
-                .child(heading("特别感谢", 14.0))
+                .child(heading_tr(locale, "about.acknowledgements", 14.0))
                 .child(rule())
                 .child(
                     view()
@@ -222,7 +328,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                                 .flex_1()
                                 .child(heading("Stadiacast", 13.0))
                                 .child(
-                                    text("特别感谢 Stadiacast 项目在 Stadia 手柄 Wi-Fi 协议逆向、配网与音频链路上的技术指引，为 StadiaWave 适配器提供了关键参考。")
+                                    text(move || i18n::tr(locale, "about.stadiacast_ack"))
                                         .text_size(px(12.0))
                                         .text_color(rgb(MUTED)),
                                 ),
@@ -236,7 +342,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                                     });
                                 })
                                 .child(
-                                    text("项目主页 ↗")
+                                    text(move || i18n::tr(locale, "about.project_homepage"))
                                         .text_size(px(12.0))
                                         .text_color(rgb(MINT)),
                                 ),
@@ -256,7 +362,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                                 .flex_1()
                                 .child(heading("VoxtMini", 13.0))
                                 .child(
-                                    text("感谢开源语音输入项目 VoxtMini 在 macOS 外部触发协作与多服务商 ASR 协议上的设计参考。")
+                                    text(move || i18n::tr(locale, "about.voxtmini_ack"))
                                         .text_size(px(12.0))
                                         .text_color(rgb(MUTED)),
                                 ),
@@ -270,7 +376,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                                     });
                                 })
                                 .child(
-                                    text("项目主页 ↗")
+                                    text(move || i18n::tr(locale, "about.project_homepage"))
                                         .text_size(px(12.0))
                                         .text_color(rgb(MINT)),
                                 ),
@@ -280,7 +386,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
         .child(
             view()
                 .gap_2()
-                .child(heading("开源许可", 14.0))
+                .child(heading_tr(locale, "about.open_source_licenses", 14.0))
                 .child(rule())
                 .child(
                     view()
@@ -315,13 +421,13 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                                             });
                                         })
                                         .child(
-                                            text("源代码 ↗")
+                                            text(move || i18n::tr(locale, "about.source_code"))
                                                 .text_size(px(12.0))
                                                 .text_color(rgb(MINT)),
                                         ),
                                 )
                                 .child(if cfg!(target_os = "macos") && project_license.is_file() {
-                                    open_licenses("查看许可", project_license).into_element()
+                                    open_licenses("about.view_license", project_license).into_element()
                                 } else {
                                     button()
                                         .on_press(move || {
@@ -333,7 +439,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                                             });
                                         })
                                         .child(
-                                            text("查看许可 ↗")
+                                            text(move || i18n::tr(locale, "about.view_license_arrow"))
                                                 .text_size(px(12.0))
                                                 .text_color(rgb(MINT)),
                                         )
@@ -352,15 +458,15 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                         .child(
                             view()
                                 .gap_1()
-                                .child(heading("第三方组件", 13.0))
+                                .child(heading_tr(locale, "about.third_party", 13.0))
                                 .child(
-                                    text("依赖清单、许可正文和版权声明")
+                                    text(move || i18n::tr(locale, "about.third_party_desc"))
                                         .text_size(px(12.0))
                                         .text_color(rgb(MUTED)),
                                 ),
                         )
                         .child(if let Some(directory) = licenses {
-                            open_licenses("打开许可文件夹", directory).into_element()
+                            open_licenses("about.open_licenses_dir", directory).into_element()
                         } else {
                             button()
                                 .on_press(move || {
@@ -372,7 +478,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
                                     });
                                 })
                                 .child(
-                                    text("查看依赖 ↗")
+                                    text(move || i18n::tr(locale, "about.view_dependencies"))
                                         .text_size(px(12.0))
                                         .text_color(rgb(MINT)),
                                 )
@@ -393,9 +499,7 @@ pub fn about(mark: ImageSrc, update_notice: Signal<String>) -> impl IntoElement 
             view()
                 .pt_1()
                 .child(
-                    text(
-                        "商标声明：Google、Stadia 及相关标识均为 Google LLC 的注册商标。Stadia Wave 为独立的开源社区项目，与 Google LLC 无任何关联，亦未获得其官方认可或赞助。",
-                    )
+                    text(move || i18n::tr(locale, "about.trademark"))
                     .text_size(px(11.0))
                     .text_color(rgb(MUTED)),
                 ),
@@ -536,7 +640,9 @@ fn connection(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn overview(
+    locale: Signal<Locale>,
     model: Signal<ViewState>,
     provider: Signal<String>,
     endpoint: Signal<String>,
@@ -544,12 +650,12 @@ pub fn overview(
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
     fw_update: Signal<crate::adapter_updater::AdapterUpdateState>,
     fw_update_shared: std::sync::Arc<std::sync::Mutex<crate::adapter_updater::AdapterUpdateState>>,
+    flash_wizard: Signal<bool>,
 ) -> impl IntoElement {
     let stats = signal(crate::statistics::read());
     let default_output = signal(wave_adapter::audio::default_output_device_name());
     let ble_wizard = signal(false);
     let ble_countdown = signal(Option::<u8>::None);
-    let flash_wizard = signal(false);
     let adapter_update_open = signal(false);
     set_interval(std::time::Duration::from_secs(1), move || {
         if let Some(secs) = ble_countdown.get() {
@@ -603,10 +709,8 @@ pub fn overview(
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(heading("概览", 19.0))
-                        .child(info_hint(
-                            "StadiaWave 通过专用 USB 适配器无线连接 Stadia 手柄：默认免驱手柄模式即插即玩；切入遥控模式后激活按键编排与语音输入。",
-                        )),
+                        .child(heading_tr(locale, "overview.title", 19.0))
+                        .child(info_hint(locale, "overview.subtitle")),
                 )
                 .child(
                     view()
@@ -638,13 +742,34 @@ pub fn overview(
                             text(move || {
                                 let s = model.get();
                                 if s.switching_mode {
-                                    "正在切换模式…"
+                                    i18n::tr(locale, "overview.mode_switching")
                                 } else if s.adapter_mode.is_remote() && controller_ready() {
-                                    "遥控模式已就绪"
+                                    i18n::tr(locale, "overview.mode_remote_ready")
                                 } else if s.adapter_mode.is_remote() {
-                                    "遥控模式 · 等待手柄"
+                                    i18n::tr(locale, "overview.mode_remote_waiting")
                                 } else {
-                                    s.adapter_mode.label()
+                                    match s.adapter_mode {
+                                        wave_adapter::AdapterMode::Disconnected => {
+                                            i18n::tr(locale, "overview.disconnected")
+                                        }
+                                        wave_adapter::AdapterMode::GamepadDs4 => {
+                                            if locale.get() == Locale::ZhHans {
+                                                "手柄模式 (DS4)".into()
+                                            } else {
+                                                "Gamepad Mode (DS4)".into()
+                                            }
+                                        }
+                                        wave_adapter::AdapterMode::GamepadXInput => {
+                                            if locale.get() == Locale::ZhHans {
+                                                "手柄模式 (Xbox 360)".into()
+                                            } else {
+                                                "Gamepad Mode (Xbox 360)".into()
+                                            }
+                                        }
+                                        wave_adapter::AdapterMode::Remote => {
+                                            i18n::tr(locale, "overview.mode_remote_waiting")
+                                        }
+                                    }
                                 }
                             })
                             .text_size(px(11.5))
@@ -668,9 +793,9 @@ pub fn overview(
                 .child(usb_c_cable(
                     move || {
                         if model.get().adapter_mode.is_connected() {
-                            "USB 已连接".into()
+                            i18n::tr(locale, "overview.usb_connected")
                         } else {
-                            "未插入".into()
+                            i18n::tr(locale, "overview.usb_unplugged")
                         }
                     },
                     adapter_present,
@@ -690,12 +815,12 @@ pub fn overview(
                                     if let Some(pct) = c.battery_percent {
                                         format!("Wi-Fi · {pct}%")
                                     } else {
-                                        "Wi-Fi 已连接".into()
+                                        i18n::tr(locale, "overview.wifi_connected")
                                     }
                                 } else if s.adapter_mode.is_connected() {
-                                    "等待手柄".into()
+                                    i18n::tr(locale, "overview.waiting_controller")
                                 } else {
-                                    "未连接".into()
+                                    i18n::tr(locale, "overview.disconnected")
                                 }
                             },
                             controller_ready,
@@ -707,7 +832,7 @@ pub fn overview(
                                     ble_wizard.set(true);
                                 })
                                 .child(
-                                    text("新手柄？开始配网")
+                                    text(move || i18n::tr(locale, "overview.new_controller_pair"))
                                         .text_size(px(11.0))
                                         .text_color(rgb(MINT)),
                                 ),
@@ -737,7 +862,7 @@ pub fn overview(
                                         .gap_2()
                                         .py_1()
                                         .child(
-                                            text("语音识别")
+                                            text(move || i18n::tr(locale, "overview.asr_title"))
                                                 .text_size(px(12.0))
                                                 .text_color(rgb(MUTED)),
                                         )
@@ -750,9 +875,9 @@ pub fn overview(
                                                         if p.id == asr::VOXTMINI_ID {
                                                             "VoxtMini ↗".to_string()
                                                         } else if !endpoint.get().trim().is_empty() {
-                                                            format!("{} ↗", p.label)
+                                                            format!("{} ↗", p.localized_label(locale.get()))
                                                         } else {
-                                                            "去配置 ↗".to_string()
+                                                            i18n::tr(locale, "overview.configure")
                                                         }
                                                     })
                                                     .text_size(px(12.0))
@@ -779,10 +904,8 @@ pub fn overview(
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .child(heading("StadiaWave 适配器", 13.5))
-                                .child(info_hint(
-                                    "遥控模式仅临时生效（不写入设备 NVS），退出 Companion 后自动切回手柄模式；手柄上长按 L1+R1+Options+Menu 3秒可切换 DS4 / Xbox 360。",
-                                )),
+                                .child(heading_tr(locale, "overview.adapter_title", 13.5))
+                                .child(info_hint(locale, "overview.adapter_hint")),
                         )
                         .child(dynamic({
                             let fw_shared_btn = fw_update_shared.clone();
@@ -808,7 +931,7 @@ pub fn overview(
                                     .items_center()
                                     .justify_between()
                                     .child(
-                                        text(format!("固件 {cur_label}"))
+                                        text(i18n::tfr(locale, "overview.firmware_ver", &[("ver", &cur_label)]))
                                             .text_size(px(11.5))
                                             .text_color(rgb(MUTED)),
                                     )
@@ -824,13 +947,13 @@ pub fn overview(
                                             })
                                             .child(
                                                 text(if has_update {
-                                                    format!("发现新固件 {latest_ver} · 查看日志")
+                                                    i18n::tfr(locale, "overview.fw_update_found", &[("ver", &latest_ver)])
                                                 } else if st.checking {
-                                                    "正在检查更新…".into()
+                                                    i18n::tr(locale, "overview.fw_checking")
                                                 } else if st.latest.is_some() {
-                                                    "已是最新 · 查看日志".into()
+                                                    i18n::tr(locale, "overview.fw_up_to_date")
                                                 } else {
-                                                    "检查固件更新".into()
+                                                    i18n::tr(locale, "overview.fw_check_btn")
                                                 })
                                                 .text_size(px(11.5))
                                                 .font_weight(if has_update {
@@ -881,7 +1004,7 @@ pub fn overview(
                                                     })
                                                 })
                                                 .child(
-                                                    text("手柄模式")
+                                                    text(move || i18n::tr(locale, "overview.gamepad_mode"))
                                                         .text_size(px(12.0))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(move || {
@@ -922,7 +1045,7 @@ pub fn overview(
                                                     })
                                                 })
                                                 .child(
-                                                    text("✦ 遥控模式")
+                                                    text(move || i18n::tr(locale, "overview.remote_mode"))
                                                         .text_size(px(12.0))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(move || {
@@ -955,7 +1078,7 @@ pub fn overview(
                                             }
                                             _ => "—",
                                         };
-                                        compact_row("模拟设备", kind.into())
+                                        compact_row(locale, "overview.emulated_device", kind.into())
                                     }))
                                     .child(
                                         view()
@@ -974,29 +1097,27 @@ pub fn overview(
                                                         });
                                                     })
                                                     .child(
-                                                        text("在浏览器测试按键 ↗")
+                                                        text(move || i18n::tr(locale, "overview.test_in_browser"))
                                                             .text_size(px(11.5))
                                                             .text_color(rgb(MINT)),
                                                     ),
                                             )
-                                            .child(info_hint(
-                                                "请在「手柄模式」下前往 Hardware Tester 测试全部按键与摇杆。",
-                                            )),
+                                            .child(info_hint(locale, "overview.test_in_gamepad_hint")),
                                     )
                             },
                         ))
                         .child(when(is_remote, move || {
                             view()
                                 .gap_1()
-                                .child(compact_row("麦克风", "StadiaWave Mic".into()))
-                                .child(compact_row("耳机", "StadiaWave Headphone".into()))
-                                .child(compact_row("键盘", "StadiaWave Remote".into()))
+                                .child(compact_row(locale, "overview.mic", "StadiaWave Mic".into()))
+                                .child(compact_row(locale, "overview.headphone", "StadiaWave Headphone".into()))
+                                .child(compact_row(locale, "overview.keyboard", "StadiaWave Remote".into()))
                                 .child(
                                     view().pt_1().child(
                                         button()
                                             .on_press(move || page.set(1))
                                             .child(
-                                                text("查看遥控按键说明 ↗")
+                                                text(move || i18n::tr(locale, "overview.view_remote_keys"))
                                                     .text_size(px(11.5))
                                                     .text_color(rgb(MINT)),
                                             ),
@@ -1016,27 +1137,26 @@ pub fn overview(
                                 .items_center()
                                 .justify_between()
                                 .pb_1()
-                                .child(heading("Stadia 手柄", 13.5))
-                                .child(info_hint(
-                                    "手柄需刷入 282115 稳定版 Wi-Fi 固件；手柄模式与遥控模式均支持实时电量、耳机与麦克风状态上报。",
-                                )),
+                                .child(heading_tr(locale, "overview.controller_title", 13.5))
+                                .child(info_hint(locale, "overview.controller_hint")),
                         )
                         .child(dynamic(move || {
+                            let _ = locale.get();
                             let state = model.get();
                             let ctrl = state.hardware.controllers.into_iter().find(|c| c.ready);
                             let Some(device) = ctrl else {
                                 return view().gap_2().child(
                                     text(if state.adapter_mode.is_connected() {
-                                        "等待手柄无线连接…"
+                                        i18n::tr(locale, "overview.waiting_wireless")
                                     } else {
-                                        "请先插入 USB 适配器"
+                                        i18n::tr(locale, "overview.insert_adapter")
                                     })
                                     .text_size(px(12.0))
                                     .text_color(rgb(MUTED)),
                                 );
                             };
                             let batt = match device.battery_percent {
-                                Some(v) if state.charging => format!("{v}%（充电中）"),
+                                Some(v) if state.charging => i18n::tfr(locale, "overview.charging", &[("pct", &v.to_string())]),
                                 Some(v) => format!("{v}%"),
                                 None => "—".into(),
                             };
@@ -1044,12 +1164,13 @@ pub fn overview(
                             let out_is_stadia = out_name
                                 .as_deref()
                                 .is_some_and(|n| n.to_ascii_lowercase().contains("stadiawave"));
-                            let out_label = out_name.unwrap_or_else(|| "未检测到默认输出".into());
+                            let out_label = out_name.unwrap_or_else(|| i18n::tr(locale, "overview.no_default_output"));
                             view()
-                                .child(compact_row("电量", batt))
-                                .child(compact_row(
-                                    "3.5mm 耳机",
-                                    if state.headset { "已插入" } else { "未插入" }.into(),
+                                .child(compact_row(locale, "overview.battery", batt))
+                                .child(compact_row_tr(
+                                    locale,
+                                    "overview.headset_35mm",
+                                    if state.headset { "overview.inserted" } else { "overview.not_inserted" },
                                 ))
                                 .child(when(
                                     move || state.headset,
@@ -1062,7 +1183,7 @@ pub fn overview(
                                             .gap_1()
                                             .py_1()
                                             .child(
-                                                text("默认输出")
+                                                text(move || i18n::tr(locale, "overview.default_output"))
                                                     .text_size(px(11.0))
                                                     .text_color(rgb(MUTED)),
                                             )
@@ -1081,9 +1202,10 @@ pub fn overview(
                                             )
                                     },
                                 ))
-                                .child(compact_row(
-                                    "麦克风",
-                                    if state.mic_on { "收音中" } else { "待机" }.into(),
+                                .child(compact_row_tr(
+                                    locale,
+                                    "overview.mic",
+                                    if state.mic_on { "overview.mic_capturing" } else { "overview.mic_standby" },
                                 ))
                         }))
                         .child(when(
@@ -1111,7 +1233,7 @@ pub fn overview(
                                             control()
                                                 .w_full()
                                                 .items_center()
-                                                .child(text("测试震动").text_size(px(11.5))),
+                                                .child(text(move || i18n::tr(locale, "overview.test_rumble")).text_size(px(11.5))),
                                         ),
                                 )
                             },
@@ -1121,7 +1243,7 @@ pub fn overview(
                                 button()
                                     .on_press(move || flash_wizard.set(true))
                                     .child(
-                                        text("刷写官方 Wi-Fi / 蓝牙固件")
+                                        text(move || i18n::tr(locale, "overview.flash_official_fw"))
                                             .text_size(px(11.5))
                                             .text_color(rgb(MINT)),
                                     ),
@@ -1148,7 +1270,7 @@ pub fn overview(
                         .items_center()
                         .gap_2()
                         .child(
-                            text("语音使用统计")
+                            text(move || i18n::tr(locale, "overview.voice_stats"))
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(MUTED)),
@@ -1160,24 +1282,28 @@ pub fn overview(
                         .items_center()
                         .gap_5()
                         .child(
-                            text(move || format!("已接收录音 {}", stats.get().received))
+                            text(move || i18n::tfr(locale, "overview.stats_received", &[("n", &stats.get().received.to_string())]))
                                 .text_size(px(11.5))
                                 .text_color(rgb(INK)),
                         )
                         .child(
-                            text(move || format!("转写成功 {}", stats.get().success))
+                            text(move || i18n::tfr(locale, "overview.stats_success", &[("n", &stats.get().success.to_string())]))
                                 .text_size(px(11.5))
                                 .text_color(rgb(MINT)),
                         )
                         .child(
-                            text(move || format!("失败 {}", stats.get().failure))
+                            text(move || i18n::tfr(locale, "overview.stats_failure", &[("n", &stats.get().failure.to_string())]))
                                 .text_size(px(11.5))
                                 .text_color(rgb(MUTED)),
                         )
                         .child(
                             text(move || {
                                 let sec = stats.get().seconds.round() as u64;
-                                format!("累计时长 {} 分 {} 秒", sec / 60, sec % 60)
+                                i18n::tfr(
+                                    locale,
+                                    "overview.stats_duration",
+                                    &[("min", &(sec / 60).to_string()), ("sec", &(sec % 60).to_string())],
+                                )
                             })
                             .text_size(px(11.5))
                             .text_color(rgb(INK)),
@@ -1195,7 +1321,7 @@ pub fn overview(
                     text(move || {
                         let msg = model.get().command_result;
                         if msg.is_empty() {
-                            "准备就绪".into()
+                            i18n::tr(locale, "overview.ready")
                         } else {
                             msg
                         }
@@ -1210,7 +1336,7 @@ pub fn overview(
                     }),
                 )
                 .child(
-                    text("按住 Assistant 说话 · A 粘贴 / B 丢弃")
+                    text(move || i18n::tr(locale, "overview.footer_hint"))
                         .text_size(px(11.0))
                         .text_color(rgb(MUTED)),
                 ),
@@ -1244,7 +1370,7 @@ pub fn overview(
                                         .flex_row()
                                         .items_center()
                                         .justify_between()
-                                        .child(heading("连接新 Stadia 手柄 · BLE 配网向导", 15.0))
+                                        .child(heading_tr(locale, "overview.ble_title", 15.0))
                                         .child(
                                             button()
                                                 .on_press(move || {
@@ -1263,22 +1389,22 @@ pub fn overview(
                                     view()
                                         .gap_2()
                                         .child(
-                                            text("1. 确认手柄电量在 20% 以上，并拔掉所有 USB 连线。")
+                                            text(move || i18n::tr(locale, "overview.ble_step1"))
                                                 .text_size(px(12.5))
                                                 .text_color(rgb(INK)),
                                         )
                                         .child(
-                                            text("2. 若手柄处于开机状态，先长按 Stadia 按钮关机。")
+                                            text(move || i18n::tr(locale, "overview.ble_step2"))
                                                 .text_size(px(12.5))
                                                 .text_color(rgb(INK)),
                                         )
                                         .child(
-                                            text("3. 关机状态下同时长按 Y + Stadia，直到指示灯变为橙色闪动。")
+                                            text(move || i18n::tr(locale, "overview.ble_step3"))
                                                 .text_size(px(12.5))
                                                 .text_color(rgb(INK)),
                                         )
                                         .child(
-                                            text("4. 看到橙色灯闪动后，点击下方「配网」按钮触发适配器 BLE 配网。")
+                                            text(move || i18n::tr(locale, "overview.ble_step4"))
                                                 .text_size(px(12.5))
                                                 .text_color(rgb(MINT)),
                                         )
@@ -1292,7 +1418,7 @@ pub fn overview(
                                                         .items_center()
                                                         .flex_wrap()
                                                         .child(
-                                                            text("5. 耐心等待手柄白灯稍暗常亮点击「")
+                                                            text(move || i18n::tr(locale, "overview.ble_step5_pre"))
                                                                 .text_size(px(12.5))
                                                                 .text_color(rgb(INK)),
                                                         )
@@ -1307,7 +1433,7 @@ pub fn overview(
                                                                     });
                                                                 })
                                                                 .child(
-                                                                    text("这里")
+                                                                    text(move || i18n::tr(locale, "overview.ble_step5_link"))
                                                                         .text_size(px(12.5))
                                                                         .font_weight(
                                                                             FontWeight::MEDIUM,
@@ -1316,7 +1442,7 @@ pub fn overview(
                                                                 ),
                                                         )
                                                         .child(
-                                                            text("」测试按键。")
+                                                            text(move || i18n::tr(locale, "overview.ble_step5_post"))
                                                                 .text_size(px(12.5))
                                                                 .text_color(rgb(INK)),
                                                         ),
@@ -1334,10 +1460,12 @@ pub fn overview(
                                                             .child(
                                                                 text(move || {
                                                                     match ble_countdown.get() {
-                                                                        Some(s) if s > 0 => format!(
-                                                                            "已触发配网，请耐心等待手柄连接… 倒计时 {s} 秒"
+                                                                        Some(s) if s > 0 => i18n::tfr(
+                                                                            locale,
+                                                                            "overview.ble_countdown",
+                                                                            &[("sec", &s.to_string())],
                                                                         ),
-                                                                        _ => "倒计时结束：若白灯已稍暗常亮，可点击上方「这里」测试按键；未连上可点击下方重新配网。".into(),
+                                                                        _ => i18n::tr(locale, "overview.ble_countdown_done"),
                                                                     }
                                                                 })
                                                                 .text_size(px(11.5))
@@ -1355,7 +1483,7 @@ pub fn overview(
                                             .rounded_md()
                                             .bg(rgb(0xf4f8f7))
                                             .child(
-                                                text("未检测到 StadiaWave USB 适配器，请先插入电脑 USB 口。")
+                                                text(move || i18n::tr(locale, "overview.ble_no_adapter"))
                                                     .text_size(px(11.5))
                                                     .text_color(rgb(MUTED)),
                                             )
@@ -1377,9 +1505,9 @@ pub fn overview(
                                                     control().child(
                                                         text(move || {
                                                             if ble_countdown.get().is_some() {
-                                                                "关闭"
+                                                                i18n::tr(locale, "common.close")
                                                             } else {
-                                                                "取消"
+                                                                i18n::tr(locale, "overview.cancel")
                                                             }
                                                         })
                                                         .text_size(px(12.0)),
@@ -1418,10 +1546,10 @@ pub fn overview(
                                                             text(move || {
                                                                 match ble_countdown.get() {
                                                                     Some(s) if s > 0 => {
-                                                                        format!("配网中 ({s}s)")
+                                                                        i18n::tfr(locale, "overview.ble_provisioning", &[("sec", &s.to_string())])
                                                                     }
-                                                                    Some(0) => "重新配网".into(),
-                                                                    _ => "配网".into(),
+                                                                    Some(0) => i18n::tr(locale, "overview.ble_reprovision"),
+                                                                    _ => i18n::tr(locale, "overview.ble_provision"),
                                                                 }
                                                             })
                                                             .text_size(px(12.0))
@@ -1435,8 +1563,9 @@ pub fn overview(
                 )
             },
         ))
-        .child(crate::flasher_modal::wizard(flash_wizard, ble_wizard))
+        .child(crate::flasher_modal::wizard(locale, flash_wizard, ble_wizard))
         .child(crate::adapter_update_modal::modal(
+            locale,
             adapter_update_open,
             fw_update,
             fw_update_shared,
@@ -1511,6 +1640,7 @@ fn activate_provider(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn asr_settings(
+    locale: Signal<Locale>,
     model: Signal<ViewState>,
     provider: Signal<String>,
     endpoint: Signal<String>,
@@ -1588,13 +1718,11 @@ pub(crate) fn asr_settings(
                         .items_center()
                         .gap_2()
                         .child(
-                            text("设置")
+                            text(move || i18n::tr(locale, "settings.title"))
                                 .text_size(px(19.0))
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(info_hint(
-                            "选择语音识别引擎；遥控模式下按住手柄 Assistant 键说话，松手后在悬浮窗按 A 粘贴 / B 丢弃。",
-                        )),
+                        .child(info_hint(locale, "settings.asr_hint")),
                 )
                 .child(
                     view()
@@ -1610,7 +1738,8 @@ pub(crate) fn asr_settings(
                         .child(status_dot(MINT))
                         .child(
                             text(move || {
-                                format!("当前：{}", asr::provider_by_id(&provider.get()).label)
+                                let p = asr::provider_by_id(&provider.get());
+                                i18n::tfr(locale, "settings.current_provider", &[("label", p.localized_label(locale.get()))])
                             })
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
@@ -1620,6 +1749,7 @@ pub(crate) fn asr_settings(
         )
         .child(rule())
         .child(voxtmini_section(
+            locale,
             provider,
             endpoint,
             asr_model,
@@ -1636,10 +1766,8 @@ pub(crate) fn asr_settings(
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(heading("远程服务", 14.0))
-                        .child(info_hint(
-                            "支持「流式」实时边说边出字与「上传」转写；配置 API Key 即可使用，密钥加密保存在系统钥匙串中。",
-                        )),
+                        .child(heading_tr(locale, "settings.remote_services", 14.0))
+                        .child(info_hint(locale, "settings.remote_services_hint")),
                 )
                 .children(
                     preset_rows
@@ -1650,6 +1778,7 @@ pub(crate) fn asr_settings(
                                 .into_iter()
                                 .map(|p| {
                                     remote_provider_card(
+                                        locale,
                                         p,
                                         provider,
                                         endpoint,
@@ -1692,7 +1821,7 @@ pub(crate) fn asr_settings(
                                         .text_color(rgb(MUTED)),
                                 )
                                 .child(
-                                    text("高级")
+                                    text(move || i18n::tr(locale, "settings.advanced"))
                                         .text_size(px(13.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(INK)),
@@ -1712,6 +1841,7 @@ pub(crate) fn asr_settings(
                                     .flex_row()
                                     .gap_3()
                                     .child(remote_provider_card(
+                                        locale,
                                         custom_p,
                                         provider,
                                         endpoint,
@@ -1739,7 +1869,7 @@ pub(crate) fn asr_settings(
                                             .items_center()
                                             .justify_between()
                                             .child(
-                                                text("最近一次录音诊断")
+                                                text(move || i18n::tr(locale, "settings.recent_recording"))
                                                     .text_size(px(12.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(INK)),
@@ -1747,13 +1877,13 @@ pub(crate) fn asr_settings(
                                             .child(
                                                 text(move || {
                                                     if let Some(audio) = model.get().audio {
-                                                        format!(
-                                                            "{:.2} 秒 · 16kHz WAV",
-                                                            audio.seconds
+                                                        i18n::tfr(
+                                                            locale,
+                                                            "settings.recording_info",
+                                                            &[("sec", &format!("{:.2}", audio.seconds))],
                                                         )
                                                     } else {
-                                                        "暂无本地录音（使用远程服务录音后生成）"
-                                                            .into()
+                                                        i18n::tr(locale, "settings.no_recording")
                                                     }
                                                 })
                                                 .text_size(px(11.5))
@@ -1778,7 +1908,7 @@ pub(crate) fn asr_settings(
                                                             return;
                                                         };
                                                         test_busy.set(true);
-                                                        test_result.set("正在测试转写…".into());
+                                                        test_result.set(i18n::t("settings.testing_transcribe").into());
                                                         let pending = test_pending.clone();
                                                         let target = asr::Target {
                                                             provider: provider.get(),
@@ -1809,11 +1939,12 @@ pub(crate) fn asr_settings(
                                                                     });
                                                             *pending.lock().unwrap() = Some(
                                                                 match message {
-                                                                    Ok(val) => format!(
-                                                                        "转写成功（{:.2} 秒）：{val}",
-                                                                        started
-                                                                            .elapsed()
-                                                                            .as_secs_f64()
+                                                                    Ok(val) => i18n::tf(
+                                                                        "settings.transcribe_ok",
+                                                                        &[
+                                                                            ("sec", &format!("{:.2}", started.elapsed().as_secs_f64())),
+                                                                            ("val", &val),
+                                                                        ],
                                                                     ),
                                                                     Err(err) => format!("{err:#}"),
                                                                 },
@@ -1822,7 +1953,7 @@ pub(crate) fn asr_settings(
                                                     })
                                                     .child(
                                                         control().child(
-                                                            text("测试转写").text_size(px(12.0)),
+                                                            text(move || i18n::tr(locale, "settings.test_transcribe")).text_size(px(12.0)),
                                                         ),
                                                     ),
                                             )
@@ -1838,7 +1969,7 @@ pub(crate) fn asr_settings(
                                                     })
                                                     .child(
                                                         control().child(
-                                                            text("播放录音").text_size(px(12.0)),
+                                                            text(move || i18n::tr(locale, "settings.play_recording")).text_size(px(12.0)),
                                                         ),
                                                     ),
                                             )
@@ -1857,7 +1988,7 @@ pub(crate) fn asr_settings(
                                                     })
                                                     .child(
                                                         control().child(
-                                                            text("打开位置").text_size(px(12.0)),
+                                                            text(move || i18n::tr(locale, "settings.open_folder")).text_size(px(12.0)),
                                                         ),
                                                     ),
                                             ),
@@ -1913,7 +2044,7 @@ pub(crate) fn asr_settings(
                                         .items_center()
                                         .justify_between()
                                         .child(
-                                            text(format!("配置 {}", p.label))
+                                            text(move || i18n::tfr(locale, "settings.configure_provider", &[("label", p.localized_label(locale.get()))]))
                                                 .text_size(px(15.5))
                                                 .font_weight(FontWeight::SEMIBOLD),
                                         )
@@ -1928,7 +2059,7 @@ pub(crate) fn asr_settings(
                                         ),
                                 )
                                 .child(
-                                    text(p.summary)
+                                    text(move || p.localized_summary(locale.get()))
                                         .text_size(px(12.0))
                                         .text_color(rgb(MUTED)),
                                 )
@@ -1943,10 +2074,12 @@ pub(crate) fn asr_settings(
                                                 .items_center()
                                                 .justify_between()
                                                 .child(
-                                                    text(if key_optional {
-                                                        "API Key（可选）"
-                                                    } else {
-                                                        "API Key"
+                                                    text(move || {
+                                                        if key_optional {
+                                                            i18n::tr(locale, "settings.api_key_optional")
+                                                        } else {
+                                                            "API Key".into()
+                                                        }
                                                     })
                                                     .text_size(px(12.5))
                                                     .font_weight(FontWeight::MEDIUM),
@@ -1961,7 +2094,7 @@ pub(crate) fn asr_settings(
                                                                 });
                                                             })
                                                             .child(
-                                                                text("获取密钥 ↗")
+                                                                text(move || i18n::tr(locale, "settings.get_key"))
                                                                     .text_size(px(11.5))
                                                                     .text_color(rgb(MINT)),
                                                             )
@@ -1972,9 +2105,9 @@ pub(crate) fn asr_settings(
                                             input()
                                                 .value(move || draft_key.get())
                                                 .placeholder(if key_optional {
-                                                    "留空表示免鉴权，或填入 sk-…"
+                                                    i18n::t("settings.api_key_placeholder_optional")
                                                 } else if has_app_id {
-                                                    "新版控制台填 API Key；旧版填 Access Token"
+                                                    i18n::t("settings.api_key_placeholder_doubao")
                                                 } else {
                                                     "sk-…"
                                                 })
@@ -1995,14 +2128,14 @@ pub(crate) fn asr_settings(
                                         view()
                                             .gap_1()
                                             .child(
-                                                text("App ID（可选）")
+                                                text(move || i18n::tr(locale, "settings.app_id_optional"))
                                                     .text_size(px(12.5))
                                                     .font_weight(FontWeight::MEDIUM),
                                             )
                                             .child(
                                                 input()
                                                     .value(move || draft_app_id.get())
-                                                    .placeholder("使用旧版控制台 Access Token 时填写，新版 API Key 留空")
+                                                    .placeholder(i18n::t("settings.app_id_placeholder"))
                                                     .on_change(move |val: &str| {
                                                         draft_app_id.set(val.to_owned());
                                                     })
@@ -2019,7 +2152,7 @@ pub(crate) fn asr_settings(
                                     view()
                                         .gap_1()
                                         .child(
-                                            text("模型")
+                                            text(move || i18n::tr(locale, "settings.model"))
                                                 .text_size(px(12.5))
                                                 .font_weight(FontWeight::MEDIUM),
                                         )
@@ -2027,7 +2160,7 @@ pub(crate) fn asr_settings(
                                             input()
                                                 .value(move || draft_model.get())
                                                 .placeholder(if p.default_model.is_empty() {
-                                                    "填写服务端支持的模型名（如 whisper-1）"
+                                                    i18n::t("settings.model_placeholder_asr")
                                                 } else {
                                                     p.default_model
                                                 })
@@ -2100,7 +2233,7 @@ pub(crate) fn asr_settings(
                                     view()
                                         .gap_1()
                                         .child(
-                                            text("接口地址 (Endpoint)")
+                                            text(move || i18n::tr(locale, "settings.endpoint"))
                                                 .text_size(px(12.5))
                                                 .font_weight(FontWeight::MEDIUM),
                                         )
@@ -2157,7 +2290,7 @@ pub(crate) fn asr_settings(
                                                     draft_checking.set(true);
                                                     draft_ok.set(true);
                                                     draft_notice
-                                                        .set("正在验证接口与密钥连通性…".into());
+                                                        .set(i18n::t("settings.checking_connectivity").into());
                                                     let pending = check_pending.clone();
                                                     let target = asr::Target {
                                                         provider: p.id.into(),
@@ -2181,9 +2314,9 @@ pub(crate) fn asr_settings(
                                                 .child(control().child(
                                                     text(move || {
                                                         if draft_checking.get() {
-                                                            "检查中…"
+                                                            i18n::tr(locale, "settings.checking_short")
                                                         } else {
-                                                            "检查连通"
+                                                            i18n::tr(locale, "settings.check_connectivity")
                                                         }
                                                     })
                                                     .text_size(px(12.0)),
@@ -2198,7 +2331,7 @@ pub(crate) fn asr_settings(
                                                         .on_press(move || editing.set(None))
                                                         .child(
                                                             control().child(
-                                                                text("取消").text_size(px(12.0)),
+                                                                text(move || i18n::tr(locale, "overview.cancel")).text_size(px(12.0)),
                                                             ),
                                                         ),
                                                 )
@@ -2226,7 +2359,7 @@ pub(crate) fn asr_settings(
                                                             if !p.key_optional && key.is_empty() {
                                                                 draft_ok.set(false);
                                                                 draft_notice
-                                                                    .set("请先填写 API Key".into());
+                                                                    .set(i18n::t("settings.err_enter_api_key").into());
                                                                 return;
                                                             }
                                                             if let Err(err) =
@@ -2276,7 +2409,7 @@ pub(crate) fn asr_settings(
                                                                 .rounded_md()
                                                                 .bg(rgb(MINT))
                                                                 .child(
-                                                                    text("保存并启用")
+                                                                    text(move || i18n::tr(locale, "settings.save_and_enable"))
                                                                         .text_size(px(12.0))
                                                                         .font_weight(
                                                                             FontWeight::MEDIUM,
@@ -2295,6 +2428,7 @@ pub(crate) fn asr_settings(
 
 #[allow(clippy::too_many_arguments)]
 fn remote_provider_card(
+    locale: Signal<Locale>,
     p: &'static asr::Provider,
     provider: Signal<String>,
     endpoint: Signal<String>,
@@ -2363,7 +2497,7 @@ fn remote_provider_card(
                                     })
                                 }))
                                 .child(
-                                    text(p.label)
+                                    text(move || p.localized_label(locale.get()))
                                         .text_size(px(13.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(INK)),
@@ -2371,20 +2505,14 @@ fn remote_provider_card(
                         ),
                 )
                 .child(
-                    button()
-                        .on_press(move || open_editor(p))
-                        .child(
-                            view()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(0xf4f8f7))
-                                .child(
-                                    text("•••")
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(MUTED)),
-                                ),
-                        ),
+                    button().on_press(move || open_editor(p)).child(
+                        view()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(0xf4f8f7))
+                            .child(text("•••").text_size(px(11.5)).text_color(rgb(MUTED))),
+                    ),
                 ),
         )
         .child(
@@ -2399,7 +2527,7 @@ fn remote_provider_card(
                         .rounded_sm()
                         .bg(rgb(if is_stream { 0xdcf1eb } else { 0xedf4f2 }))
                         .child(
-                            text(p.mode_tag)
+                            text(move || p.localized_mode_tag(locale.get()))
                                 .text_size(px(10.5))
                                 .text_color(rgb(if is_stream { MINT } else { MUTED })),
                         ),
@@ -2413,7 +2541,7 @@ fn remote_provider_card(
                         } else if p.is_custom {
                             let ep = saved_endpoint_for(p);
                             if ep.is_empty() {
-                                "点击 ••• 配置".into()
+                                i18n::tr(locale, "settings.click_to_configure")
                             } else {
                                 ep
                             }
@@ -2429,6 +2557,7 @@ fn remote_provider_card(
 
 #[cfg(target_os = "macos")]
 fn voxtmini_section(
+    locale: Signal<Locale>,
     provider: Signal<String>,
     endpoint: Signal<String>,
     asr_model: Signal<String>,
@@ -2456,10 +2585,8 @@ fn voxtmini_section(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(heading("本地协同（macOS 推荐）", 14.0))
-                .child(info_hint(
-                    "VoxtMini 专注语音识别本身，内置本地/云端模型管理、热词词典与大模型文本纠错；按住 Assistant 键实时采麦，松手后在 StadiaWave 悬浮窗按 A 粘贴 / B 丢弃。",
-                )),
+                .child(heading_tr(locale, "settings.local_coop_title", 14.0))
+                .child(info_hint(locale, "settings.local_coop_desc")),
         )
         .child(
             view()
@@ -2508,29 +2635,21 @@ fn voxtmini_section(
                                         .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .child(
-                                    view()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .bg(rgb(0xd7efe8))
-                                        .child(
-                                            text("推荐")
-                                                .text_size(px(10.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(MINT)),
-                                        ),
+                                    view().px_2().py_1().rounded_sm().bg(rgb(0xd7efe8)).child(
+                                        text(move || {
+                                            i18n::tr(locale, "settings.recommended_badge")
+                                        })
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(MINT)),
+                                    ),
                                 )
                                 .child(
-                                    view()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .bg(rgb(0xedf4f2))
-                                        .child(
-                                            text("托管采麦")
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(MUTED)),
-                                        ),
+                                    view().px_2().py_1().rounded_sm().bg(rgb(0xedf4f2)).child(
+                                        text(move || voxt_p.localized_mode_tag(locale.get()))
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(MUTED)),
+                                    ),
                                 ),
                         )
                         .child(
@@ -2549,16 +2668,18 @@ fn voxtmini_section(
                                                     Some(crate::voxtmini::check_status());
                                             });
                                         })
-                                        .child(control().child(
-                                            text(move || {
-                                                if checking.get() {
-                                                    "检测中…"
-                                                } else {
-                                                    "重新检测"
-                                                }
-                                            })
-                                            .text_size(px(11.5)),
-                                        )),
+                                        .child(
+                                            control().child(
+                                                text(move || {
+                                                    if checking.get() {
+                                                        i18n::tr(locale, "settings.detecting")
+                                                    } else {
+                                                        i18n::tr(locale, "settings.redetect")
+                                                    }
+                                                })
+                                                .text_size(px(11.5)),
+                                            ),
+                                        ),
                                 )
                                 .child(
                                     button()
@@ -2589,9 +2710,9 @@ fn voxtmini_section(
                                                 .child(
                                                     text(move || {
                                                         if provider.get() == asr::VOXTMINI_ID {
-                                                            "✓ 当前使用"
+                                                            i18n::tr(locale, "settings.in_use")
                                                         } else {
-                                                            "设为当前"
+                                                            i18n::tr(locale, "settings.set_active")
                                                         }
                                                     })
                                                     .text_size(px(11.5))
@@ -2609,12 +2730,13 @@ fn voxtmini_section(
                         ),
                 )
                 .child(
-                    text(move || status.get().summary())
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            rgb(if status.get().is_ready() { MINT } else { INK })
-                        }),
+                    text(move || {
+                        let _ = locale.get();
+                        status.get().summary()
+                    })
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || rgb(if status.get().is_ready() { MINT } else { INK })),
                 )
                 .child(
                     view()
@@ -2623,11 +2745,9 @@ fn voxtmini_section(
                         .justify_between()
                         .gap_2()
                         .child(
-                            text(
-                                "请在 VoxtMini「设置 → 开发与集成」开启「允许外部应用触发」。",
-                            )
-                            .text_size(px(11.5))
-                            .text_color(rgb(MUTED)),
+                            text(move || i18n::tr(locale, "settings.voxtmini_enable_hint"))
+                                .text_size(px(11.5))
+                                .text_color(rgb(MUTED)),
                         )
                         .child(
                             button()
@@ -2637,7 +2757,7 @@ fn voxtmini_section(
                                     });
                                 })
                                 .child(
-                                    text("下载 VoxtMini ↗")
+                                    text(move || i18n::tr(locale, "settings.download_voxtmini"))
                                         .text_size(px(11.5))
                                         .text_color(rgb(MINT)),
                                 ),
@@ -2648,6 +2768,7 @@ fn voxtmini_section(
 
 #[cfg(not(target_os = "macos"))]
 fn voxtmini_section(
+    _locale: Signal<Locale>,
     _provider: Signal<String>,
     _endpoint: Signal<String>,
     _asr_model: Signal<String>,
@@ -2658,7 +2779,7 @@ fn voxtmini_section(
     view()
 }
 
-pub(crate) fn llm_settings() -> impl IntoElement {
+pub(crate) fn llm_settings(locale: Signal<Locale>) -> impl IntoElement {
     use crate::llm;
 
     let initial = llm::active_target();
@@ -2709,10 +2830,8 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(heading("AI 编排模型", 14.5))
-                        .child(info_hint(
-                            "用于「编排」页自然语言对话生成与热挂载手柄插件；密钥加密保存在系统钥匙串。",
-                        )),
+                        .child(heading_tr(locale, "settings.llm_title", 14.5))
+                        .child(info_hint(locale, "settings.llm_desc")),
                 )
                 .child(
                     view()
@@ -2731,9 +2850,9 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                 let _ = config_version.get();
                                 let p = llm::provider_by_id(&active_id.get());
                                 if llm::is_provider_configured(p) {
-                                    format!("文本型：{}", p.label)
+                                    i18n::tfr(locale, "settings.llm_text_configured", &[("label", p.localized_label(locale.get()))])
                                 } else {
-                                    "文本型：未配置".into()
+                                    i18n::tr(locale, "settings.llm_text_unconfigured")
                                 }
                             })
                             .text_size(px(11.5))
@@ -2800,7 +2919,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                             })
                                                         }))
                                                         .child(
-                                                            text(p.label)
+                                                            text(move || p.localized_label(locale.get()))
                                                                 .text_size(px(13.5))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(rgb(INK)),
@@ -2836,7 +2955,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                 .rounded_sm()
                                                 .bg(rgb(0xdcf1eb))
                                                 .child(
-                                                    text("文本型")
+                                                    text(move || i18n::tr(locale, "settings.llm_text_badge"))
                                                         .text_size(px(10.5))
                                                         .text_color(rgb(MINT)),
                                                 ),
@@ -2848,7 +2967,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                 if !m.is_empty() {
                                                     m
                                                 } else {
-                                                    "点击 ••• 配置".into()
+                                                    i18n::tr(locale, "settings.click_to_configure")
                                                 }
                                             })
                                             .text_size(px(12.0))
@@ -2892,7 +3011,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                         .gap_2()
                                         .child(status_dot(0xc7d0cd))
                                         .child(
-                                            text("视觉型 · Computer-Use")
+                                            text(move || i18n::tr(locale, "settings.llm_vision_title"))
                                                 .text_size(px(13.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(0x7c8c88)),
@@ -2905,14 +3024,14 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                         .rounded_sm()
                                         .bg(rgb(0xe7eeec))
                                         .child(
-                                            text("即将支持")
+                                            text(move || i18n::tr(locale, "settings.coming_soon"))
                                                 .text_size(px(10.0))
                                                 .text_color(rgb(0x7c8c88)),
                                         ),
                                 ),
                         )
                         .child(
-                            text("识别屏幕元素并执行跨应用视觉操控（预留架构槽位）。")
+                            text(move || i18n::tr(locale, "settings.llm_vision_desc"))
                                 .text_size(px(11.5))
                                 .text_color(rgb(0x8a9995)),
                         ),
@@ -2938,7 +3057,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                         .gap_2()
                                         .child(status_dot(0xc7d0cd))
                                         .child(
-                                            text("判定型 · System-1 (Jev)")
+                                            text(move || i18n::tr(locale, "settings.llm_judge_title"))
                                                 .text_size(px(13.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(0x7c8c88)),
@@ -2951,14 +3070,14 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                         .rounded_sm()
                                         .bg(rgb(0xe7eeec))
                                         .child(
-                                            text("即将支持")
+                                            text(move || i18n::tr(locale, "settings.coming_soon"))
                                                 .text_size(px(10.0))
                                                 .text_color(rgb(0x7c8c88)),
                                         ),
                                 ),
                         )
                         .child(
-                            text("低延迟快思考状态判定与多步决策（预留架构槽位）。")
+                            text(move || i18n::tr(locale, "settings.llm_judge_desc"))
                                 .text_size(px(11.5))
                                 .text_color(rgb(0x8a9995)),
                         ),
@@ -2996,7 +3115,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                         .items_center()
                                         .justify_between()
                                         .child(
-                                            text(format!("配置 {}", p.label))
+                                            text(move || i18n::tfr(locale, "settings.configure_provider", &[("label", p.localized_label(locale.get()))]))
                                                 .text_size(px(15.5))
                                                 .font_weight(FontWeight::SEMIBOLD),
                                         )
@@ -3011,7 +3130,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                         ),
                                 )
                                 .child(
-                                    text(p.summary)
+                                    text(move || p.localized_summary(locale.get()))
                                         .text_size(px(12.0))
                                         .text_color(rgb(MUTED)),
                                 )
@@ -3025,10 +3144,12 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                 .items_center()
                                                 .justify_between()
                                                 .child(
-                                                    text(if key_optional {
-                                                        "API Key（可选）"
-                                                    } else {
-                                                        "API Key"
+                                                    text(move || {
+                                                        if key_optional {
+                                                            i18n::tr(locale, "settings.api_key_optional")
+                                                        } else {
+                                                            "API Key".into()
+                                                        }
                                                     })
                                                     .text_size(px(12.5))
                                                     .font_weight(FontWeight::MEDIUM),
@@ -3043,7 +3164,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                                 });
                                                             })
                                                             .child(
-                                                                text("获取密钥 ↗")
+                                                                text(move || i18n::tr(locale, "settings.get_key"))
                                                                     .text_size(px(11.5))
                                                                     .text_color(rgb(MINT)),
                                                             )
@@ -3054,7 +3175,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                             input()
                                                 .value(move || draft_key.get())
                                                 .placeholder(if key_optional {
-                                                    "留空表示免鉴权（如本机 Ollama），或填入 sk-…"
+                                                    i18n::t("settings.api_key_placeholder_ollama")
                                                 } else {
                                                     "sk-…"
                                                 })
@@ -3073,7 +3194,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                     view()
                                         .gap_1()
                                         .child(
-                                            text("模型")
+                                            text(move || i18n::tr(locale, "settings.model"))
                                                 .text_size(px(12.5))
                                                 .font_weight(FontWeight::MEDIUM),
                                         )
@@ -3081,7 +3202,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                             input()
                                                 .value(move || draft_model.get())
                                                 .placeholder(if p.default_model.is_empty() {
-                                                    "填写模型名（如 deepseek-chat / qwen2.5-coder）"
+                                                    i18n::t("settings.model_placeholder_llm")
                                                 } else {
                                                     p.default_model
                                                 })
@@ -3153,7 +3274,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                     view()
                                         .gap_1()
                                         .child(
-                                            text("接口地址 (Endpoint)")
+                                            text(move || i18n::tr(locale, "settings.endpoint"))
                                                 .text_size(px(12.5))
                                                 .font_weight(FontWeight::MEDIUM),
                                         )
@@ -3210,7 +3331,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                     draft_checking.set(true);
                                                     draft_ok.set(true);
                                                     draft_notice
-                                                        .set("正在验证模型接口连通性…".into());
+                                                        .set(i18n::t("settings.checking_model").into());
                                                     let pending = check_pending.clone();
                                                     let target = llm::LlmTarget {
                                                         provider: p.id.into(),
@@ -3233,9 +3354,9 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                 .child(control().child(
                                                     text(move || {
                                                         if draft_checking.get() {
-                                                            "检查中…"
+                                                            i18n::tr(locale, "settings.checking_short")
                                                         } else {
-                                                            "检查连通"
+                                                            i18n::tr(locale, "settings.check_connectivity")
                                                         }
                                                     })
                                                     .text_size(px(12.0)),
@@ -3250,7 +3371,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                         .on_press(move || editing.set(None))
                                                         .child(
                                                             control().child(
-                                                                text("取消").text_size(px(12.0)),
+                                                                text(move || i18n::tr(locale, "overview.cancel")).text_size(px(12.0)),
                                                             ),
                                                         ),
                                                 )
@@ -3276,13 +3397,13 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                             if !p.key_optional && key.is_empty() {
                                                                 draft_ok.set(false);
                                                                 draft_notice
-                                                                    .set("请先填写 API Key".into());
+                                                                    .set(i18n::t("settings.err_enter_api_key").into());
                                                                 return;
                                                             }
                                                             if mdl.is_empty() {
                                                                 draft_ok.set(false);
                                                                 draft_notice
-                                                                    .set("请先填写模型名称".into());
+                                                                    .set(i18n::t("settings.err_enter_model").into());
                                                                 return;
                                                             }
                                                             if let Err(err) =
@@ -3317,7 +3438,7 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                                                                 .rounded_md()
                                                                 .bg(rgb(MINT))
                                                                 .child(
-                                                                    text("保存并启用")
+                                                                    text(move || i18n::tr(locale, "settings.save_and_enable"))
                                                                         .text_size(px(12.0))
                                                                         .font_weight(
                                                                             FontWeight::MEDIUM,
@@ -3332,6 +3453,26 @@ pub(crate) fn llm_settings() -> impl IntoElement {
                 )
             },
         ))
+}
+
+fn github_icon() -> impl IntoElement {
+    let drawing = Painter::new()
+        .scale(0.75, 0.75)
+        .fill_style(rgb(INK))
+        .fill_svg(
+            "M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z",
+        );
+    canvas(drawing).w(px(18.0)).h(px(18.0)).flex_none()
+}
+
+fn twitter_bird_icon() -> impl IntoElement {
+    let drawing = Painter::new()
+        .scale(0.75, 0.75)
+        .fill_style(rgb(0x1da1f2))
+        .fill_svg(
+            "M22.46 6c-.77.35-1.6.58-2.46.69.88-.53 1.56-1.37 1.88-2.38-.83.5-1.75.85-2.72 1.05C18.37 4.5 17.26 4 16 4c-2.35 0-4.27 1.92-4.27 4.29 0 .34.04.67.11.98C8.28 9.09 5.11 7.38 3 4.79c-.37.63-.58 1.37-.58 2.15 0 1.49.75 2.81 1.91 3.56-.71 0-1.37-.2-1.95-.5v.03c0 2.08 1.48 3.82 3.44 4.21a4.22 4.22 0 0 1-1.93.07 4.28 4.28 0 0 0 4 2.98 8.521 8.521 0 0 1-5.33 1.84c-.34 0-.68-.02-1.02-.06C3.44 20.29 5.7 21 8.12 21 16 21 20.33 14.46 20.33 8.79c0-.19 0-.37-.01-.56.84-.6 1.56-1.36 2.14-2.23Z",
+        );
+    canvas(drawing).w(px(18.0)).h(px(18.0)).flex_none()
 }
 
 pub(crate) fn update_icon() -> impl IntoElement {

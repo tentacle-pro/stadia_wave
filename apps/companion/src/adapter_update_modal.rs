@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex};
 use nsh_base::{button, dialog};
 use nsh_core::prelude::*;
 
-use crate::adapter_updater::{
-    self, AdapterUpdateState, FlashStage,
-};
+use crate::adapter_updater::{self, AdapterUpdateState, FlashStage};
+use crate::i18n::{self, Locale};
 use crate::network::{Command, ViewState};
 use crate::pages::{INK, MINT, MUTED, control, rule};
 
 pub(crate) fn modal(
+    locale: Signal<Locale>,
     open: Signal<bool>,
     fw_update: Signal<AdapterUpdateState>,
     fw_update_shared: Arc<Mutex<AdapterUpdateState>>,
@@ -51,7 +51,7 @@ pub(crate) fn modal(
                                         .items_center()
                                         .justify_between()
                                         .child(
-                                            text("ESP32-S3 接收器固件更新")
+                                            text(move || i18n::tr(locale, "adapter_update.title"))
                                                 .text_size(px(15.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(INK)),
@@ -69,12 +69,13 @@ pub(crate) fn modal(
                                 )
                                 .child(rule())
                                 .child(dynamic(move || {
+                                    let _ = locale.get();
                                     let st = fw_update.get();
                                     let cur_ver = model
                                         .get()
                                         .firmware_version
                                         .map(|v| format!("v{v}"))
-                                        .unwrap_or_else(|| "未检测到（旧版固件或未连接）".into());
+                                        .unwrap_or_else(|| i18n::tr(locale, "adapter_update.not_detected"));
                                     let latest_ver = st
                                         .latest
                                         .as_ref()
@@ -90,12 +91,12 @@ pub(crate) fn modal(
                                         .rounded_md()
                                         .bg(rgb(0xf4f8f7))
                                         .child(
-                                            text(format!("当前固件：{cur_ver}"))
+                                            text(i18n::tfr(locale, "adapter_update.current_fw", &[("ver", &cur_ver)]))
                                                 .text_size(px(12.0))
                                                 .text_color(rgb(MUTED)),
                                         )
                                         .child(
-                                            text(format!("最新版本：{latest_ver}"))
+                                            text(i18n::tfr(locale, "adapter_update.latest_fw", &[("ver", &latest_ver)]))
                                                 .text_size(px(12.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(MINT)),
@@ -110,12 +111,13 @@ pub(crate) fn modal(
                                         .border_1()
                                         .border_color(rgb(0xc7e5dc))
                                         .child(
-                                            text("✓ 安全升级（保留全部配置）：仅更新 Bootloader、分区表与主程序，绝不擦除 NVS 分区。原有的 Wi-Fi 密码、手柄配对凭证与 DS4 / XInput 模式偏好均会完整保留，升级后无需重新配网。")
+                                            text(move || i18n::tr(locale, "adapter_update.safe_callout"))
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(0x1f5c4e)),
                                         ),
                                 )
                                 .child(dynamic(move || {
+                                    let _ = locale.get();
                                     let st = fw_update.get();
                                     if let Some(rel) = st.latest {
                                         view()
@@ -126,7 +128,7 @@ pub(crate) fn modal(
                                                     .items_center()
                                                     .justify_between()
                                                     .child(
-                                                        text(format!("更新日志 · {}", rel.title))
+                                                        text(i18n::tfr(locale, "common.changelog", &[("title", &rel.title)]))
                                                             .text_size(px(12.0))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(INK)),
@@ -143,7 +145,7 @@ pub(crate) fn modal(
                                                                 }
                                                             })
                                                             .child(
-                                                                text("在 GitHub 查看 ↗")
+                                                                text(i18n::tr(locale, "common.view_on_github"))
                                                                     .text_size(px(11.0))
                                                                     .text_color(rgb(MINT)),
                                                             ),
@@ -165,16 +167,16 @@ pub(crate) fn modal(
                                             )
                                     } else if let Some(err) = st.check_error {
                                         view().p_2().child(
-                                            text(format!("检查更新失败：{err}"))
+                                            text(i18n::tfr(locale, "common.check_failed", &[("err", &err)]))
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(0xb42318)),
                                         )
                                     } else {
                                         view().p_2().child(
                                             text(if st.checking {
-                                                "正在从 GitHub Releases 获取固件列表…"
+                                                i18n::tr(locale, "adapter_update.fetching_github")
                                             } else {
-                                                "暂无可获取的固件版本。"
+                                                i18n::tr(locale, "adapter_update.no_firmware")
                                             })
                                             .text_size(px(11.5))
                                             .text_color(rgb(MUTED)),
@@ -227,6 +229,7 @@ pub(crate) fn modal(
                                 }))
                                 .child(rule())
                                 .child(dynamic(move || {
+                                    let _ = locale.get();
                                     let st = fw_update.get();
                                     let is_done = matches!(st.stage, FlashStage::Done);
                                     let is_busy = st.stage.is_busy();
@@ -249,7 +252,7 @@ pub(crate) fn modal(
                                                             .rounded_md()
                                                             .bg(rgb(MINT))
                                                             .child(
-                                                                text("关闭")
+                                                                text(i18n::tr(locale, "common.close"))
                                                                     .text_size(px(12.0))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(rgb(0xffffff)),
@@ -278,9 +281,9 @@ pub(crate) fn modal(
                                                 .child(
                                                     control().child(
                                                         text(if is_checking {
-                                                            "正在检查…"
+                                                            i18n::tr(locale, "common.checking")
                                                         } else {
-                                                            "重新检查"
+                                                            i18n::tr(locale, "common.recheck")
                                                         })
                                                         .text_size(px(12.0))
                                                         .text_color(rgb(INK)),
@@ -298,7 +301,7 @@ pub(crate) fn modal(
                                                         .on_press(move || open.set(false))
                                                         .child(
                                                             control().child(
-                                                                text("关闭")
+                                                                text(i18n::tr(locale, "common.close"))
                                                                     .text_size(px(12.0))
                                                                     .text_color(rgb(MUTED)),
                                                             ),
@@ -326,11 +329,11 @@ pub(crate) fn modal(
                                                                 .bg(rgb(MINT))
                                                                 .child(
                                                                     text(if is_busy {
-                                                                        "正在升级…"
+                                                                        i18n::tr(locale, "adapter_update.upgrading")
                                                                     } else if is_failed {
-                                                                        "重试升级"
+                                                                        i18n::tr(locale, "adapter_update.retry_upgrade")
                                                                     } else {
-                                                                        "立即升级固件"
+                                                                        i18n::tr(locale, "adapter_update.upgrade_now")
                                                                     })
                                                                     .text_size(px(12.0))
                                                                     .font_weight(FontWeight::MEDIUM)

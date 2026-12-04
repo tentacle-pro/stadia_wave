@@ -173,8 +173,8 @@ pub struct CandidateRelease {
 }
 
 pub fn pick_latest_app_release(json_str: &str) -> Result<Option<CandidateRelease>> {
-    let releases: Vec<GithubReleaseDto> =
-        serde_json::from_str(json_str).context("解析 GitHub Releases 响应失败")?;
+    let releases: Vec<GithubReleaseDto> = serde_json::from_str(json_str)
+        .with_context(|| crate::i18n::t("app_update.err_parse_releases").to_string())?;
     let mut best: Option<CandidateRelease> = None;
 
     for rel in releases {
@@ -202,7 +202,7 @@ pub fn pick_latest_app_release(json_str: &str) -> Result<Option<CandidateRelease
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("本次版本未附带详细更新说明。")
+            .unwrap_or_else(|| crate::i18n::t("app_update.no_notes"))
             .to_string();
         let candidate = CandidateRelease {
             version: ver.clone(),
@@ -235,7 +235,12 @@ pub fn verify_manifest_with_nsh(
 ) -> Result<Option<Available>> {
     let cfg = updater_config(Some(manifest_url));
     cfg.check(manifest_bytes, Some(sig_bytes), platform)
-        .map_err(|e| anyhow::anyhow!("校验应用更新清单失败：{e}"))
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "{}",
+                crate::i18n::tf("app_update.err_verify_manifest", &[("err", &e.to_string())])
+            )
+        })
 }
 
 pub fn spawn_periodic_checker(shared: Arc<Mutex<AppUpdateState>>) {
@@ -295,14 +300,14 @@ fn build_http_client() -> Result<reqwest::Client> {
         .user_agent("StadiaWave-Companion")
         .timeout(Duration::from_secs(30))
         .build()
-        .context("创建 HTTP 客户端失败")
+        .with_context(|| crate::i18n::t("app_update.err_http_client").to_string())
 }
 
 fn fetch_latest_app_release() -> Result<Option<AppRelease>> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .context("创建异步运行时失败")?;
+        .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
 
     rt.block_on(async {
         let client = build_http_client()?;
@@ -311,16 +316,26 @@ fn fetch_latest_app_release() -> Result<Option<AppRelease>> {
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .context("请求 GitHub Releases API 失败")?;
+            .with_context(|| crate::i18n::t("app_update.err_request_api").to_string())?;
         if !resp.status().is_success() {
-            bail!("GitHub API 返回状态 {}", resp.status());
+            bail!(
+                "{}",
+                crate::i18n::tf(
+                    "app_update.err_api_status",
+                    &[("status", &resp.status().to_string())]
+                )
+            );
         }
-        let body = resp.text().await.context("读取 Releases 响应失败")?;
+        let body = resp
+            .text()
+            .await
+            .with_context(|| crate::i18n::t("app_update.err_read_response").to_string())?;
         let Some(cand) = pick_latest_app_release(&body)? else {
             return Ok(None);
         };
 
-        let cur = semver::Version::parse(current_app_version()).unwrap_or(semver::Version::new(0, 0, 0));
+        let cur =
+            semver::Version::parse(current_app_version()).unwrap_or(semver::Version::new(0, 0, 0));
         if cand.version <= cur {
             return Ok(None);
         }
@@ -329,23 +344,23 @@ fn fetch_latest_app_release() -> Result<Option<AppRelease>> {
             .get(&cand.manifest_url)
             .send()
             .await
-            .context("下载 latest.json 失败")?
+            .with_context(|| crate::i18n::t("app_update.err_download_latest").to_string())?
             .error_for_status()
-            .context("latest.json HTTP 状态异常")?
+            .with_context(|| crate::i18n::t("app_update.err_latest_status").to_string())?
             .bytes()
             .await
-            .context("读取 latest.json 失败")?;
+            .with_context(|| crate::i18n::t("app_update.err_read_latest").to_string())?;
 
         let sig_bytes = client
             .get(&cand.sig_url)
             .send()
             .await
-            .context("下载 latest.json.sig 失败")?
+            .with_context(|| crate::i18n::t("app_update.err_download_sig").to_string())?
             .error_for_status()
-            .context("latest.json.sig HTTP 状态异常")?
+            .with_context(|| crate::i18n::t("app_update.err_sig_status").to_string())?
             .bytes()
             .await
-            .context("读取 latest.json.sig 失败")?;
+            .with_context(|| crate::i18n::t("app_update.err_read_sig").to_string())?;
 
         let Some(avail) = verify_manifest_with_nsh(
             &manifest_bytes,
@@ -386,7 +401,10 @@ pub fn start_app_update(shared: Arc<Mutex<AppUpdateState>>, release: AppRelease)
         }
         s.stage = AppUpdateStage::Downloading;
         s.progress = 0.02;
-        s.status_text = format!("正在下载 Wave Companion v{}…", release.version);
+        s.status_text = crate::i18n::tf(
+            "app_update.status_downloading_ver",
+            &[("ver", &release.version.to_string())],
+        );
     }
 
     std::thread::Builder::new()
@@ -397,7 +415,7 @@ pub fn start_app_update(shared: Arc<Mutex<AppUpdateState>>, release: AppRelease)
                 log::error!("Wave Companion 自动更新失败: {msg}");
                 let mut s = shared.lock().unwrap();
                 s.stage = AppUpdateStage::Failed(msg.clone());
-                s.status_text = format!("更新失败：{msg}");
+                s.status_text = crate::i18n::tf("app_update.err_update_failed", &[("msg", &msg)]);
             }
         })
         .ok();
@@ -425,15 +443,17 @@ fn archive_extension(url: &str) -> &'static str {
 
 fn run_install_pipeline(shared: &Arc<Mutex<AppUpdateState>>, release: &AppRelease) -> Result<()> {
     let Some(installation) = detect_installation() else {
-        bail!("当前为开发环境直接运行，不支持原地替换；请前往 GitHub Releases 下载安装包");
+        bail!("{}", crate::i18n::t("app_update.err_dev_run"));
     };
     if !installation.can_install() {
-        bail!("当前安装目录无写入权限，请前往 GitHub Releases 手动下载安装");
+        bail!("{}", crate::i18n::t("app_update.err_no_write_perm"));
     }
     installation.remove_leftovers();
 
-    let temp_dir = std::env::temp_dir().join(format!("stadiawave-app-update-{}", std::process::id()));
-    std::fs::create_dir_all(&temp_dir).context("创建更新临时目录失败")?;
+    let temp_dir =
+        std::env::temp_dir().join(format!("stadiawave-app-update-{}", std::process::id()));
+    std::fs::create_dir_all(&temp_dir)
+        .with_context(|| crate::i18n::t("app_update.err_temp_dir").to_string())?;
     let archive_path: PathBuf = temp_dir.join(format!(
         "wave-companion-{}.{}",
         release.version,
@@ -443,7 +463,7 @@ fn run_install_pipeline(shared: &Arc<Mutex<AppUpdateState>>, release: &AppReleas
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .context("创建异步运行时失败")?;
+        .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
 
     rt.block_on(async {
         let client = build_http_client()?;
@@ -451,41 +471,58 @@ fn run_install_pipeline(shared: &Arc<Mutex<AppUpdateState>>, release: &AppReleas
             .get(&release.download_url)
             .send()
             .await
-            .context("下载应用更新包失败")?
+            .with_context(|| crate::i18n::t("app_update.err_download_pkg").to_string())?
             .error_for_status()
-            .context("下载应用更新包 HTTP 状态异常")?;
+            .with_context(|| crate::i18n::t("app_update.err_pkg_status").to_string())?;
 
         let total = release.size.or_else(|| resp.content_length());
         let mut dl = release
             .sha256
             .as_deref()
             .map(|sha| Download::new(sha, total));
-        let mut file = std::fs::File::create(&archive_path).context("创建本地更新包文件失败")?;
+        let mut file = std::fs::File::create(&archive_path)
+            .with_context(|| crate::i18n::t("app_update.err_create_file").to_string())?;
         let mut received_total: u64 = 0;
 
-        while let Some(chunk) = resp.chunk().await.context("读取更新包数据流失败")? {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .with_context(|| crate::i18n::t("app_update.err_read_stream").to_string())?
+        {
             if let Some(d) = dl.as_mut() {
-                received_total = d
-                    .update(&chunk)
-                    .map_err(|e| anyhow::anyhow!("更新包校验失败：{e}"))?;
+                received_total = d.update(&chunk).map_err(|e| {
+                    anyhow::anyhow!(
+                        "{}",
+                        crate::i18n::tf("app_update.err_verify_pkg", &[("err", &e.to_string())])
+                    )
+                })?;
             } else {
                 received_total = received_total.saturating_add(chunk.len() as u64);
             }
-            file.write_all(&chunk).context("写入更新包失败")?;
+            file.write_all(&chunk)
+                .with_context(|| crate::i18n::t("app_update.err_write_pkg").to_string())?;
             if let Some(t) = total.filter(|&v| v > 0) {
                 let ratio = (received_total as f64 / t as f64).clamp(0.0, 1.0) as f32;
                 set_status(
                     shared,
                     AppUpdateStage::Downloading,
                     0.05 + 0.75 * ratio,
-                    format!("正在下载更新包… {}%", (ratio * 100.0).round() as u32),
+                    crate::i18n::tf(
+                        "app_update.status_downloading_pct",
+                        &[("pct", &((ratio * 100.0).round() as u32).to_string())],
+                    ),
                 );
             }
         }
-        file.flush().context("刷新更新包磁盘缓冲失败")?;
+        file.flush()
+            .with_context(|| crate::i18n::t("app_update.err_flush_pkg").to_string())?;
         if let Some(d) = dl {
-            d.finish()
-                .map_err(|e| anyhow::anyhow!("更新包 SHA-256 校验失败：{e}"))?;
+            d.finish().map_err(|e| {
+                anyhow::anyhow!(
+                    "{}",
+                    crate::i18n::tf("app_update.err_sha256", &[("err", &e.to_string())])
+                )
+            })?;
         }
         Ok::<(), anyhow::Error>(())
     })?;
@@ -494,18 +531,24 @@ fn run_install_pipeline(shared: &Arc<Mutex<AppUpdateState>>, release: &AppReleas
         shared,
         AppUpdateStage::Installing,
         0.88,
-        "校验通过，正在替换应用并准备重启…",
+        crate::i18n::t("app_update.status_replacing"),
     );
-    installation
-        .install(&archive_path)
-        .map_err(|e| anyhow::anyhow!("替换应用包失败：{e}"))?;
+    installation.install(&archive_path).map_err(|e| {
+        anyhow::anyhow!(
+            "{}",
+            crate::i18n::tf("app_update.err_replace", &[("err", &e.to_string())])
+        )
+    })?;
 
     let _ = std::fs::remove_dir_all(&temp_dir);
     set_status(
         shared,
         AppUpdateStage::Done,
         1.0,
-        format!("已更新至 v{}，正在重启应用…", release.version),
+        crate::i18n::tf(
+            "app_update.status_done",
+            &[("ver", &release.version.to_string())],
+        ),
     );
     std::thread::sleep(Duration::from_millis(400));
     nsh_core::element::desktop::restart();

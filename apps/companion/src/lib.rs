@@ -9,6 +9,7 @@ mod desktop;
 mod diag_log;
 mod dictation;
 mod flasher_modal;
+mod i18n;
 mod llm;
 mod mapping;
 mod mapping_page;
@@ -39,8 +40,24 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
+fn update_tray(wave_mark: ImageSrc) {
+    set_tray(
+        tray()
+            .icon(wave_mark)
+            .tooltip(i18n::t("tray.tooltip"))
+            .menu([
+                MenuItem::new(i18n::t("tray.open")).on_select(move || {
+                    desktop::set_dock_visible(true);
+                    let _ = open_window(desktop_window().id("main"));
+                }),
+                MenuItem::new(i18n::t("tray.quit")).on_select(quit),
+            ]),
+    );
+}
+
 #[component]
 pub fn App() -> impl IntoElement {
+    let locale = signal(i18n::init_locale());
     let preview_position = nsh_core::element::desktop::displays()
         .into_iter()
         .find(|display| display.primary)
@@ -53,6 +70,8 @@ pub fn App() -> impl IntoElement {
         })
         .unwrap_or(WindowPosition::Center);
     let page = signal(0usize);
+    let flash_wizard = signal(false);
+    let onboarding_open = signal(Storage::get_item("onboarding.wifi282115.seen").is_none());
     let log_drawer_open = signal(false);
     let log_ver = signal(0u64);
     let last_show_seq = signal(0u64);
@@ -74,13 +93,8 @@ pub fn App() -> impl IntoElement {
         base64::engine::general_purpose::STANDARD.encode(include_bytes!("../assets/menubar.png"));
     let wave_mark = ImageSrc::from(format!("data:image/png;base64,{tray_png}"));
     let about_mark = wave_mark.clone();
-    set_tray(tray().icon(wave_mark.clone()).tooltip("Stadia Wave").menu([
-        MenuItem::new("打开 Wave Companion").on_select(move || {
-            desktop::set_dock_visible(true);
-            let _ = open_window(desktop_window().id("main"));
-        }),
-        MenuItem::new("退出 Stadia Wave").on_select(quit),
-    ]));
+    let tray_mark = wave_mark.clone();
+    update_tray(wave_mark.clone());
     let provider = signal({
         let raw = std::env::var("WAVE_ASR_PROVIDER")
             .ok()
@@ -159,6 +173,10 @@ pub fn App() -> impl IntoElement {
     let poll = dictation.clone();
     let model = signal(network::ViewState::default());
     let shared = worker.state;
+    if Storage::get_item("behaviors.cleaned_defaults_v1").is_none() {
+        behaviors::remove_default_examples();
+        let _ = Storage::set_item("behaviors.cleaned_defaults_v1", "1");
+    }
     mapping::start(shared.clone(), dictation.clone(), worker.commands.clone());
     set_interval(Duration::from_millis(150), move || {
         let (next, draft, notice) = {
@@ -228,8 +246,8 @@ pub fn App() -> impl IntoElement {
     });
     let adapter_commands = worker.commands.clone();
     let main_title = std::env::var("WAVE_COMPANION_PROFILE")
-        .map(|profile| format!("Wave Companion · {profile}"))
-        .unwrap_or_else(|_| "Wave Companion".to_owned());
+        .map(|profile| format!("StadiaWave companion · {profile}"))
+        .unwrap_or_else(|_| "StadiaWave companion".to_owned());
     desktop_window()
         .id("main")
         .kind(WindowKind::Normal)
@@ -256,6 +274,7 @@ pub fn App() -> impl IntoElement {
             let adapter_commands = adapter_commands.clone();
             let dictation = dictation.clone();
             let about_mark = about_mark.clone();
+            let onboarding_mark = about_mark.clone();
             let fw_update_shared = fw_update_shared.clone();
             let app_update_shared = app_update_shared.clone();
             let app_update_open = signal(false);
@@ -297,15 +316,18 @@ pub fn App() -> impl IntoElement {
                                     .bg(rgb(0xf7f9f6))
                                     .text_color(rgb(0x202b28))
                                     .child(
-                                        text(move || match panel.get() {
-                                            Some((_, dictation::Phase::Ready, _)) => {
-                                                "A 粘贴 · B 丢弃"
+                                        text(move || {
+                                            let _ = locale.get();
+                                            match panel.get() {
+                                                Some((_, dictation::Phase::Ready, _)) => {
+                                                    i18n::tr(locale, "overlay.hint_actions")
+                                                }
+                                                Some((_, dictation::Phase::Error(_), _)) => {
+                                                    i18n::tr(locale, "overlay.transcribe_failed")
+                                                }
+                                                Some(_) => i18n::tr(locale, "overlay.transcribing"),
+                                                None => i18n::tr(locale, "overlay.recording"),
                                             }
-                                            Some((_, dictation::Phase::Error(_), _)) => {
-                                                "转写失败 · 可在主窗口重试"
-                                            }
-                                            Some(_) => "正在转写…",
-                                            None => "正在录音…",
                                         })
                                         .text_size(px(16.0)),
                                     )
@@ -334,7 +356,7 @@ pub fn App() -> impl IntoElement {
                                                             paste.confirm(&id);
                                                         }
                                                     })
-                                                    .child(text("粘贴")),
+                                                    .child(text(move || i18n::tr(locale, "overlay.paste"))),
                                             )
                                             .child(
                                                 button()
@@ -344,7 +366,7 @@ pub fn App() -> impl IntoElement {
                                                             discard.discard(&id);
                                                         }
                                                     })
-                                                    .child(text("丢弃")),
+                                                    .child(text(move || i18n::tr(locale, "overlay.discard"))),
                                             )
                                             .child(
                                                 button()
@@ -354,7 +376,7 @@ pub fn App() -> impl IntoElement {
                                                             copy.copy(&id);
                                                         }
                                                     })
-                                                    .child(text("复制")),
+                                                    .child(text(move || i18n::tr(locale, "overlay.copy"))),
                                             )
                                             .child(
                                                 button()
@@ -364,7 +386,7 @@ pub fn App() -> impl IntoElement {
                                                             retry.retry(&id);
                                                         }
                                                     })
-                                                    .child(text("重试转写")),
+                                                    .child(text(move || i18n::tr(locale, "overlay.retry"))),
                                             ),
                                     )
                             }
@@ -420,10 +442,10 @@ pub fn App() -> impl IntoElement {
                                         ),
                                 )
                                 .children(
-                                    ["概览", "插件", "设置", "关于"]
+                                    ["nav.overview", "nav.plugins", "nav.settings", "nav.about"]
                                         .into_iter()
                                         .enumerate()
-                                        .map(|(index, label)| {
+                                        .map(|(index, label_key)| {
                                             button()
                                                 .selected(move || page.get() == index)
                                                 .on_press(move || {
@@ -432,8 +454,7 @@ pub fn App() -> impl IntoElement {
                                                         && index != 1
                                                     {
                                                         mapping_notice.set(
-                                                            "请先保存或放弃修改，再切换页面。"
-                                                                .into(),
+                                                            i18n::t("nav.unsaved_notice").into(),
                                                         );
                                                     } else {
                                                         page.set(index);
@@ -460,12 +481,67 @@ pub fn App() -> impl IntoElement {
                                                                 page.get() == index,
                                                             )
                                                         }))
-                                                        .child(text(label).text_size(px(13.0))),
+                                                        .child(
+                                                            text(move || i18n::tr(locale, label_key))
+                                                                .text_size(px(13.0)),
+                                                        ),
                                                 )
                                         })
                                         .collect::<Vec<_>>(),
                                 )
                                 .child(view().flex_1())
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .p_1()
+                                        .rounded_md()
+                                        .bg(rgb(0xd7e8e3))
+                                        .children(
+                                            i18n::Locale::ALL
+                                                .iter()
+                                                .copied()
+                                                .map(|loc| {
+                                                    let tray_mark = tray_mark.clone();
+                                                    button()
+                                                        .flex_1()
+                                                        .on_press(move || {
+                                                            if locale.get() != loc {
+                                                                i18n::set_locale(loc);
+                                                                locale.set(loc);
+                                                                update_tray(tray_mark.clone());
+                                                            }
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .h(px(24.0))
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .rounded_sm()
+                                                                .bg(move || {
+                                                                    rgb(if locale.get() == loc {
+                                                                        0xffffff
+                                                                    } else {
+                                                                        0xd7e8e3
+                                                                    })
+                                                                })
+                                                                .child(
+                                                                    text(loc.short_label())
+                                                                        .text_size(px(11.0))
+                                                                        .text_color(move || {
+                                                                            rgb(if locale.get() == loc {
+                                                                                pages::INK
+                                                                            } else {
+                                                                                pages::MUTED
+                                                                            })
+                                                                        }),
+                                                                ),
+                                                        )
+                                                })
+                                                .collect::<Vec<_>>(),
+                                        ),
+                                )
                                 .child(
                                     view()
                                         .flex_row()
@@ -476,8 +552,9 @@ pub fn App() -> impl IntoElement {
                                         .pt_2()
                                         .child(
                                             text(move || {
+                                                let _ = locale.get();
                                                 if let Some(rel) = app_update.get().latest {
-                                                    format!("有新版 v{}", rel.version)
+                                                    i18n::tfr(locale, "nav.new_version", &[("ver", &rel.version.to_string())])
                                                 } else {
                                                     concat!("v", env!("CARGO_PKG_VERSION")).into()
                                                 }
@@ -530,7 +607,7 @@ pub fn App() -> impl IntoElement {
                                                                     .bg(rgb(0x1f2d2a))
                                                                     .text_color(rgb(0xf4f8f7))
                                                                     .text_size(px(11.5))
-                                                                    .child(text("检查更新")),
+                                                                    .child(text(move || i18n::tr(locale, "nav.check_update"))),
                                                             ),
                                                         )
                                                         .child(pages::update_icon()),
@@ -545,6 +622,7 @@ pub fn App() -> impl IntoElement {
                                     move || page.get() == 0,
                                     move || {
                                         pages::overview(
+                                            locale,
                                             model,
                                             provider,
                                             endpoint,
@@ -552,6 +630,7 @@ pub fn App() -> impl IntoElement {
                                             adapter_commands.clone(),
                                             fw_update,
                                             fw_update_shared.clone(),
+                                            flash_wizard,
                                         )
                                     },
                                 ))
@@ -563,6 +642,7 @@ pub fn App() -> impl IntoElement {
                                             .min_h(px(0.0))
                                             .p_5()
                                             .child(mapping_page::page(
+                                                locale,
                                                 model,
                                                 page,
                                                 log_drawer_open,
@@ -586,6 +666,7 @@ pub fn App() -> impl IntoElement {
                                                         view()
                                                             .gap_4()
                                                             .child(pages::asr_settings(
+                                                                locale,
                                                                 model,
                                                                 provider,
                                                                 endpoint,
@@ -596,13 +677,14 @@ pub fn App() -> impl IntoElement {
                                                                 settings_dictation.clone(),
                                                             ))
                                                             .child(pages::rule())
-                                                            .child(pages::llm_settings())
+                                                            .child(pages::llm_settings(locale))
                                                     },
                                                 ))
                                                 .child(when(
                                                     move || page.get() == 3,
                                                     move || {
                                                         pages::about(
+                                                            locale,
                                                             about_icon.clone(),
                                                             update_notice,
                                                         )
@@ -613,9 +695,127 @@ pub fn App() -> impl IntoElement {
                                 )),
                         )
                         .child(app_update_modal::modal(
+                            locale,
                             app_update_open,
                             app_update,
                             app_update_shared.clone(),
+                        ))
+                        .child(when(
+                            move || onboarding_open.get(),
+                            {
+                                let onboarding_icon = onboarding_mark.clone();
+                                move || {
+                                    let close_onboarding = move || {
+                                        let _ = Storage::set_item("onboarding.wifi282115.seen", "1");
+                                        onboarding_open.set(false);
+                                    };
+                                    dialog()
+                                        .on_cancel(move || close_onboarding())
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .items_center()
+                                                .justify_center()
+                                                .p_6()
+                                                .bg(rgba(0x17232148))
+                                                .child(
+                                                    view()
+                                                        .w(px(460.0))
+                                                        .p_5()
+                                                        .gap_3()
+                                                        .rounded_xl()
+                                                        .bg(rgb(pages::SURFACE))
+                                                        .border_1()
+                                                        .border_color(rgb(0xd5e2de))
+                                                        .shadow_lg()
+                                                        .text_color(rgb(pages::INK))
+                                                        .child(
+                                                            view()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap_3()
+                                                                .child(
+                                                                    view()
+                                                                        .w(px(36.0))
+                                                                        .h(px(36.0))
+                                                                        .rounded_lg()
+                                                                        .bg(rgb(0xe8f3f0))
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .child(
+                                                                            image(onboarding_icon.clone())
+                                                                                .w(px(22.0))
+                                                                                .h(px(22.0)),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    text(move || i18n::tr(locale, "onboarding.title"))
+                                                                        .text_size(px(16.0))
+                                                                        .font_weight(FontWeight::SEMIBOLD),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            text(move || i18n::tr(locale, "onboarding.body"))
+                                                                .text_size(px(12.5))
+                                                                .text_color(rgb(pages::INK)),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .px_3()
+                                                                .py_2()
+                                                                .rounded_md()
+                                                                .bg(rgb(0xf2f7f5))
+                                                                .border_1()
+                                                                .border_color(rgb(0xdde8e4))
+                                                                .child(
+                                                                    text(move || i18n::tr(locale, "onboarding.tip"))
+                                                                        .text_size(px(11.5))
+                                                                        .text_color(rgb(pages::MUTED)),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .justify_end()
+                                                                .gap_2()
+                                                                .pt_1()
+                                                                .child(
+                                                                    button()
+                                                                        .on_press(move || close_onboarding())
+                                                                        .child(
+                                                                            pages::control().child(
+                                                                                text(move || i18n::tr(locale, "onboarding.btn_close"))
+                                                                                    .text_size(px(12.0)),
+                                                                            ),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    button()
+                                                                        .on_press(move || {
+                                                                            close_onboarding();
+                                                                            page.set(0);
+                                                                            flash_wizard.set(true);
+                                                                        })
+                                                                        .child(
+                                                                            view()
+                                                                                .px_4()
+                                                                                .py_2()
+                                                                                .rounded_md()
+                                                                                .bg(rgb(pages::MINT))
+                                                                                .child(
+                                                                                    text(move || i18n::tr(locale, "onboarding.btn_flash"))
+                                                                                        .text_size(px(12.0))
+                                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                                        .text_color(rgb(0xffffff)),
+                                                                                ),
+                                                                        ),
+                                                                ),
+                                                        ),
+                                                ),
+                                        )
+                                }
+                            },
                         ))
                         .child(when(
                             move || log_drawer_open.get(),
@@ -656,7 +856,7 @@ pub fn App() -> impl IntoElement {
                                                                     .items_center()
                                                                     .gap_2()
                                                                     .child(
-                                                                        text("诊断日志（AI 模型 / 工具调用 / 插件运行）")
+                                                                        text(move || i18n::tr(locale, "diag.title"))
                                                                             .text_size(px(13.0))
                                                                             .font_weight(FontWeight::SEMIBOLD)
                                                                             .text_color(rgb(pages::INK)),
@@ -677,8 +877,8 @@ pub fn App() -> impl IntoElement {
                                                                             .on_press(move || {
                                                                                 let all = diag_log::format_all();
                                                                                 match desktop::copy(&all) {
-                                                                                    Ok(()) => copy_notice.set("已复制全部日志".into()),
-                                                                                    Err(e) => copy_notice.set(format!("复制失败：{e}")),
+                                                                                    Ok(()) => copy_notice.set(i18n::t("diag.copied_all").into()),
+                                                                                    Err(e) => copy_notice.set(i18n::tf("diag.copy_failed", &[("err", &e.to_string())])),
                                                                                 }
                                                                             })
                                                                             .child(
@@ -688,7 +888,7 @@ pub fn App() -> impl IntoElement {
                                                                                     .rounded_md()
                                                                                     .bg(rgb(0xf0f4f2))
                                                                                     .child(
-                                                                                        text("复制全部")
+                                                                                        text(move || i18n::tr(locale, "diag.copy_all"))
                                                                                             .text_size(px(11.0))
                                                                                             .text_color(rgb(pages::INK)),
                                                                                     ),
@@ -699,7 +899,7 @@ pub fn App() -> impl IntoElement {
                                                                             .on_press(move || {
                                                                                 diag_log::clear();
                                                                                 log_ver.set(diag_log::version());
-                                                                                copy_notice.set("已清空".into());
+                                                                                copy_notice.set(i18n::t("diag.cleared").into());
                                                                             })
                                                                             .child(
                                                                                 view()
@@ -708,7 +908,7 @@ pub fn App() -> impl IntoElement {
                                                                                     .rounded_md()
                                                                                     .bg(rgb(0xf0f4f2))
                                                                                     .child(
-                                                                                        text("清空")
+                                                                                        text(move || i18n::tr(locale, "diag.clear"))
                                                                                             .text_size(px(11.0))
                                                                                             .text_color(rgb(pages::INK)),
                                                                                     ),
@@ -724,7 +924,7 @@ pub fn App() -> impl IntoElement {
                                                                                     .rounded_md()
                                                                                     .bg(rgb(pages::MINT))
                                                                                     .child(
-                                                                                        text("收起 ▾")
+                                                                                        text(move || i18n::tr(locale, "diag.collapse"))
                                                                                             .text_size(px(11.0))
                                                                                             .text_color(rgb(0xffffff)),
                                                                                     ),
@@ -739,7 +939,7 @@ pub fn App() -> impl IntoElement {
                                                             let entries = diag_log::snapshot();
                                                             if entries.is_empty() {
                                                                 return view().p_2().child(
-                                                                    text("暂无诊断日志。发一条 AI 编排消息或切换插件开关后，完整请求与返回将实时显示在这里。")
+                                                                    text(move || i18n::tr(locale, "diag.empty"))
                                                                         .text_size(px(11.5))
                                                                         .text_color(rgb(pages::MUTED)),
                                                                 );

@@ -20,6 +20,27 @@ pub struct LlmProvider {
     pub key_optional: bool,
 }
 
+impl LlmProvider {
+    pub fn localized_label(&self, locale: crate::i18n::Locale) -> &'static str {
+        match self.id {
+            "zhipu" => crate::i18n::t_for(locale, "llm.zhipu.label"),
+            CUSTOM_ID => crate::i18n::t_for(locale, "llm.custom.label"),
+            _ => self.label,
+        }
+    }
+
+    pub fn localized_summary(&self, locale: crate::i18n::Locale) -> &'static str {
+        let key = match self.id {
+            "deepseek" => "llm.deepseek.summary",
+            "openai" => "llm.openai.summary",
+            "zhipu" => "llm.zhipu.summary",
+            CUSTOM_ID => "llm.custom.summary",
+            _ => return self.summary,
+        };
+        crate::i18n::t_for(locale, key)
+    }
+}
+
 pub const PROVIDERS: &[LlmProvider] = &[
     LlmProvider {
         id: "deepseek",
@@ -91,15 +112,21 @@ pub fn stored_api_key(provider_id: &str) -> Option<String> {
 }
 
 pub fn store_api_key(provider_id: &str, value: &str) -> Result<()> {
-    let entry = keyring::Entry::new(LLM_KEYRING_SERVICE, provider_id).context("无法访问钥匙串")?;
+    let entry = keyring::Entry::new(LLM_KEYRING_SERVICE, provider_id)
+        .with_context(|| crate::i18n::t("asr.err_keyring_access").to_string())?;
     let value = value.trim();
     if value.is_empty() {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(anyhow::Error::msg(format!("无法删除已保存的密钥：{error}"))),
+            Err(error) => Err(anyhow::Error::msg(crate::i18n::tf(
+                "asr.err_keyring_delete",
+                &[("err", &error.to_string())],
+            ))),
         }
     } else {
-        entry.set_password(value).context("无法把密钥写入钥匙串")
+        entry
+            .set_password(value)
+            .with_context(|| crate::i18n::t("asr.err_keyring_save").to_string())
     }
 }
 
@@ -161,12 +188,18 @@ pub fn active_target() -> LlmTarget {
 }
 
 pub fn validate_endpoint(value: &str) -> Result<Url> {
-    let url = Url::parse(value.trim()).context("模型接口地址格式不正确")?;
+    let url = Url::parse(value.trim())
+        .with_context(|| crate::i18n::t("llm.err_url_format").to_string())?;
     ensure!(
         matches!(url.scheme(), "http" | "https"),
-        "接口地址必须以 http:// 或 https:// 开头"
+        "{}",
+        crate::i18n::t("llm.err_url_scheme")
     );
-    ensure!(url.host_str().is_some(), "接口地址缺少主机名");
+    ensure!(
+        url.host_str().is_some(),
+        "{}",
+        crate::i18n::t("llm.err_url_host")
+    );
     Ok(url)
 }
 
@@ -179,7 +212,7 @@ pub fn chat_completions_url(endpoint: &Url) -> Result<Url> {
     } else {
         format!("{base}/v1/chat/completions")
     };
-    Url::parse(&full).context("无法拼接 Chat Completions 接口地址")
+    Url::parse(&full).with_context(|| crate::i18n::t("llm.err_join_url").to_string())
 }
 
 fn client(timeout: Duration) -> Result<Client> {
@@ -200,42 +233,53 @@ pub async fn check(target: &LlmTarget) -> Result<String> {
     };
     let endpoint = validate_endpoint(ep_raw)?;
     if !p.key_optional && target.api_key.trim().is_empty() {
-        bail!("请先填写 API Key");
+        bail!("{}", crate::i18n::t("asr.err_enter_api_key"));
     }
     let model = if target.model.trim().is_empty() {
         p.default_model
     } else {
         target.model.trim()
     };
-    ensure!(!model.is_empty(), "请先填写模型名称");
+    ensure!(
+        !model.is_empty(),
+        "{}",
+        crate::i18n::t("asr.err_enter_model")
+    );
 
     let url = chat_completions_url(&endpoint)?;
-    let mut req = client(Duration::from_secs(15))?
-        .post(url)
-        .json(&json!({
-            "model": model,
-            "messages": [{"role": "user", "content": "ping"}],
-            "max_tokens": 1
-        }));
+    let mut req = client(Duration::from_secs(15))?.post(url).json(&json!({
+        "model": model,
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 1
+    }));
     if !target.api_key.trim().is_empty() {
         req = req.header("Authorization", format!("Bearer {}", target.api_key.trim()));
     }
     let resp = req
         .send()
         .await
-        .context("无法连接大模型服务，请检查网络与接口地址")?;
+        .with_context(|| crate::i18n::t("llm.err_connect").to_string())?;
     let status = resp.status();
     if status.is_success() {
-        return Ok(format!("连通正常 · {model}"));
+        return Ok(crate::i18n::tf("asr.check_ok", &[("model", model)]));
     }
     let body = resp.text().await.unwrap_or_default();
     match status.as_u16() {
-        401 | 403 => bail!("认证失败（{status}），请检查 API Key"),
-        404 => bail!("接口或模型不存在（404），请检查地址与模型名"),
-        _ => bail!(
-            "服务返回 HTTP {status}：{}",
-            body.trim().chars().take(200).collect::<String>()
+        401 | 403 => bail!(
+            "{}",
+            crate::i18n::tf("llm.err_auth", &[("status", &status.to_string())])
         ),
+        404 => bail!("{}", crate::i18n::t("llm.err_not_found")),
+        _ => {
+            let detail: String = body.trim().chars().take(200).collect();
+            bail!(
+                "{}",
+                crate::i18n::tf(
+                    "asr.err_http_status_detail",
+                    &[("status", &status.to_string()), ("detail", &detail)]
+                )
+            );
+        }
     }
 }
 
@@ -267,14 +311,18 @@ pub async fn chat_with_tools(
     };
     let endpoint = validate_endpoint(ep_raw)?;
     if !p.key_optional && target.api_key.trim().is_empty() {
-        bail!("请先在「设置 → AI 编排模型」配置文本模型 API Key");
+        bail!("{}", crate::i18n::t("llm.err_configure_first"));
     }
     let model = if target.model.trim().is_empty() {
         p.default_model
     } else {
         target.model.trim()
     };
-    ensure!(!model.is_empty(), "请先配置文本模型名称");
+    ensure!(
+        !model.is_empty(),
+        "{}",
+        crate::i18n::t("llm.err_configure_model_first")
+    );
 
     let mut body = json!({
         "model": model,
@@ -305,7 +353,13 @@ pub async fn chat_with_tools(
     let resp = match req.send().await {
         Ok(r) => r,
         Err(err) => {
-            let msg = format!("请求大模型失败（{:.1}s）：{err}", started.elapsed().as_secs_f32());
+            let msg = crate::i18n::tf(
+                "llm.err_request_failed",
+                &[
+                    ("sec", &format!("{:.1}", started.elapsed().as_secs_f32())),
+                    ("err", &err.to_string()),
+                ],
+            );
             crate::diag_log::push("ERROR", &msg);
             bail!("{msg}");
         }
@@ -322,18 +376,20 @@ pub async fn chat_with_tools(
         ),
     );
     if !status.is_success() {
-        let err_msg = format!(
-            "大模型返回 HTTP {status}：{}",
-            raw_text.trim().chars().take(240).collect::<String>()
+        let detail: String = raw_text.trim().chars().take(240).collect();
+        let err_msg = crate::i18n::tf(
+            "llm.err_http",
+            &[("status", &status.to_string()), ("detail", &detail)],
         );
         crate::diag_log::push("ERROR", &err_msg);
         bail!("{err_msg}");
     }
-    let v: Value = serde_json::from_str(&raw_text).context("大模型返回内容不是有效 JSON")?;
+    let v: Value = serde_json::from_str(&raw_text)
+        .with_context(|| crate::i18n::t("llm.err_invalid_json").to_string())?;
     let msg = v
         .pointer("/choices/0/message")
         .cloned()
-        .context("大模型返回缺少 choices[0].message")?;
+        .with_context(|| crate::i18n::t("llm.err_missing_choices").to_string())?;
     let content = msg
         .get("content")
         .and_then(Value::as_str)
@@ -383,7 +439,12 @@ mod tests {
         for p in PROVIDERS {
             if !p.default_endpoint.is_empty() {
                 let u = validate_endpoint(p.default_endpoint).unwrap();
-                assert!(chat_completions_url(&u).unwrap().as_str().ends_with("/chat/completions"));
+                assert!(
+                    chat_completions_url(&u)
+                        .unwrap()
+                        .as_str()
+                        .ends_with("/chat/completions")
+                );
                 assert!(!p.default_model.is_empty());
             }
         }

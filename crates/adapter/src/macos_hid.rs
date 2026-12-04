@@ -226,7 +226,11 @@ pub fn get_feature_report(vid: u16, pid: u16, report_id: u8) -> Result<Vec<u8>> 
             &mut len,
         );
         if rc != K_IO_RETURN_SUCCESS {
-            bail!("IOHIDDeviceGetReport(0x{:02X}) failed: 0x{:08x}", report_id, rc);
+            bail!(
+                "IOHIDDeviceGetReport(0x{:02X}) failed: 0x{:08x}",
+                report_id,
+                rc
+            );
         }
         let n = (len as usize).min(buf.len());
         Ok(buf[..n].to_vec())
@@ -244,7 +248,11 @@ pub fn set_feature_report(vid: u16, pid: u16, report_id: u8, data: &[u8]) -> Res
             data.len() as CFIndex,
         );
         if rc != K_IO_RETURN_SUCCESS {
-            bail!("IOHIDDeviceSetReport(0x{:02X}) failed: 0x{:08x}", report_id, rc);
+            bail!(
+                "IOHIDDeviceSetReport(0x{:02X}) failed: 0x{:08x}",
+                report_id,
+                rc
+            );
         }
         Ok(())
     })

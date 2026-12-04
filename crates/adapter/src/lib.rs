@@ -624,14 +624,7 @@ impl RemoteConnection {
         Ok(())
     }
 
-    pub fn send_hid_mouse(
-        &self,
-        buttons: u8,
-        dx: i8,
-        dy: i8,
-        wheel: i8,
-        pan: i8,
-    ) -> Result<()> {
+    pub fn send_hid_mouse(&self, buttons: u8, dx: i8, dy: i8, wheel: i8, pan: i8) -> Result<()> {
         let args = [buttons, dx as u8, dy as u8, wheel as u8, pan as u8];
         let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_HID_MOUSE, &args);
         self.dev.write(&rep)?;

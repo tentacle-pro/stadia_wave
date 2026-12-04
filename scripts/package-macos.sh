@@ -74,7 +74,7 @@ env -u CARGO_BUILD_TARGET cargo build --release --locked --target-dir "$target_d
 
 mkdir -p "$destination"
 stage=$(mktemp -d "$destination/.package.XXXXXXXX")
-published_app="$destination/Wave Companion.app"
+published_app="$destination/StadiaWave companion.app"
 cleanup() {
     if [ -e "$stage/previous.app" ] && [ ! -e "$published_app" ]; then
         mv "$stage/previous.app" "$published_app" || {
@@ -86,7 +86,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-bundle="$stage/Wave Companion.app"
+bundle="$stage/StadiaWave companion.app"
 contents="$bundle/Contents"
 licenses="$contents/Resources/Licenses"
 mkdir -p "$contents/MacOS" "$licenses"

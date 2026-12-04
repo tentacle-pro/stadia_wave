@@ -29,6 +29,10 @@
 
 ## 3. 决策与变更日志
 
+- **2026-12-04**：
+  - 完成 `Wave Companion` 中英文双语界面与标准 i18n 架构：新增 [i18n.rs](../../apps/companion/src/i18n.rs) 与独立语言资源文件 [en.json](../../apps/companion/locales/en.json)、[zh-Hans.json](../../apps/companion/locales/zh-Hans.json)（通过 `key_parity_and_placeholders_match` 单测强校验词条与占位符一致性，后续扩展其他语种只需新增 `Locale` 枚举变体与对应 JSON 文件）；默认语言设为英文（`en`），并通过 `Storage` 持久化偏好。
+  - 在左侧主导航下方、「版本号 / 检查更新」上方增加 `EN / 中文` 切换控件，支持界面（导航、概览、插件与 AI 编排、按键映射、设置、关于、托盘菜单、语音浮窗、诊断日志抽屉、软件/固件更新弹窗、手柄刷写向导）以及各 ASR/LLM/网络/听写提示与报错信息的实时无重启切换。
+
 - **2026-12-01**：
   - 完成 **Stage-2_PoC-2（ESP32-S3 硬件 HID 键鼠 / 去 macOS 辅助功能权限）** 关键技术验证并正式合入（详见 [hardware-hid-poc.md](./hardware-hid-poc.md)）：固件 Remote 模式拆分为双 HID 接口隔离（Interface 0 纯 Vendor `0xFF00` + Interface 5 独立 `EP 0x84` 标准 Keyboard/Mouse，严守 5 IN 端点红线），`macos_hid.rs` 改为精准 VID/PID 匹配规避 `0xE00002E2`，`desktop.rs` 切为硬件键鼠转发与主轴锁定/均匀节拍滚轮；实测零辅助功能权限全链路通过，已移除概览页权限提示行、重写精简 [macos-permissions.md](../macos-permissions.md)，并重制满幅正方形 `StadiaWave.icns` 消除新版 macOS Dock 灰边，更新概览页长条形 Wasabi 配色适配器产品形象照。
   - 修复 macOS 打包许可证收集：当依赖升级到 `nsh-* 0.7.2`（上游 revision `0c29b5e`）与 `taffy 0.16.1`（revision `d0ab9cf`）后，这些 crate 不再自带许可证文件，`collect-macos-licenses.py` 因找不到文件而中止。已在 `scripts/macos-licenses/` 补充对应 revision 的上游 `LICENSE-APACHE` / `LICENSE` 并在 `sources.json` 按 revision 登记；后续随 stage 2.6 新增依赖又补齐了 `deku_derive 0.18.1`（deku `8b1f5af`）与 `esp-metadata-generated 0.5.3`（esp-hal `b70182e`）的 MIT/Apache 文本，并对发布包内无 LICENSE 的 `parse_int 0.9.0` 按 README 四选一许可登记 README + Cargo.toml + Apache 文本，`package-macos.sh` 的许可证收集阶段恢复通过。

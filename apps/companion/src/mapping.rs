@@ -40,7 +40,7 @@ impl Shortcut {
             "ArrowRight" => "→",
             "ArrowUp" => "↑",
             "ArrowDown" => "↓",
-            "Space" => "空格",
+            "Space" => crate::i18n::t("mapping.key_space"),
             "Enter" => "↩",
             "Escape" => "Esc",
             "Backspace" => "⌫",
@@ -76,17 +76,35 @@ pub enum Action {
 impl Action {
     pub fn label(&self) -> String {
         match self {
-            Self::None => "未映射".into(),
+            Self::None => crate::i18n::t("mapping.label.none").into(),
             Self::Shortcut(s) => s.label(),
-            Self::Hold(s) => format!("保持 {}", s.label()),
-            Self::AppSwitcher => "按住切换应用".into(),
-            Self::MouseHold => "保持鼠标左键".into(),
-            Self::RightMouseHold => "保持鼠标右键".into(),
-            Self::Pointer => "移动指针".into(),
-            Self::Scroll => "滚动".into(),
-            Self::Faster => "指针与滚动加速".into(),
-            Self::Slower => "指针与滚轮减速，方便精细控制".into(),
+            Self::Hold(s) => crate::i18n::tf("mapping.label.hold", &[("key", &s.label())]),
+            Self::AppSwitcher => crate::i18n::t("mapping.label.app_switcher").into(),
+            Self::MouseHold => crate::i18n::t("mapping.label.mouse_left").into(),
+            Self::RightMouseHold => crate::i18n::t("mapping.label.mouse_right").into(),
+            Self::Pointer => crate::i18n::t("mapping.label.pointer").into(),
+            Self::Scroll => crate::i18n::t("mapping.label.scroll").into(),
+            Self::Faster => crate::i18n::t("mapping.label.faster").into(),
+            Self::Slower => crate::i18n::t("mapping.label.slower").into(),
         }
+    }
+}
+
+pub fn input_label(id: &str) -> &'static str {
+    match id {
+        "left_stick" => crate::i18n::t("mapping.input.left_stick"),
+        "right_stick" => crate::i18n::t("mapping.input.right_stick"),
+        "l3" => crate::i18n::t("mapping.input.l3"),
+        "r3" => crate::i18n::t("mapping.input.r3"),
+        "dpad_left" => crate::i18n::t("mapping.input.dpad_left"),
+        "dpad_right" => crate::i18n::t("mapping.input.dpad_right"),
+        "dpad_up" => crate::i18n::t("mapping.input.dpad_up"),
+        "dpad_down" => crate::i18n::t("mapping.input.dpad_down"),
+        _ => INPUTS
+            .iter()
+            .find(|(k, _)| *k == id)
+            .map(|(_, label)| *label)
+            .unwrap_or_else(|| crate::i18n::t("mapping.input_fallback")),
     }
 }
 
@@ -149,17 +167,31 @@ impl Default for Config {
             ("l2", Action::Faster),
             ("r2", Action::Slower),
             (
+                "dpad_up",
+                Action::Shortcut(Shortcut {
+                    key: "ArrowUp".into(),
+                    modifiers: vec![],
+                }),
+            ),
+            (
+                "dpad_down",
+                Action::Shortcut(Shortcut {
+                    key: "ArrowDown".into(),
+                    modifiers: vec![],
+                }),
+            ),
+            (
                 "dpad_left",
                 Action::Shortcut(Shortcut {
                     key: "ArrowLeft".into(),
-                    modifiers: vec!["ctrl".into()],
+                    modifiers: vec![],
                 }),
             ),
             (
                 "dpad_right",
                 Action::Shortcut(Shortcut {
                     key: "ArrowRight".into(),
-                    modifiers: vec!["ctrl".into()],
+                    modifiers: vec![],
                 }),
             ),
         ] {
@@ -193,13 +225,16 @@ pub fn load() -> (Config, String) {
             Ok(config) => (config, String::new()),
             Err(error) => (
                 Config::default(),
-                format!("映射配置读取失败，已载入默认预设。保存后替换原配置。{error}"),
+                crate::i18n::tf("mapping.err_load_corrupt", &[("err", &error.to_string())]),
             ),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             (Config::default(), String::new())
         }
-        Err(error) => (Config::default(), format!("无法读取映射配置。{error}")),
+        Err(error) => (
+            Config::default(),
+            crate::i18n::tf("mapping.err_load", &[("err", &error.to_string())]),
+        ),
     }
 }
 fn upgrade(config: &mut Config) {
@@ -214,45 +249,90 @@ fn upgrade(config: &mut Config) {
     old_bindings.insert("r1".into(), Action::MouseHold);
     // Upgrade the previous preset as a whole. Custom mappings retain their
     // existing actions, and can opt into the new layout with Restore preset.
-    if config.bindings == old_bindings {
+    let mut legacy_ctrl_dpad = defaults.bindings.clone();
+    legacy_ctrl_dpad.remove("dpad_up");
+    legacy_ctrl_dpad.remove("dpad_down");
+    legacy_ctrl_dpad.insert(
+        "dpad_left".into(),
+        Action::Shortcut(Shortcut {
+            key: "ArrowLeft".into(),
+            modifiers: vec!["ctrl".into()],
+        }),
+    );
+    legacy_ctrl_dpad.insert(
+        "dpad_right".into(),
+        Action::Shortcut(Shortcut {
+            key: "ArrowRight".into(),
+            modifiers: vec!["ctrl".into()],
+        }),
+    );
+    if config.bindings == old_bindings || config.bindings == legacy_ctrl_dpad {
         config.bindings = defaults.bindings;
     }
     config.version = 2;
 }
 
 fn validate(config: &Config) -> Result<()> {
-    ensure!(config.version == 2, "不支持的映射配置版本");
+    ensure!(
+        config.version == 2,
+        "{}",
+        crate::i18n::t("mapping.err_version")
+    );
     ensure!(
         config.deadzone.is_finite() && (0.05..=0.5).contains(&config.deadzone),
-        "死区应在 0.05 到 0.5 之间"
+        "{}",
+        crate::i18n::t("mapping.err_deadzone")
     );
     ensure!(
         config.speed.is_finite() && (100.0..=3000.0).contains(&config.speed),
-        "指针速度应在 100 到 3000 之间"
+        "{}",
+        crate::i18n::t("mapping.err_speed")
     );
     ensure!(
         config.scroll_speed.is_finite() && (50.0..=2000.0).contains(&config.scroll_speed),
-        "滚动速度应在 50 到 2000 之间"
+        "{}",
+        crate::i18n::t("mapping.err_scroll_speed")
     );
     for (input, action) in &config.bindings {
-        ensure!(INPUTS.iter().any(|(id, _)| id == input), "未知手柄输入");
+        ensure!(
+            INPUTS.iter().any(|(id, _)| id == input),
+            "{}",
+            crate::i18n::t("mapping.err_unknown_input")
+        );
         match action {
             Action::Shortcut(s) | Action::Hold(s) => {
-                ensure!(key_code(&s.key).is_some(), "不支持的键盘按键 {}", s.key);
+                ensure!(
+                    key_code(&s.key).is_some(),
+                    "{}",
+                    crate::i18n::tf("mapping.err_unsupported_key", &[("key", &s.key)])
+                );
                 ensure!(
                     s.modifiers
                         .iter()
                         .all(|m| ["cmd", "ctrl", "alt", "shift"].contains(&m.as_str())),
-                    "无效修饰键"
+                    "{}",
+                    crate::i18n::t("mapping.err_invalid_mod")
                 );
             }
             Action::Pointer | Action::Scroll => {
-                ensure!(input.ends_with("_stick"), "此动作需要摇杆")
+                ensure!(
+                    input.ends_with("_stick"),
+                    "{}",
+                    crate::i18n::t("mapping.err_need_stick")
+                )
             }
             Action::Faster | Action::Slower => {
-                ensure!(input == "l2" || input == "r2", "此动作需要扳机")
+                ensure!(
+                    input == "l2" || input == "r2",
+                    "{}",
+                    crate::i18n::t("mapping.err_need_trigger")
+                )
             }
-            _ => ensure!(!input.ends_with("_stick"), "请选择摇杆动作"),
+            _ => ensure!(
+                !input.ends_with("_stick"),
+                "{}",
+                crate::i18n::t("mapping.err_choose_stick_action")
+            ),
         }
     }
     Ok(())
@@ -269,6 +349,14 @@ pub fn save(config: Config) -> Result<()> {
     log::info!("MAPPING configuration saved, enabled={}", config.enabled);
     engine.config = config;
     Ok(())
+}
+
+pub fn app_switcher_modifier_code_for(os: &str) -> u16 {
+    if os.eq_ignore_ascii_case("macos") {
+        55 // Left Command / GUI
+    } else {
+        58 // Left Alt (Windows & Linux)
+    }
 }
 
 pub fn key_code(key: &str) -> Option<u16> {
@@ -484,7 +572,10 @@ impl Engine {
             behaviors: Runtime::new(key_code),
             behavior_paths: BTreeMap::new(),
             behavior_notice: String::new(),
-            frame: Frame::default(),
+            frame: Frame {
+                os: std::env::consts::OS.to_owned(),
+                ..Frame::default()
+            },
             blocked: BTreeSet::new(),
             epoch: Instant::now(),
             frontmost_app: String::new(),
@@ -536,7 +627,9 @@ impl Engine {
                 Output::OpenUrl { url } => {
                     std::thread::spawn(move || {
                         #[cfg(target_os = "macos")]
-                        let _ = std::process::Command::new("/usr/bin/open").arg(&url).status();
+                        let _ = std::process::Command::new("/usr/bin/open")
+                            .arg(&url)
+                            .status();
                         #[cfg(target_os = "windows")]
                         let _ = std::process::Command::new("cmd")
                             .args(["/C", "start", "", &url])
@@ -553,7 +646,9 @@ impl Engine {
                     name,
                     payload,
                 } => {
-                    log::info!("Behavior intent emitted: owner={owner} name={name} payload={payload}");
+                    log::info!(
+                        "Behavior intent emitted: owner={owner} name={name} payload={payload}"
+                    );
                 }
             }
         }
@@ -623,7 +718,7 @@ impl Engine {
             }
         }
         if self.switcher.is_some() && !self.cancelled {
-            keys.insert(55);
+            keys.insert(app_switcher_modifier_code_for(std::env::consts::OS));
         }
         self.sync_keys(keys);
         self.behaviors.broker().set_mouse(LEGACY, mouse);
@@ -834,11 +929,10 @@ pub fn reload_behaviors() -> Result<()> {
 }
 pub fn enable_behavior(id: &str, enabled: bool) -> Result<()> {
     let mut engine = engine().lock().unwrap();
-    let previous = engine
-        .behaviors
-        .definition(id)
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("找不到行为"))?;
+    let previous =
+        engine.behaviors.definition(id).cloned().ok_or_else(|| {
+            anyhow::anyhow!("{}", crate::i18n::t("mapping.err_behavior_not_found"))
+        })?;
     engine.blocked.extend(previous.inputs.iter().cloned());
     // Stop first, including when the file can no longer be persisted.
     if !enabled {
@@ -848,7 +942,11 @@ pub fn enable_behavior(id: &str, enabled: bool) -> Result<()> {
     let path = engine.behavior_paths[id].clone();
     let result = (|| -> Result<()> {
         let current: wave_behavior::Definition = serde_json::from_slice(&std::fs::read(&path)?)?;
-        ensure!(current == previous, "行为文件已修改，请先重新加载");
+        ensure!(
+            current == previous,
+            "{}",
+            crate::i18n::t("mapping.err_behavior_modified")
+        );
         let mut next = previous;
         next.enabled = enabled;
         crate::behaviors::write(&path, &next)
@@ -857,9 +955,9 @@ pub fn enable_behavior(id: &str, enabled: bool) -> Result<()> {
         return Err(anyhow::anyhow!(
             "{}：{error}",
             if enabled {
-                "无法启用行为"
+                crate::i18n::t("mapping.err_enable_behavior")
             } else {
-                "行为已停用，但无法保存"
+                crate::i18n::t("mapping.err_disable_save")
             }
         ));
     }
@@ -928,10 +1026,13 @@ pub fn install_and_save_behavior(definition: Definition) -> Result<Vec<Conflict>
 pub fn rename_behavior(id: &str, new_name: &str) -> Result<()> {
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("插件名称不能为空");
+        anyhow::bail!("{}", crate::i18n::t("mapping.err_empty_plugin_name"));
     }
     let Some(mut def) = behavior_definition(id) else {
-        anyhow::bail!("未找到插件 {id}");
+        anyhow::bail!(
+            "{}",
+            crate::i18n::tf("mapping.err_plugin_not_found", &[("id", id)])
+        );
     };
     def.name = trimmed.to_owned();
     let _ = install_and_save_behavior(def)?;
@@ -1278,11 +1379,22 @@ mod tests {
                 1
             )
         });
+        let expected_mod = app_switcher_modifier_code_for(std::env::consts::OS);
         engine.input(&["l1".into()], true, true);
         output::KEYS.with_borrow(|events| {
             assert!(events.iter().any(|(key, down, _)| *key == 53 && *down));
-            assert!(events.iter().any(|(key, down, _)| *key == 55 && !down));
+            assert!(
+                events
+                    .iter()
+                    .any(|(key, down, _)| *key == expected_mod && !down)
+            );
         });
+    }
+    #[test]
+    fn app_switcher_modifier_adapts_to_desktop_os() {
+        assert_eq!(app_switcher_modifier_code_for("macos"), 55);
+        assert_eq!(app_switcher_modifier_code_for("windows"), 58);
+        assert_eq!(app_switcher_modifier_code_for("linux"), 58);
     }
     #[test]
     fn precision_trigger_overrides_acceleration() {

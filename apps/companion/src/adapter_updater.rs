@@ -141,8 +141,8 @@ struct FirmwareManifestPart {
 }
 
 pub fn parse_firmware_releases_json(json_str: &str) -> Result<Option<FirmwareRelease>> {
-    let releases: Vec<GithubReleaseDto> =
-        serde_json::from_str(json_str).context("解析 GitHub Releases 响应失败")?;
+    let releases: Vec<GithubReleaseDto> = serde_json::from_str(json_str)
+        .with_context(|| crate::i18n::t("app_update.err_parse_releases").to_string())?;
     let mut best: Option<(semver::Version, FirmwareRelease)> = None;
 
     for rel in releases {
@@ -176,7 +176,7 @@ pub fn parse_firmware_releases_json(json_str: &str) -> Result<Option<FirmwareRel
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("本次版本未附带详细更新说明。")
+            .unwrap_or_else(|| crate::i18n::t("app_update.no_notes"))
             .to_string();
 
         let candidate = FirmwareRelease {
@@ -210,11 +210,13 @@ fn parse_hex_offset(raw: &str) -> Result<u32> {
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
     {
-        u32::from_str_radix(hex, 16).with_context(|| format!("无效的十六进制偏移：{raw}"))
+        u32::from_str_radix(hex, 16).with_context(|| {
+            crate::i18n::tf("adapter_update.err_invalid_hex_offset", &[("raw", raw)])
+        })
     } else {
-        trimmed
-            .parse::<u32>()
-            .with_context(|| format!("无效的分区偏移：{raw}"))
+        trimmed.parse::<u32>().with_context(|| {
+            crate::i18n::tf("adapter_update.err_invalid_part_offset", &[("raw", raw)])
+        })
     }
 }
 
@@ -275,14 +277,14 @@ fn build_http_client() -> Result<reqwest::Client> {
         .user_agent("StadiaWave-Companion")
         .timeout(Duration::from_secs(20))
         .build()
-        .context("创建 HTTP 客户端失败")
+        .with_context(|| crate::i18n::t("app_update.err_http_client").to_string())
 }
 
 fn fetch_latest_firmware_release() -> Result<Option<FirmwareRelease>> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .context("创建异步运行时失败")?;
+        .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
     rt.block_on(async {
         let client = build_http_client()?;
         let resp = client
@@ -290,14 +292,20 @@ fn fetch_latest_firmware_release() -> Result<Option<FirmwareRelease>> {
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .context("请求 GitHub Releases API 失败")?;
+            .with_context(|| crate::i18n::t("app_update.err_request_api").to_string())?;
         if !resp.status().is_success() {
-            bail!("GitHub API 返回状态 {}", resp.status());
+            bail!(
+                "{}",
+                crate::i18n::tf(
+                    "app_update.err_api_status",
+                    &[("status", &resp.status().to_string())]
+                )
+            );
         }
         let body = resp
             .text()
             .await
-            .context("读取 GitHub Releases 响应失败")?;
+            .with_context(|| crate::i18n::t("app_update.err_read_response").to_string())?;
         parse_firmware_releases_json(&body)
     })
 }
@@ -314,7 +322,10 @@ pub fn start_flash_update(
         }
         s.stage = FlashStage::Downloading;
         s.progress = 0.02;
-        s.status_text = format!("正在下载固件 v{} 清单与镜像…", release.version);
+        s.status_text = crate::i18n::tf(
+            "adapter_update.status_downloading_manifest",
+            &[("ver", &release.version.to_string())],
+        );
     }
 
     std::thread::Builder::new()
@@ -325,7 +336,8 @@ pub fn start_flash_update(
                 log::error!("刷写 ESP32-S3 固件失败: {msg}");
                 let mut s = shared.lock().unwrap();
                 s.stage = FlashStage::Failed(msg.clone());
-                s.status_text = format!("升级失败：{msg}");
+                s.status_text =
+                    crate::i18n::tf("adapter_update.err_upgrade_failed", &[("msg", &msg)]);
             }
         })
         .ok();
@@ -351,7 +363,7 @@ fn run_flash_pipeline(
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .context("创建异步运行时失败")?;
+        .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
     let client = build_http_client()?;
 
     // 1. Download & parse manifest.json
@@ -360,27 +372,38 @@ fn run_flash_pipeline(
             .get(&release.manifest_url)
             .send()
             .await
-            .context("下载 manifest.json 失败")?
+            .with_context(|| crate::i18n::t("adapter_update.err_download_manifest").to_string())?
             .error_for_status()
-            .context("manifest.json HTTP 状态异常")?
+            .with_context(|| crate::i18n::t("adapter_update.err_manifest_status").to_string())?
             .text()
             .await
-            .context("读取 manifest.json 失败")
+            .with_context(|| crate::i18n::t("adapter_update.err_read_manifest").to_string())
     })?;
-    let manifest: FirmwareManifest =
-        serde_json::from_str(&manifest_text).context("解析 manifest.json 失败")?;
+    let manifest: FirmwareManifest = serde_json::from_str(&manifest_text)
+        .with_context(|| crate::i18n::t("adapter_update.err_parse_manifest").to_string())?;
     if !manifest.version.is_empty() && manifest.version != release.version {
         bail!(
-            "manifest 版本不匹配：期望 {}，实际 {}",
-            release.version,
-            manifest.version
+            "{}",
+            crate::i18n::tf(
+                "adapter_update.err_manifest_ver",
+                &[
+                    ("expected", &release.version),
+                    ("actual", &manifest.version)
+                ]
+            )
         );
     }
     if !manifest.chip.is_empty() && manifest.chip != "esp32s3" {
-        bail!("固件目标芯片不匹配：{}", manifest.chip);
+        bail!(
+            "{}",
+            crate::i18n::tf(
+                "adapter_update.err_chip_mismatch",
+                &[("chip", &manifest.chip)]
+            )
+        );
     }
     if manifest.parts.is_empty() {
-        bail!("manifest.json 未包含任何固件分区");
+        bail!("{}", crate::i18n::t("adapter_update.err_no_parts"));
     }
 
     // 2. Download & SHA-256 verify each binary part (never touching NVS 0x9000)
@@ -389,46 +412,69 @@ fn run_flash_pipeline(
     for (idx, part) in manifest.parts.iter().enumerate() {
         let offset = parse_hex_offset(&part.offset)?;
         if offset == 0x9000 {
-            bail!("安全拦截：拒绝覆盖 NVS 配置分区 (0x9000)");
+            bail!("{}", crate::i18n::t("adapter_update.err_nvs_blocked"));
         }
         let Some(url) = release.asset_urls.get(&part.path) else {
-            bail!("Release 中缺少文件 {}", part.path);
+            bail!(
+                "{}",
+                crate::i18n::tf("adapter_update.err_missing_file", &[("path", &part.path)])
+            );
         };
         set_flash_status(
             shared,
             FlashStage::Downloading,
             0.05 + 0.25 * (idx as f32 / total_parts as f32),
-            format!("正在下载并校验 {}…", part.path),
+            crate::i18n::tf(
+                "adapter_update.status_downloading_part",
+                &[("path", &part.path)],
+            ),
         );
-        let bytes = rt.block_on(async {
-            client
-                .get(url)
-                .send()
-                .await
-                .with_context(|| format!("下载 {} 失败", part.path))?
-                .error_for_status()
-                .with_context(|| format!("{} HTTP 状态异常", part.path))?
-                .bytes()
-                .await
-                .with_context(|| format!("读取 {} 失败", part.path))
-        })?
-        .to_vec();
+        let bytes = rt
+            .block_on(async {
+                client
+                    .get(url)
+                    .send()
+                    .await
+                    .with_context(|| {
+                        crate::i18n::tf("adapter_update.err_download_part", &[("path", &part.path)])
+                    })?
+                    .error_for_status()
+                    .with_context(|| {
+                        crate::i18n::tf("adapter_update.err_part_status", &[("path", &part.path)])
+                    })?
+                    .bytes()
+                    .await
+                    .with_context(|| {
+                        crate::i18n::tf("adapter_update.err_read_part", &[("path", &part.path)])
+                    })
+            })?
+            .to_vec();
 
         if bytes.len() != part.size {
             bail!(
-                "{} 大小校验失败：期望 {} 字节，实际 {} 字节",
-                part.path,
-                part.size,
-                bytes.len()
+                "{}",
+                crate::i18n::tf(
+                    "adapter_update.err_part_size",
+                    &[
+                        ("path", &part.path),
+                        ("expected", &part.size.to_string()),
+                        ("actual", &bytes.len().to_string())
+                    ]
+                )
             );
         }
         let actual_sha = hex::encode(Sha256::digest(&bytes));
         if !actual_sha.eq_ignore_ascii_case(&part.sha256) {
             bail!(
-                "{} SHA-256 校验失败：期望 {}，实际 {}",
-                part.path,
-                part.sha256,
-                actual_sha
+                "{}",
+                crate::i18n::tf(
+                    "adapter_update.err_part_sha256",
+                    &[
+                        ("path", &part.path),
+                        ("expected", &part.sha256),
+                        ("actual", &actual_sha)
+                    ]
+                )
             );
         }
         downloaded.push((offset, bytes));
@@ -439,7 +485,7 @@ fn run_flash_pipeline(
         shared,
         FlashStage::EnteringBootloader,
         0.34,
-        "正在发送指令让适配器进入 USB 下载模式…",
+        crate::i18n::t("adapter_update.status_enter_bootloader"),
     );
     let _ = cmd_tx.send(Command::EnterBootloader);
     std::thread::sleep(Duration::from_millis(600));
@@ -449,7 +495,7 @@ fn run_flash_pipeline(
         shared,
         FlashStage::WaitingPort,
         0.38,
-        "正在等待 ESP32-S3 下载串口重枚举…",
+        crate::i18n::t("adapter_update.status_wait_port"),
     );
     let (port_name, usb_info) = wait_for_esp32_port(Duration::from_secs(12))?;
 
@@ -458,13 +504,18 @@ fn run_flash_pipeline(
         shared,
         FlashStage::Flashing,
         0.42,
-        format!("已连接串口 {port_name}，正在写入固件（保留 NVS 配置）…"),
+        crate::i18n::tf(
+            "adapter_update.status_connected_port",
+            &[("port", &port_name)],
+        ),
     );
 
     let serial = serialport::new(&port_name, 115_200)
         .timeout(Duration::from_secs(3))
         .open_native()
-        .with_context(|| format!("打开串口 {port_name} 失败"))?;
+        .with_context(|| {
+            crate::i18n::tf("adapter_update.err_open_port", &[("port", &port_name)])
+        })?;
 
     let before_reset = if usb_info.vid == 0x303A && usb_info.pid != 0x1001 {
         ResetBeforeOperation::NoResetNoSync
@@ -487,7 +538,15 @@ fn run_flash_pipeline(
         Some(Chip::Esp32s3),
         Some(460_800),
     )
-    .map_err(|e| anyhow::anyhow!("连接 ESP32-S3 Bootloader 失败：{e}"))?;
+    .map_err(|e| {
+        anyhow::anyhow!(
+            "{}",
+            crate::i18n::tf(
+                "adapter_update.err_connect_bootloader",
+                &[("err", &e.to_string())]
+            )
+        )
+    })?;
 
     let segments: Vec<Segment<'_>> = downloaded
         .iter()
@@ -504,10 +563,15 @@ fn run_flash_pipeline(
 
     flasher
         .write_bins_to_flash(&segments, &mut cb)
-        .map_err(|e| anyhow::anyhow!("写入 Flash 失败：{e}"))?;
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "{}",
+                crate::i18n::tf("adapter_update.err_write_flash", &[("err", &e.to_string())])
+            )
+        })?;
 
     let keep_note = if manifest.preserve_nvs {
-        "已完整保留现有配网配置，"
+        crate::i18n::t("adapter_update.keep_note")
     } else {
         ""
     };
@@ -515,9 +579,9 @@ fn run_flash_pipeline(
         shared,
         FlashStage::Done,
         1.0,
-        format!(
-            "固件 v{} 刷机成功！{keep_note}请重新插拔接收器（或按一次 RESET 按钮）以重启进入新固件。",
-            release.version
+        crate::i18n::tf(
+            "adapter_update.status_flash_done",
+            &[("ver", &release.version), ("keep_note", keep_note)],
         ),
     );
     Ok(())
@@ -538,7 +602,13 @@ impl ProgressCallbacks for UiProgress {
             &self.shared,
             FlashStage::Flashing,
             pct,
-            format!("正在写入分区 0x{addr:X}（{total} 字节）…"),
+            crate::i18n::tf(
+                "adapter_update.status_writing_part",
+                &[
+                    ("addr", &format!("{addr:X}")),
+                    ("total", &total.to_string()),
+                ],
+            ),
         );
     }
 
@@ -548,7 +618,10 @@ impl ProgressCallbacks for UiProgress {
         let pct = 0.45 + 0.50 * ratio;
         let mut s = self.shared.lock().unwrap();
         s.progress = pct.clamp(0.0, 0.96);
-        s.status_text = format!("正在刷写固件… {}%", (ratio * 100.0).round() as u32);
+        s.status_text = crate::i18n::tf(
+            "adapter_update.status_flashing_pct",
+            &[("pct", &((ratio * 100.0).round() as u32).to_string())],
+        );
     }
 
     fn verifying(&mut self) {
@@ -556,7 +629,7 @@ impl ProgressCallbacks for UiProgress {
             &self.shared,
             FlashStage::Flashing,
             0.97,
-            "正在校验 Flash 写入结果…",
+            crate::i18n::t("adapter_update.status_verifying"),
         );
     }
 
@@ -572,9 +645,7 @@ fn wait_for_esp32_port(timeout: Duration) -> Result<(String, UsbPortInfo)> {
             return Ok(found);
         }
         if Instant::now() >= deadline {
-            bail!(
-                "等待 ESP32-S3 下载串口超时。若仅连接 USB-OTG 口且未自动重枚举，请按住开发板 BOOT 键再短按 RST 后重试"
-            );
+            bail!("{}", crate::i18n::t("adapter_update.err_port_timeout"));
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -594,7 +665,7 @@ fn find_esp32_serial_port() -> Option<(String, UsbPortInfo)> {
             continue;
         }
         let priority = match info.vid {
-            0x303A => 0,                  // Espressif native USB-Serial/JTAG or ROM Download
+            0x303A => 0,                   // Espressif native USB-Serial/JTAG or ROM Download
             0x1A86 | 0x10C4 | 0x0403 => 1, // CH343/CH340, CP210x, FTDI UART bridges
             _ => continue,
         };

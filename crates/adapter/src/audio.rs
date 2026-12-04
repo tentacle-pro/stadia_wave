@@ -130,9 +130,8 @@ impl ActiveRecording {
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
 
-        let samples: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(
-            (source_rate as usize) * 8,
-        )));
+        let samples: Arc<Mutex<Vec<f32>>> =
+            Arc::new(Mutex::new(Vec::with_capacity((source_rate as usize) * 8)));
         let max_samples = (source_rate as f64 * MAX_RECORDING_SECS) as usize;
         let buf = samples.clone();
         let mut streamer = on_pcm.map(|cb| LivePcmStreamer::new(source_rate, cb));

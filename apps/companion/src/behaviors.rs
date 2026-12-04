@@ -41,7 +41,8 @@ pub fn scan() -> Result<Plan> {
         plan.files.insert(path.clone());
         count += 1;
         if count > 32 {
-            plan.errors.push("每次最多加载 32 个行为文件。".into());
+            plan.errors
+                .push(crate::i18n::t("behaviors.err_max_files").into());
             continue;
         }
         let result = (|| -> Result<()> {
@@ -83,8 +84,21 @@ pub fn write(path: &Path, definition: &Definition) -> Result<()> {
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    result.context("无法保存行为定义")
+    result.with_context(|| crate::i18n::t("behaviors.err_save").to_string())
 }
+/// Remove legacy bundled example plugins (`mouse-buttons.json` & `app-switcher.json`)
+/// from the user's behavior directory when migrating cleanly without default plugins.
+pub fn remove_default_examples() {
+    let dir = directory();
+    for name in ["mouse-buttons.json", "app-switcher.json"] {
+        match std::fs::remove_file(dir.join(name)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => log::warn!("Failed to remove legacy example {name}: {err}"),
+        }
+    }
+}
+
 pub fn install_examples() -> Result<()> {
     std::fs::create_dir_all(directory())?;
     for (name, source) in [
@@ -109,7 +123,16 @@ pub fn install_examples() -> Result<()> {
                 file.write_all(source.as_bytes())?;
                 file.sync_all()?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Auto-upgrade legacy app-switcher.json if it still hardcodes `"cmd"` without `event.os`
+                if name == "app-switcher.json"
+                    && let Ok(existing) = std::fs::read_to_string(&path)
+                    && existing.contains("key: \\\"cmd\\\"")
+                    && !existing.contains("event.os")
+                {
+                    let _ = std::fs::write(&path, source.as_bytes());
+                }
+            }
             Err(error) => return Err(error.into()),
         }
     }

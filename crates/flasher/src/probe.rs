@@ -156,11 +156,7 @@ pub fn verify_oem_controller() -> Result<VerifyReport> {
         .context("读取 Stadia 手柄 USB 配置描述符失败")?;
     let vendor_iface_num = cfg
         .interfaces()
-        .find(|iface| {
-            iface
-                .alt_settings()
-                .any(|alt| alt.class() == 0xFF)
-        })
+        .find(|iface| iface.alt_settings().any(|alt| alt.class() == 0xFF))
         .map(|iface| iface.interface_number())
         .context("未在 Stadia 手柄中找到 Vendor-Specific Verify 接口（Class 0xFF）")?;
 
@@ -248,11 +244,26 @@ mod tests {
     fn serial_prefix_safety_gates_match_official_flasher() {
         assert!(classify_serial("9101000001").is_err());
         assert!(classify_serial("9412000001").is_err());
-        assert_eq!(classify_serial("9501000001").unwrap(), HardwareRevision::Dvt);
-        assert_eq!(classify_serial("9701000001").unwrap(), HardwareRevision::Dvt);
-        assert_eq!(classify_serial("9808000001").unwrap(), HardwareRevision::Dvt);
-        assert_eq!(classify_serial("9809000001").unwrap(), HardwareRevision::Pvt);
-        assert_eq!(classify_serial("9910000001").unwrap(), HardwareRevision::Pvt);
+        assert_eq!(
+            classify_serial("9501000001").unwrap(),
+            HardwareRevision::Dvt
+        );
+        assert_eq!(
+            classify_serial("9701000001").unwrap(),
+            HardwareRevision::Dvt
+        );
+        assert_eq!(
+            classify_serial("9808000001").unwrap(),
+            HardwareRevision::Dvt
+        );
+        assert_eq!(
+            classify_serial("9809000001").unwrap(),
+            HardwareRevision::Pvt
+        );
+        assert_eq!(
+            classify_serial("9910000001").unwrap(),
+            HardwareRevision::Pvt
+        );
     }
 
     #[test]
@@ -270,7 +281,10 @@ mod tests {
             battery_percent: Some(80),
         };
         assert!(dvt.check_allowed(FirmwareTarget::WifiGotham282115).is_err());
-        assert!(dvt.check_allowed(FirmwareTarget::BluetoothBruce337784).is_ok());
+        assert!(
+            dvt.check_allowed(FirmwareTarget::BluetoothBruce337784)
+                .is_ok()
+        );
 
         let low_batt = VerifyReport {
             serial_number: "9910000001".into(),
@@ -279,6 +293,10 @@ mod tests {
             mode: FirmwareMode::BluetoothBruce,
             battery_percent: Some(8),
         };
-        assert!(low_batt.check_allowed(FirmwareTarget::WifiGotham282115).is_err());
+        assert!(
+            low_batt
+                .check_allowed(FirmwareTarget::WifiGotham282115)
+                .is_err()
+        );
     }
 }

@@ -1,5 +1,7 @@
 use crate::{
-    diag_log, llm,
+    diag_log,
+    i18n::{self, Locale},
+    llm,
     mapping::{self, Action, Config, Shortcut},
     network::ViewState,
     orchestrator::{self, ChatMessage, ChatRole},
@@ -68,37 +70,59 @@ fn controller_uri() -> String {
     )
 }
 
-fn button_guide(id: &str) -> (&'static str, &'static str, &'static str) {
-    match id {
+fn button_guide(locale: Locale, id: &str) -> (&'static str, &'static str, &'static str) {
+    let (name_k, layer_k, desc_k) = match id {
         "stadia" => (
-            "Stadia 键 (中央 S 标)",
-            "Layer 0 保留",
-            "独立短按唤起本窗口；所有长按及组合键保留给手柄固件",
+            "plugins.key.stadia_name",
+            "plugins.key.stadia_layer",
+            "plugins.key.stadia_desc",
         ),
         "assistant" => (
-            "Assistant 键 (左下语音标)",
-            "Layer 0 保留",
-            "长按语音输入 PTT；松手后按 A 粘贴 / B 丢弃",
+            "plugins.key.assistant_name",
+            "plugins.key.assistant_layer",
+            "plugins.key.assistant_desc",
         ),
-        "options" => ("Options 键 (左上 •••)", "Layer 1/2", "左上角三点键；刷机时也作引导键"),
-        "menu" => ("Menu 键 (右上 ☰)", "Layer 1/2", "右上角三横菜单键"),
-        "capture" => ("Capture 键 (右下截屏)", "Layer 1/2", "右下角方形截屏键"),
-        "l1" => ("L1 左肩键", "Layer 1/2", "左上方肩键"),
-        "r1" => ("R1 右肩键", "Layer 1/2", "右上方肩键"),
-        "l2" => ("L2 左扳机", "Layer 1/2", "左侧线性扳机"),
-        "r2" => ("R2 右扳机", "Layer 1/2", "右侧线性扳机"),
-        "dpad_up" => ("十字键 ↑", "Layer 1/2", "方向键上"),
-        "dpad_down" => ("十字键 ↓", "Layer 1/2", "方向键下"),
-        "dpad_left" => ("十字键 ←", "Layer 1/2", "方向键左"),
-        "dpad_right" => ("十字键 →", "Layer 1/2", "方向键右"),
-        "a" => ("A 键 (下)", "Layer 1/2", "右侧下方动作键（PTT 模式下为粘贴）"),
-        "b" => ("B 键 (右)", "Layer 1/2", "右侧右方动作键（PTT 模式下为丢弃）"),
-        "x" => ("X 键 (左)", "Layer 1/2", "右侧左方动作键"),
-        "y" => ("Y 键 (上)", "Layer 1/2", "右侧上方动作键"),
-        "left_stick" => ("左摇杆 (L3)", "Layer 1/2", "推动移动光标；按下为 L3"),
-        "right_stick" => ("右摇杆 (R3)", "Layer 1/2", "推动页面滚动；按下为 R3"),
-        _ => ("按键", "Layer 1/2", "点击手柄图标或直接按下实体按键查看位置"),
-    }
+        "options" => ("plugins.key.options_name", "", "plugins.key.options_desc"),
+        "menu" => ("plugins.key.menu_name", "", "plugins.key.menu_desc"),
+        "capture" => ("plugins.key.capture_name", "", "plugins.key.capture_desc"),
+        "l1" => ("plugins.key.l1_name", "", "plugins.key.l1_desc"),
+        "r1" => ("plugins.key.r1_name", "", "plugins.key.r1_desc"),
+        "l2" => ("plugins.key.l2_name", "", "plugins.key.l2_desc"),
+        "r2" => ("plugins.key.r2_name", "", "plugins.key.r2_desc"),
+        "dpad_up" => ("plugins.key.dpad_up_name", "", "plugins.key.dpad_up_desc"),
+        "dpad_down" => (
+            "plugins.key.dpad_down_name",
+            "",
+            "plugins.key.dpad_down_desc",
+        ),
+        "dpad_left" => (
+            "plugins.key.dpad_left_name",
+            "",
+            "plugins.key.dpad_left_desc",
+        ),
+        "dpad_right" => (
+            "plugins.key.dpad_right_name",
+            "",
+            "plugins.key.dpad_right_desc",
+        ),
+        "a" => ("plugins.key.a_name", "", "plugins.key.a_desc"),
+        "b" => ("plugins.key.b_name", "", "plugins.key.b_desc"),
+        "x" => ("plugins.key.x_name", "", "plugins.key.x_desc"),
+        "y" => ("plugins.key.y_name", "", "plugins.key.y_desc"),
+        "left_stick" => ("plugins.key.lstick_name", "", "plugins.key.lstick_desc"),
+        "right_stick" => ("plugins.key.rstick_name", "", "plugins.key.rstick_desc"),
+        _ => ("plugins.key.default_name", "", "plugins.key.default_desc"),
+    };
+    let layer = if layer_k.is_empty() {
+        "Layer 1/2"
+    } else {
+        i18n::t_for(locale, layer_k)
+    };
+    (
+        i18n::t_for(locale, name_k),
+        layer,
+        i18n::t_for(locale, desc_k),
+    )
 }
 
 fn mini_switch(
@@ -124,10 +148,14 @@ fn mini_switch(
         })
 }
 
-fn small_button(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
+fn small_button_tr(
+    locale: Signal<Locale>,
+    key: &'static str,
+    action: impl Fn() + 'static,
+) -> impl IntoElement {
     button()
         .on_press(action)
-        .child(pages::control().child(text(label).text_size(px(12.0))))
+        .child(pages::control().child(text(move || i18n::tr(locale, key)).text_size(px(12.0))))
 }
 
 fn selected_action(config: &Config, selected: &str) -> Action {
@@ -143,27 +171,33 @@ fn set_action(draft: Signal<Config>, selected: Signal<String>, action: Action) {
     draft.set(config);
 }
 
-fn format_plugin_source(def: &wave_behavior::Definition) -> String {
+fn format_plugin_source(locale: Locale, def: &wave_behavior::Definition) -> String {
     match &def.program {
         wave_behavior::Program::Script { source } => {
             let inputs: Vec<&str> = def.inputs.iter().map(String::as_str).collect();
             let app = if def.app_filter.is_empty() {
-                "全局".to_owned()
+                i18n::t_for(locale, "plugins.scope_global").to_owned()
             } else {
                 def.app_filter.join(", ")
             };
-            format!(
-                "// 插件：{} ({})\n// 按键：{}  |  生效范围：{}\n// 说明：{}\n\n{}",
-                def.name,
-                def.id,
-                inputs.join(", "),
-                app,
-                if def.description.is_empty() {
-                    "-"
-                } else {
-                    &def.description
-                },
-                source.trim()
+            i18n::tf_for(
+                locale,
+                "plugins.source_header",
+                &[
+                    ("name", &def.name),
+                    ("id", &def.id),
+                    ("inputs", &inputs.join(", ")),
+                    ("scope", &app),
+                    (
+                        "desc",
+                        if def.description.is_empty() {
+                            "-"
+                        } else {
+                            &def.description
+                        },
+                    ),
+                    ("code", source.trim()),
+                ],
             )
         }
         wave_behavior::Program::Rules { .. } => {
@@ -173,6 +207,7 @@ fn format_plugin_source(def: &wave_behavior::Definition) -> String {
 }
 
 pub fn page(
+    locale: Signal<Locale>,
     model: Signal<ViewState>,
     nav_page: Signal<usize>,
     log_drawer_open: Signal<bool>,
@@ -197,7 +232,12 @@ pub fn page(
     let sessions: Arc<Mutex<HashMap<Option<String>, Vec<ChatMessage>>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let pending_reply: Arc<
-        Mutex<Option<(Option<String>, anyhow::Result<orchestrator::OrchestratorReply>)>>,
+        Mutex<
+            Option<(
+                Option<String>,
+                anyhow::Result<orchestrator::OrchestratorReply>,
+            )>,
+        >,
     > = Arc::new(Mutex::new(None));
     let live_stage: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
 
@@ -288,8 +328,8 @@ pub fn page(
             );
             composer.set(String::new());
             chat_error.set(String::new());
-            *live_stage.lock().unwrap() = "正在准备请求…".into();
-            stage_text.set("正在准备请求…".into());
+            *live_stage.lock().unwrap() = i18n::t("plugins.preparing_request").into();
+            stage_text.set(i18n::t("plugins.preparing_request").into());
             sending.set(true);
             chat_ver.set(chat_ver.get() + 1);
 
@@ -319,7 +359,10 @@ pub fn page(
                         .copied()
                         .or_else(|| panic_val.downcast_ref::<String>().map(String::as_str))
                         .unwrap_or("unknown panic");
-                    Err(anyhow::anyhow!("后台编排线程异常终止：{msg}"))
+                    Err(anyhow::anyhow!(
+                        "{}",
+                        i18n::tf("plugins.err_worker_panicked", &[("msg", msg)])
+                    ))
                 });
                 *pending.lock().unwrap() = Some((key, res));
             });
@@ -364,12 +407,12 @@ pub fn page(
                                     .items_center()
                                     .gap_3()
                                     .child(
-                                        text("编排按键组合")
+                                        text(move || i18n::tr(locale, "plugins.title"))
                                             .text_size(px(18.0))
                                             .font_weight(FontWeight::SEMIBOLD),
                                     )
                                     .child(
-                                        text("AI 辅助你编排复杂组合，实现最顺手的操作")
+                                        text(move || i18n::tr(locale, "plugins.subtitle"))
                                             .text_size(px(11.5))
                                             .text_color(rgb(pages::MUTED)),
                                     ),
@@ -386,7 +429,7 @@ pub fn page(
                                                 .rounded_md()
                                                 .bg(rgb(0xfef3c7))
                                                 .child(
-                                                    text("请先配置文本模型 ↗")
+                                                    text(move || i18n::tr(locale, "plugins.configure_llm_first"))
                                                         .text_size(px(11.0))
                                                         .text_color(rgb(0xb45309)),
                                                 ),
@@ -591,7 +634,7 @@ pub fn page(
                                                                     inspected_btn.get()
                                                                 });
                                                             let (name, _, desc) =
-                                                                button_guide(&active_id);
+                                                                button_guide(locale.get(), &active_id);
                                                             format!("{name} · {desc}")
                                                         })
                                                         .text_size(px(10.5))
@@ -602,6 +645,7 @@ pub fn page(
                                     .child(
                                         // Scrollable Layer 0 + Layer 1 list
                                         scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
+                                            let _ = locale.get();
                                             let _ = base_ver.get();
                                             let (cfg, _) = mapping::load();
                                             let defaults = Config::default();
@@ -649,11 +693,7 @@ pub fn page(
                                                             }
                                                             _ => return None,
                                                         };
-                                                        let label = mapping::INPUTS
-                                                            .iter()
-                                                            .find(|(id, _)| *id == k)
-                                                            .map(|(_, l)| (*l).to_owned())
-                                                            .unwrap_or_else(|| k.to_owned());
+                                                        let label = mapping::input_label(k).to_owned();
                                                         Some((
                                                             k.to_owned(),
                                                             label,
@@ -676,18 +716,18 @@ pub fn page(
                                                         .border_1()
                                                         .border_color(rgb(0xf3e4c3))
                                                         .child(
-                                                            text("系统保留（固定）")
+                                                            text(move || i18n::tr(locale, "plugins.reserved_title"))
                                                                 .text_size(px(11.0))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(rgb(0x9a6700)),
                                                         )
                                                         .child(
-                                                            text("• Stadia 键：独立短按唤起本窗口；长按及组合键保留给固件")
+                                                            text(move || i18n::tr(locale, "plugins.reserved_stadia"))
                                                                 .text_size(px(10.5))
                                                                 .text_color(rgb(pages::INK)),
                                                         )
                                                         .child(
-                                                            text("• Assistant 键：长按语音输入 PTT（A 粘贴 / B 丢弃）")
+                                                            text(move || i18n::tr(locale, "plugins.reserved_assistant"))
                                                                 .text_size(px(10.5))
                                                                 .text_color(rgb(pages::INK)),
                                                         ),
@@ -705,7 +745,7 @@ pub fn page(
                                                                 .items_center()
                                                                 .gap_2()
                                                                 .child(
-                                                                    text("基础遥控（可开关）")
+                                                                    text(move || i18n::tr(locale, "plugins.basic_remote_btn"))
                                                                         .text_size(px(11.5))
                                                                         .font_weight(
                                                                             FontWeight::SEMIBOLD,
@@ -838,6 +878,9 @@ pub fn page(
                                                     })
                                                     .child(
                                                         view()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_1()
                                                             .px_2()
                                                             .py_1()
                                                             .rounded_full()
@@ -852,7 +895,7 @@ pub fn page(
                                                                 })
                                                             })
                                                             .child(
-                                                                text("+ 新建插件")
+                                                                text(move || i18n::tr(locale, "plugins.new_plugin_btn"))
                                                                     .text_size(px(11.0))
                                                                     .font_weight(
                                                                         FontWeight::MEDIUM,
@@ -867,6 +910,39 @@ pub fn page(
                                                                             pages::MINT
                                                                         })
                                                                     }),
+                                                            )
+                                                            .child(
+                                                                view()
+                                                                    .px(px(5.0))
+                                                                    .py(px(0.5))
+                                                                    .rounded_full()
+                                                                    .bg(move || {
+                                                                        if selected_plugin
+                                                                            .get()
+                                                                            .is_none()
+                                                                        {
+                                                                            rgba(0xffffff33)
+                                                                        } else {
+                                                                            rgba(0xd7ede7ff)
+                                                                        }
+                                                                    })
+                                                                    .child(
+                                                                        text("beta")
+                                                                            .text_size(px(9.0))
+                                                                            .font_weight(
+                                                                                FontWeight::SEMIBOLD,
+                                                                            )
+                                                                            .text_color(move || {
+                                                                                rgb(if selected_plugin
+                                                                                    .get()
+                                                                                    .is_none()
+                                                                                {
+                                                                                    0xffffff
+                                                                                } else {
+                                                                                    pages::MINT
+                                                                                })
+                                                                            }),
+                                                                    ),
                                                             ),
                                                     ),
                                             )
@@ -928,7 +1004,7 @@ pub fn page(
                                                                                 )),
                                                                         )
                                                                         .child(
-                                                                            text("未命名插件")
+                                                                            text(move || i18n::tr(locale, "plugins.unnamed_plugin"))
                                                                                 .text_size(px(11.0))
                                                                                 .font_weight(
                                                                                     if is_sel {
@@ -1028,9 +1104,9 @@ pub fn page(
                                                     .border_color(rgb(0xdde8e4))
                                                     .child(
                                                         text(if has_draft_chat {
-                                                            "未命名插件（讨论中 · 代码落地后将自动命名）"
+                                                            i18n::tr(locale, "plugins.unnamed_session_title")
                                                         } else {
-                                                            "新建 AI 插件会话（描述想法即可自动生成并热挂载）"
+                                                            i18n::tr(locale, "plugins.new_session_title")
                                                         })
                                                         .text_size(px(11.0))
                                                         .text_color(rgb(pages::MUTED)),
@@ -1045,7 +1121,7 @@ pub fn page(
                                             let id_sw = id.clone();
                                             let id_del = id.clone();
                                             let keys_text = if def.inputs.is_empty() {
-                                                "无按键".to_owned()
+                                                i18n::tr(locale, "plugins.no_inputs")
                                             } else {
                                                 def.inputs
                                                     .iter()
@@ -1054,7 +1130,7 @@ pub fn page(
                                                     .join(" + ")
                                             };
                                             let app_text = if def.app_filter.is_empty() {
-                                                "全局".to_owned()
+                                                i18n::tr(locale, "plugins.scope_global")
                                             } else {
                                                 def.app_filter.join(",")
                                             };
@@ -1085,9 +1161,9 @@ pub fn page(
                                                             text(format!(
                                                                 "{} · {}",
                                                                 if is_enabled {
-                                                                    "已启用"
+                                                                    i18n::tr(locale, "plugins.status_enabled")
                                                                 } else {
-                                                                    "未启用"
+                                                                    i18n::tr(locale, "plugins.status_disabled")
                                                                 },
                                                                 keys_text
                                                             ))
@@ -1114,9 +1190,7 @@ pub fn page(
                                                                         );
                                                                     diag_log::push(
                                                                         "PLUGIN",
-                                                                        format!(
-                                                                            "已停用插件 `{id_sw}`"
-                                                                        ),
+                                                                        i18n::tf("plugins.toast_disabled", &[("id", &id_sw)]),
                                                                     );
                                                                     plugin_ver
                                                                         .set(plugin_ver.get() + 1);
@@ -1133,9 +1207,7 @@ pub fn page(
                                                                         );
                                                                     diag_log::push(
                                                                         "PLUGIN",
-                                                                        format!(
-                                                                            "冲突检查通过，已启用插件 `{id_sw}`"
-                                                                        ),
+                                                                        i18n::tf("plugins.toast_enabled", &[("id", &id_sw)]),
                                                                     );
                                                                     plugin_ver
                                                                         .set(plugin_ver.get() + 1);
@@ -1143,23 +1215,25 @@ pub fn page(
                                                                     // Refuse to enable and ask AI in chat to discuss resolution
                                                                     diag_log::push(
                                                                         "PLUGIN",
-                                                                        format!(
-                                                                            "启用插件 `{id_sw}` 被阻止（{} 项冲突）：{}",
-                                                                            conflicts.len(),
-                                                                            conflicts.join("；")
+                                                                        i18n::tf(
+                                                                            "plugins.toast_blocked",
+                                                                            &[
+                                                                                ("id", &id_sw),
+                                                                                ("n", &conflicts.len().to_string()),
+                                                                                ("list", &conflicts.join("; ")),
+                                                                            ],
                                                                         ),
                                                                     );
                                                                     plugin_ver
                                                                         .set(plugin_ver.get() + 1);
-                                                                    let prompt = format!(
-                                                                        "我尝试启用当前插件，但系统检测到按键冲突导致无法开启：\n{}\n\n请向我说明冲突原因，并给出 2~3 个可行的调整方案（例如换组合键、限定前台 App、或停用冲突项），问问我打算如何调整。",
-                                                                        conflicts
-                                                                            .iter()
-                                                                            .map(|c| format!(
-                                                                                "- {c}"
-                                                                            ))
-                                                                            .collect::<Vec<_>>()
-                                                                            .join("\n")
+                                                                    let list = conflicts
+                                                                        .iter()
+                                                                        .map(|c| format!("- {c}"))
+                                                                        .collect::<Vec<_>>()
+                                                                        .join("\n");
+                                                                    let prompt = i18n::tf(
+                                                                        "plugins.conflict_prompt",
+                                                                        &[("list", &list)],
                                                                     );
                                                                     send_c(prompt);
                                                                 }
@@ -1180,9 +1254,9 @@ pub fn page(
                                                                 })
                                                                 .child(
                                                                     text(if is_renaming {
-                                                                        "取消改名"
+                                                                        i18n::tr(locale, "plugins.cancel_rename")
                                                                     } else {
-                                                                        "改名"
+                                                                        i18n::tr(locale, "plugins.rename")
                                                                     })
                                                                     .text_size(px(10.5))
                                                                     .text_color(rgb(pages::INK)),
@@ -1196,9 +1270,9 @@ pub fn page(
                                                                 .child(
                                                                     text(move || {
                                                                         if show_code.get() {
-                                                                            "隐藏"
+                                                                            i18n::tr(locale, "plugins.hide_source")
                                                                         } else {
-                                                                            "源码"
+                                                                            i18n::tr(locale, "plugins.view_source")
                                                                         }
                                                                     })
                                                                     .text_size(px(10.5))
@@ -1214,9 +1288,7 @@ pub fn page(
                                                                         );
                                                                     diag_log::push(
                                                                         "PLUGIN",
-                                                                        format!(
-                                                                            "已删除插件 `{id_del}`"
-                                                                        ),
+                                                                        i18n::tf("plugins.toast_deleted", &[("id", &id_del)]),
                                                                     );
                                                                     selected_plugin.set(None);
                                                                     show_code.set(false);
@@ -1225,7 +1297,7 @@ pub fn page(
                                                                         .set(plugin_ver.get() + 1);
                                                                 })
                                                                 .child(
-                                                                    text("删除")
+                                                                    text(move || i18n::tr(locale, "plugins.delete"))
                                                                         .text_size(px(10.5))
                                                                         .text_color(rgb(0xb91c1c)),
                                                                 ),
@@ -1249,7 +1321,7 @@ pub fn page(
                                                 .child(
                                                     input()
                                                         .value(move || rename_draft.get())
-                                                        .placeholder("输入新的插件名称…")
+                                                        .placeholder(i18n::t("plugins.rename_placeholder"))
                                                         .on_change(move |v: &str| {
                                                             rename_draft.set(v.to_owned());
                                                         })
@@ -1272,10 +1344,7 @@ pub fn page(
                                                                 {
                                                                     diag_log::push(
                                                                         "PLUGIN",
-                                                                        format!(
-                                                                            "已将插件 `{id}` 重命名为「{}」",
-                                                                            next.trim()
-                                                                        ),
+                                                                        i18n::tf("plugins.toast_renamed", &[("id", &id), ("name", next.trim())]),
                                                                     );
                                                                     renaming.set(false);
                                                                     plugin_ver
@@ -1290,7 +1359,7 @@ pub fn page(
                                                                 .rounded_md()
                                                                 .bg(rgb(pages::MINT))
                                                                 .child(
-                                                                    text("保存")
+                                                                    text(move || i18n::tr(locale, "plugins.save"))
                                                                         .text_size(px(10.5))
                                                                         .text_color(rgb(0xffffff)),
                                                                 ),
@@ -1304,7 +1373,7 @@ pub fn page(
                                             let src_str = selected_plugin
                                                 .get()
                                                 .and_then(|id| mapping::behavior_definition(&id))
-                                                .map(|d| format_plugin_source(&d))
+                                                .map(|d| format_plugin_source(locale.get(), &d))
                                                 .unwrap_or_default();
                                             scroll()
                                                 .h(px(120.0))
@@ -1323,6 +1392,7 @@ pub fn page(
                                     .child(
                                         // Spacious Conversation Feed
                                         scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
+                                            let _ = locale.get();
                                             let _ = chat_ver.get();
                                             let _ = plugin_ver.get();
                                             let key = selected_plugin.get();
@@ -1342,20 +1412,23 @@ pub fn page(
                                                     .as_deref()
                                                     .and_then(mapping::behavior_definition)
                                                 {
-                                                    Some(def) => format!(
-                                                        "已读取插件「{}」的完整配置与源码（{}）。告诉我你想怎么微调它吧：",
-                                                        def.name,
-                                                        if def.description.is_empty() {
+                                                    Some(def) => {
+                                                        let state = if def.description.is_empty() {
                                                             if def.enabled {
-                                                                "当前已启用"
+                                                                i18n::tr(locale, "plugins.welcome_existing_enabled")
                                                             } else {
-                                                                "当前未启用"
+                                                                i18n::tr(locale, "plugins.welcome_existing_disabled")
                                                             }
                                                         } else {
-                                                            &def.description
-                                                        }
-                                                    ),
-                                                    None => "你好！告诉我你想让手柄实现什么顺手的操作，我会帮你编排好并立刻热挂载生效。".into(),
+                                                            def.description.clone()
+                                                        };
+                                                        i18n::tfr(
+                                                            locale,
+                                                            "plugins.welcome_existing",
+                                                            &[("name", &def.name), ("state", &state)],
+                                                        )
+                                                    }
+                                                    None => i18n::tr(locale, "plugins.welcome_new"),
                                                 };
                                                 let c1 = send_c1.clone();
                                                 let c2 = send_c2.clone();
@@ -1374,7 +1447,7 @@ pub fn page(
                                                                 .items_center()
                                                                 .justify_between()
                                                                 .child(
-                                                                    text("AI 编排助手")
+                                                                    text(i18n::tr(locale, "plugins.ai_assistant"))
                                                                         .text_size(px(10.5))
                                                                         .font_weight(
                                                                             FontWeight::SEMIBOLD,
@@ -1384,7 +1457,7 @@ pub fn page(
                                                                         )),
                                                                 )
                                                                 .child(
-                                                                    text("快速开始")
+                                                                    text(i18n::tr(locale, "plugins.quick_start"))
                                                                         .text_size(px(9.5))
                                                                         .text_color(rgb(
                                                                             pages::MUTED,
@@ -1406,9 +1479,9 @@ pub fn page(
                                                                 .border_color(rgb(0xdcece6))
                                                                 .child(
                                                                     text(if is_new {
-                                                                        "点选灵感直接开始："
+                                                                        i18n::tr(locale, "plugins.prompt_label_new")
                                                                     } else {
-                                                                        "快捷调整建议："
+                                                                        i18n::tr(locale, "plugins.prompt_label_existing")
                                                                     })
                                                                     .text_size(px(10.5))
                                                                     .text_color(rgb(pages::MUTED)),
@@ -1419,28 +1492,32 @@ pub fn page(
                                                                         .gap_1()
                                                                         .flex_wrap()
                                                                         .child(starter_chip(
+                                                                            locale,
                                                                             if is_new {
-                                                                                "按住 L1 + 左右方向键切换浏览器标签页，并给一声轻震动"
+                                                                                "plugins.prompt_1_new"
                                                                             } else {
-                                                                                "帮我换一组更顺手且不冲突的触发按键"
+                                                                                "plugins.prompt_1_existing"
                                                                             },
                                                                             c1,
                                                                         ))
                                                                         .child(starter_chip(
+                                                                            locale,
                                                                             if is_new {
-                                                                                "只在 Cursor 里按 Capture 键触发格式化代码"
+                                                                                "plugins.prompt_2_new"
                                                                             } else {
-                                                                                "给这个插件限定只在特定前台应用里生效"
+                                                                                "plugins.prompt_2_existing"
                                                                             },
                                                                             c2,
                                                                         ))
-                                                                        .child(starter_chip(
-                                                                            if is_new {
-                                                                                "按 X 复制、按 Y 粘贴，每次成功轻震 50ms"
-                                                                            } else {
-                                                                                "每次触发成功时加一声 50ms 轻震动反馈"
+                                                                        .child(when(
+                                                                            move || !is_new,
+                                                                            move || {
+                                                                                starter_chip(
+                                                                                    locale,
+                                                                                    "plugins.prompt_3_existing",
+                                                                                    c3.clone(),
+                                                                                )
                                                                             },
-                                                                            c3,
                                                                         )),
                                                                 ),
                                                         ),
@@ -1472,9 +1549,9 @@ pub fn page(
                                                                 }))
                                                                 .child(
                                                                     text(if is_user {
-                                                                        "你"
+                                                                        i18n::tr(locale, "plugins.role_user")
                                                                     } else {
-                                                                        "AI 编排助手"
+                                                                        i18n::tr(locale, "plugins.ai_assistant")
                                                                     })
                                                                     .text_size(px(10.0))
                                                                     .font_weight(
@@ -1525,7 +1602,7 @@ pub fn page(
                                                                                     0xbce0d4,
                                                                                 ))
                                                                                 .child(
-                                                                                    text("✓ 插件已校验并热挂载生效 · 可直接测试或确认名称")
+                                                                                    text(i18n::tr(locale, "plugins.mounted_banner"))
                                                                                         .text_size(px(10.5))
                                                                                         .font_weight(
                                                                                             FontWeight::MEDIUM,
@@ -1576,9 +1653,9 @@ pub fn page(
                                                                                                         .child(
                                                                                                             text(move || {
                                                                                                                 if card_saved.get() {
-                                                                                                                    "已确认 ✓"
+                                                                                                                    i18n::tr(locale, "plugins.name_confirmed")
                                                                                                                 } else {
-                                                                                                                    "确认名称"
+                                                                                                                    i18n::tr(locale, "plugins.confirm_name")
                                                                                                                 }
                                                                                                             })
                                                                                                             .text_size(px(10.5))
@@ -1606,7 +1683,7 @@ pub fn page(
                                                                 text(move || {
                                                                     let st = stage_text.get();
                                                                     if st.is_empty() {
-                                                                        "⏳ AI 正在思考…".into()
+                                                                        i18n::tr(locale, "plugins.ai_thinking")
                                                                     } else {
                                                                         format!("⏳ {st}")
                                                                     }
@@ -1644,7 +1721,7 @@ pub fn page(
                                             .child(
                                                 input()
                                                     .value(move || composer.get())
-                                                    .placeholder("描述你想编排的按键组合（或按住 Assistant 语音输入）…")
+                                                    .placeholder(i18n::t("plugins.input_placeholder"))
                                                     .multiline(true)
                                                     .on_change(move |v: &str| {
                                                         composer.set(v.to_owned());
@@ -1670,7 +1747,7 @@ pub fn page(
                                                             .items_center()
                                                             .gap_2()
                                                             .child(
-                                                                text("只有5轮记忆")
+                                                                text(move || i18n::tr(locale, "plugins.memory_limit"))
                                                                     .text_size(px(10.0))
                                                                     .text_color(rgb(0x9aa9a3)),
                                                             )
@@ -1686,7 +1763,7 @@ pub fn page(
                                                                             .rounded_sm()
                                                                             .bg(rgb(0xf0f4f2))
                                                                             .child(
-                                                                                text("诊断日志 ▴")
+                                                                                text(move || i18n::tr(locale, "plugins.diag_log_btn"))
                                                                                     .text_size(px(
                                                                                         9.5,
                                                                                     ))
@@ -1767,7 +1844,7 @@ pub fn page(
                                     })
                                     .child(
                                         pages::control().child(
-                                            text("← 返回编排按键组合").text_size(px(12.0)),
+                                            text(move || i18n::tr(locale, "plugins.back_to_plugins")).text_size(px(12.0)),
                                         ),
                                     ),
                             ),
@@ -1776,18 +1853,19 @@ pub fn page(
                         scroll()
                             .flex_1()
                             .min_h(px(0.0))
-                            .child(base_mapping_view(model, dirty_state, notice)),
+                            .child(base_mapping_view(locale, model, dirty_state, notice)),
                     )
             },
         ))
 }
 
 fn starter_chip(
-    prompt: &'static str,
+    locale: Signal<Locale>,
+    key: &'static str,
     on_send: impl Fn(String) + 'static,
 ) -> impl IntoElement {
     button()
-        .on_press(move || on_send(prompt.to_owned()))
+        .on_press(move || on_send(i18n::tr(locale, key)))
         .child(
             view()
                 .px_3()
@@ -1797,7 +1875,7 @@ fn starter_chip(
                 .border_1()
                 .border_color(rgb(0xc8e4dc))
                 .child(
-                    text(prompt)
+                    text(move || i18n::tr(locale, key))
                         .text_size(px(11.0))
                         .text_color(rgb(pages::MINT)),
                 ),
@@ -1805,6 +1883,7 @@ fn starter_chip(
 }
 
 fn base_mapping_view(
+    locale: Signal<Locale>,
     model: Signal<ViewState>,
     dirty_state: Signal<bool>,
     notice: Signal<String>,
@@ -1887,7 +1966,7 @@ fn base_mapping_view(
             }
             let code = event.code.to_string();
             if mapping::key_code(&code).is_none() {
-                notice.set("请按一个普通键，可同时按住 ⌘ ⌃ ⌥ ⇧。".into());
+                notice.set(i18n::t("mapping.err_normal_key").into());
                 return;
             }
             let mut modifiers = Vec::new();
@@ -1917,7 +1996,7 @@ fn base_mapping_view(
             };
             set_action(draft, selected, action);
             recording.set(false);
-            notice.set("快捷键已录入，保存后生效。".into());
+            notice.set(i18n::t("mapping.shortcut_recorded").into());
         })
         .child(
             view()
@@ -1925,7 +2004,7 @@ fn base_mapping_view(
                 .items_center()
                 .justify_between()
                 .child(
-                    text("按键映射")
+                    text(move || i18n::tr(locale, "mapping.title"))
                         .text_size(px(33.0))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
@@ -1933,14 +2012,18 @@ fn base_mapping_view(
                     view()
                         .flex_row()
                         .gap_2()
-                        .child(small_button("恢复预设", move || {
-                            draft.set(Config::default());
-                            speed.set("900".into());
-                            deadzone.set("0.15".into());
-                            scroll_speed.set("650".into());
-                            notice.set("已载入默认预设，保存后生效。".into());
-                        }))
-                        .child(small_button("放弃修改", move || {
+                        .child(small_button_tr(
+                            locale,
+                            "mapping.restore_defaults",
+                            move || {
+                                draft.set(Config::default());
+                                speed.set("900".into());
+                                deadzone.set("0.15".into());
+                                scroll_speed.set("650".into());
+                                notice.set(i18n::t("mapping.defaults_loaded").into());
+                            },
+                        ))
+                        .child(small_button_tr(locale, "mapping.discard", move || {
                             let config = saved.get();
                             speed.set(config.speed.to_string());
                             deadzone.set(config.deadzone.to_string());
@@ -1950,14 +2033,14 @@ fn base_mapping_view(
                             testing.set(false);
                             notice.set(String::new());
                         }))
-                        .child(small_button("保存", move || {
+                        .child(small_button_tr(locale, "plugins.save", move || {
                             let mut config = draft.get();
                             let (Ok(speed_value), Ok(deadzone_value), Ok(scroll_value)) = (
                                 speed.get().parse(),
                                 deadzone.get().parse(),
                                 scroll_speed.get().parse(),
                             ) else {
-                                notice.set("请填写有效的速度和死区数值。".into());
+                                notice.set(i18n::t("mapping.err_invalid_numbers").into());
                                 return;
                             };
                             config.speed = speed_value;
@@ -1970,7 +2053,7 @@ fn base_mapping_view(
                                     scroll_speed.set(config.scroll_speed.to_string());
                                     saved.set(config.clone());
                                     draft.set(config);
-                                    notice.set("已保存，手柄回中后生效。".into());
+                                    notice.set(i18n::t("mapping.saved_notice").into());
                                 }
                                 Err(error) => notice.set(error.to_string()),
                             }
@@ -1995,7 +2078,7 @@ fn base_mapping_view(
                                     pending.enabled = *enabled;
                                     draft.set(pending);
                                     notice.set(if dirty() {
-                                        "开关已保存，保存映射修改后恢复桌面控制。".into()
+                                        i18n::t("mapping.toggle_saved_dirty").into()
                                     } else {
                                         String::new()
                                     });
@@ -2034,9 +2117,9 @@ fn base_mapping_view(
                         .child(
                             text(move || {
                                 if saved.get().enabled {
-                                    "手柄映射已开启"
+                                    i18n::tr(locale, "mapping.enabled")
                                 } else {
-                                    "手柄映射已关闭"
+                                    i18n::tr(locale, "mapping.disabled")
                                 }
                             })
                             .font_weight(FontWeight::SEMIBOLD),
@@ -2045,9 +2128,9 @@ fn base_mapping_view(
                 .child(
                     text(move || {
                         if dirty() {
-                            "编辑中 · 桌面控制暂停"
+                            i18n::tr(locale, "mapping.editing_paused")
                         } else {
-                            "配置已保存"
+                            i18n::tr(locale, "mapping.config_saved")
                         }
                     })
                     .text_color(rgb(pages::MUTED))
@@ -2068,7 +2151,10 @@ fn base_mapping_view(
                                 diagram_width.set(width);
                             }
                         })
-                        .child(text("点击手柄选择输入").text_color(rgb(pages::MUTED)))
+                        .child(
+                            text(move || i18n::tr(locale, "mapping.select_input_hint"))
+                                .text_color(rgb(pages::MUTED)),
+                        )
                         .child(
                             scroll().w_full().child(
                                 view()
@@ -2167,35 +2253,33 @@ fn base_mapping_view(
                             view()
                                 .flex_row()
                                 .gap_2()
-                                .child(small_button("L3 · 按下", move || {
+                                .child(small_button_tr(locale, "mapping.l3_press", move || {
                                     selected.set("l3".into())
                                 }))
-                                .child(small_button("R3 · 按下", move || {
+                                .child(small_button_tr(locale, "mapping.r3_press", move || {
                                     selected.set("r3".into())
                                 })),
                         )
                         .child(
-                            text(
-                                "默认 X 左键 · Y 右键 · A 回车 · B Esc。有语音草稿时，A 确认、B 丢弃。",
-                            )
-                            .text_size(px(12.0))
-                            .text_color(rgb(pages::MUTED)),
+                            text(move || i18n::tr(locale, "mapping.default_hint"))
+                                .text_size(px(12.0))
+                                .text_color(rgb(pages::MUTED)),
                         )
                         .child(pages::rule())
                         .child(
                             view()
                                 .flex_row()
                                 .gap_2()
-                                .child(small_button("测试指针", move || {
+                                .child(small_button_tr(locale, "mapping.test_pointer", move || {
                                     testing.set(!testing.get());
                                     recording.set(false);
                                 }))
                                 .child(
                                     text(move || {
                                         if testing.get() {
-                                            "测试中 · 桌面输出暂停"
+                                            i18n::tr(locale, "mapping.testing_paused")
                                         } else {
-                                            "左摇杆在下方测试区移动"
+                                            i18n::tr(locale, "mapping.left_stick_test_hint")
                                         }
                                     })
                                     .text_size(px(12.0)),
@@ -2222,7 +2306,7 @@ fn base_mapping_view(
                         .flex_none()
                         .gap_2()
                         .child(
-                            text("输入与动作")
+                            text(move || i18n::tr(locale, "mapping.input_and_action"))
                                 .text_size(px(18.0))
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
@@ -2231,6 +2315,7 @@ fn base_mapping_view(
                                 .element_ref(&binding_list)
                                 .h(px(260.0))
                                 .child(dynamic(move || {
+                                    let _ = locale.get();
                                     view().gap_1().children(
                                         {
                                             let mut inputs = mapping::INPUTS.to_vec();
@@ -2241,7 +2326,7 @@ fn base_mapping_view(
                                         }
                                         .into_iter()
                                         .map(
-                                            |(id, label)| {
+                                            |(id, _label)| {
                                                 button()
                                                     .on_press(move || {
                                                         selected.set(id.into());
@@ -2262,7 +2347,13 @@ fn base_mapping_view(
                                                                     pages::SURFACE
                                                                 })
                                                             })
-                                                            .child(text(label).text_size(px(12.0)))
+                                                            .child(
+                                                                text(move || {
+                                                                    let _ = locale.get();
+                                                                    mapping::input_label(id)
+                                                                })
+                                                                .text_size(px(12.0)),
+                                                            )
                                                             .child(
                                                                 text(move || {
                                                                     selected_action(
@@ -2283,42 +2374,39 @@ fn base_mapping_view(
                         .child(pages::rule())
                         .child(
                             text(move || {
-                                mapping::INPUTS
-                                    .iter()
-                                    .find(|(id, _)| *id == selected.get())
-                                    .map(|(_, label)| *label)
-                                    .unwrap_or("输入")
+                                let _ = locale.get();
+                                mapping::input_label(&selected.get())
                             })
                             .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
                             view().flex_row().flex_wrap().gap_2().children(
                                 [
-                                    ("无动作", Action::None),
+                                    ("mapping.action_none", Action::None),
                                     (
-                                        "快捷键",
+                                        "mapping.action_shortcut",
                                         Action::Shortcut(Shortcut {
                                             key: "Space".into(),
                                             modifiers: vec![],
                                         }),
                                     ),
                                     (
-                                        "保持按键",
+                                        "mapping.action_hold",
                                         Action::Hold(Shortcut {
                                             key: "Space".into(),
                                             modifiers: vec![],
                                         }),
                                     ),
-                                    ("切换应用", Action::AppSwitcher),
-                                    ("鼠标左键", Action::MouseHold),
-                                    ("鼠标右键", Action::RightMouseHold),
-                                    ("移动指针", Action::Pointer),
-                                    ("滚动", Action::Scroll),
-                                    ("加速", Action::Faster),
-                                    ("减速", Action::Slower),
+                                    ("mapping.action_app_switcher", Action::AppSwitcher),
+                                    ("mapping.action_mouse_left", Action::MouseHold),
+                                    ("mapping.action_mouse_right", Action::RightMouseHold),
+                                    ("mapping.action_pointer", Action::Pointer),
+                                    ("mapping.action_scroll", Action::Scroll),
+                                    ("mapping.action_faster", Action::Faster),
+                                    ("mapping.action_slower", Action::Slower),
                                 ]
                                 .into_iter()
-                                .map(|(label, action)| {
+                                .map(|(key, action)| {
                                     button()
                                         .on_press(move || {
                                             let input = selected.get();
@@ -2332,29 +2420,32 @@ fn base_mapping_view(
                                                 _ => !analog,
                                             };
                                             if !valid {
-                                                notice.set("请选择与此输入匹配的动作。".into());
+                                                notice.set(
+                                                    i18n::t("mapping.err_select_matching_action")
+                                                        .into(),
+                                                );
                                                 return;
                                             }
                                             set_action(draft, selected, action.clone());
                                             recording.set(false);
                                         })
-                                        .child(
-                                            pages::control().child(text(label).text_size(px(11.0))),
-                                        )
+                                        .child(pages::control().child(
+                                            text(move || i18n::tr(locale, key)).text_size(px(11.0)),
+                                        ))
                                 }),
                             ),
                         )
                         .child(
                             view().flex_row().gap_2().children(
                                 [
-                                    ("保持 ⌘", "cmd"),
-                                    ("保持 ⌃", "ctrl"),
-                                    ("保持 ⇧", "shift"),
-                                    ("保持 ⌥", "alt"),
+                                    ("mapping.hold_cmd", "cmd"),
+                                    ("mapping.hold_ctrl", "ctrl"),
+                                    ("mapping.hold_shift", "shift"),
+                                    ("mapping.hold_alt", "alt"),
                                 ]
                                 .into_iter()
-                                .map(|(label, key)| {
-                                    small_button(label, move || {
+                                .map(|(label_key, key)| {
+                                    small_button_tr(locale, label_key, move || {
                                         if selected.get().ends_with("_stick") {
                                             return;
                                         }
@@ -2371,31 +2462,42 @@ fn base_mapping_view(
                             ),
                         )
                         .child(
-                            text(move || selected_action(&draft.get(), &selected.get()).label())
-                                .text_color(rgb(pages::MINT)),
+                            text(move || {
+                                let _ = locale.get();
+                                selected_action(&draft.get(), &selected.get()).label()
+                            })
+                            .text_color(rgb(pages::MINT)),
                         )
                         .child(
                             view()
                                 .flex_row()
                                 .gap_2()
-                                .child(small_button("录制快捷键", move || {
-                                    if selected.get().ends_with("_stick") {
-                                        notice.set("摇杆推动请选择移动指针或滚动。".into());
-                                        return;
-                                    }
-                                    recording.set(true);
-                                    recorder.focus();
-                                    testing.set(false);
-                                    notice.set("在 Mac 键盘按下快捷键，或点击取消。".into());
-                                }))
-                                .child(small_button("取消录制", move || recording.set(false))),
+                                .child(small_button_tr(
+                                    locale,
+                                    "mapping.record_shortcut",
+                                    move || {
+                                        if selected.get().ends_with("_stick") {
+                                            notice.set(i18n::t("mapping.err_stick_action").into());
+                                            return;
+                                        }
+                                        recording.set(true);
+                                        recorder.focus();
+                                        testing.set(false);
+                                        notice.set(i18n::t("mapping.record_prompt").into());
+                                    },
+                                ))
+                                .child(small_button_tr(
+                                    locale,
+                                    "mapping.cancel_record",
+                                    move || recording.set(false),
+                                )),
                         )
                         .child(
                             text(move || {
                                 if recording.get() {
-                                    "等待键盘输入…"
+                                    i18n::tr(locale, "mapping.waiting_key")
                                 } else {
-                                    ""
+                                    String::new()
                                 }
                             })
                             .text_color(rgb(pages::MINT)),
@@ -2411,7 +2513,10 @@ fn base_mapping_view(
                     view()
                         .flex_1()
                         .gap_1()
-                        .child(text("指针速度 · 点/秒").text_size(px(12.0)))
+                        .child(
+                            text(move || i18n::tr(locale, "mapping.pointer_speed"))
+                                .text_size(px(12.0)),
+                        )
                         .child(
                             input()
                                 .value(move || speed.get())
@@ -2423,7 +2528,10 @@ fn base_mapping_view(
                     view()
                         .flex_1()
                         .gap_1()
-                        .child(text("中心死区 · 0.05–0.5").text_size(px(12.0)))
+                        .child(
+                            text(move || i18n::tr(locale, "mapping.center_deadzone"))
+                                .text_size(px(12.0)),
+                        )
                         .child(
                             input()
                                 .value(move || deadzone.get())
@@ -2435,7 +2543,10 @@ fn base_mapping_view(
                     view()
                         .flex_1()
                         .gap_1()
-                        .child(text("滚动速度 · 点/秒").text_size(px(12.0)))
+                        .child(
+                            text(move || i18n::tr(locale, "mapping.scroll_speed"))
+                                .text_size(px(12.0)),
+                        )
                         .child(
                             input()
                                 .value(move || scroll_speed.get())
@@ -2443,24 +2554,28 @@ fn base_mapping_view(
                                 .w_full(),
                         ),
                 )
-                .child(small_button("反转滚动", move || {
-                    let mut config = draft.get();
-                    config.reverse_scroll = !config.reverse_scroll;
-                    draft.set(config);
-                })),
+                .child(small_button_tr(
+                    locale,
+                    "mapping.invert_scroll",
+                    move || {
+                        let mut config = draft.get();
+                        config.reverse_scroll = !config.reverse_scroll;
+                        draft.set(config);
+                    },
+                )),
         )
         .child(
             text(move || {
                 if draft.get().reverse_scroll {
-                    "滚动方向 · 已反转"
+                    i18n::tr(locale, "mapping.scroll_inverted")
                 } else {
-                    "滚动方向 · 默认"
+                    i18n::tr(locale, "mapping.scroll_default")
                 }
             })
             .text_size(px(12.0))
             .text_color(rgb(pages::MUTED)),
         )
-        .child(behavior_panel())
+        .child(behavior_panel(locale))
         .child(
             text(move || notice.get())
                 .text_size(px(12.0))
@@ -2468,7 +2583,7 @@ fn base_mapping_view(
         )
 }
 
-fn behavior_panel() -> impl IntoElement {
+fn behavior_panel(locale: Signal<Locale>) -> impl IntoElement {
     let snapshots = signal(mapping::behavior_status());
     let feedback = signal(String::new());
     set_interval(std::time::Duration::from_millis(500), move || {
@@ -2478,12 +2593,12 @@ fn behavior_panel() -> impl IntoElement {
         .gap_3()
         .child(pages::rule())
         .child(
-            text("行为运行时 · 框架验证")
+            text(move || i18n::tr(locale, "mapping.runtime_title"))
                 .text_size(px(20.0))
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .child(
-            text("启用时，规则和脚本优先处理输入；关闭后恢复上方的基础映射。要让按键完全无动作，请将基础映射设为「无动作」。")
+            text(move || i18n::tr(locale, "mapping.runtime_desc"))
                 .text_size(px(12.0))
                 .text_color(rgb(pages::MUTED)),
         )
@@ -2491,23 +2606,27 @@ fn behavior_panel() -> impl IntoElement {
             view()
                 .flex_row()
                 .gap_2()
-                .child(small_button("安装手写示例", move || {
-                    feedback.set(
-                        match crate::behaviors::install_examples()
-                            .and_then(|_| mapping::reload_behaviors())
-                        {
-                            Ok(()) => "示例已就绪，已有文件会保留。".into(),
-                            Err(error) => error.to_string(),
-                        },
-                    );
-                }))
-                .child(small_button("重新加载", move || {
+                .child(small_button_tr(
+                    locale,
+                    "mapping.install_examples",
+                    move || {
+                        feedback.set(
+                            match crate::behaviors::install_examples()
+                                .and_then(|_| mapping::reload_behaviors())
+                            {
+                                Ok(()) => i18n::t("mapping.examples_installed").into(),
+                                Err(error) => error.to_string(),
+                            },
+                        );
+                    },
+                ))
+                .child(small_button_tr(locale, "mapping.reload", move || {
                     feedback.set(match mapping::reload_behaviors() {
-                        Ok(()) => "已重新加载，修改的输入回中后生效。".into(),
+                        Ok(()) => i18n::t("mapping.reloaded").into(),
                         Err(error) => error.to_string(),
                     });
                 }))
-                .child(small_button("打开行为目录", move || {
+                .child(small_button_tr(locale, "mapping.open_dir", move || {
                     let _ = std::fs::create_dir_all(crate::behaviors::directory());
                     let _ = std::process::Command::new("/usr/bin/open")
                         .arg(crate::behaviors::directory())
@@ -2515,15 +2634,20 @@ fn behavior_panel() -> impl IntoElement {
                 })),
         )
         .child(dynamic(move || {
+            let _ = locale.get();
             view()
                 .gap_2()
                 .children(snapshots.get().0.into_iter().map(|snapshot| {
                     let id = snapshot.id.clone();
                     let active = snapshot.status == wave_behavior::Status::Active;
                     let status = match &snapshot.status {
-                        wave_behavior::Status::Disabled => "已关闭 · 使用基础映射".into(),
-                        wave_behavior::Status::Active => "运行中".into(),
-                        wave_behavior::Status::Faulted(error) => format!("故障停用 · 使用基础映射 · {error}"),
+                        wave_behavior::Status::Disabled => {
+                            i18n::tr(locale, "mapping.status_disabled")
+                        }
+                        wave_behavior::Status::Active => i18n::tr(locale, "mapping.status_active"),
+                        wave_behavior::Status::Faulted(error) => {
+                            i18n::tfr(locale, "mapping.status_faulted", &[("err", error)])
+                        }
                     };
                     view()
                         .flex_row()
@@ -2566,7 +2690,10 @@ fn behavior_panel() -> impl IntoElement {
                                         .bg(rgb(0xffffff))
                                         .checked(|s| s.translate_x(px(20.0)))
                                 })
-                                .child(text("覆盖基础映射").text_size(px(12.0))),
+                                .child(
+                                    text(move || i18n::tr(locale, "mapping.overrides_basic"))
+                                        .text_size(px(12.0)),
+                                ),
                         )
                 }))
         }))

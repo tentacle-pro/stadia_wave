@@ -3,7 +3,8 @@
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>wave-companion</string>
 <key>CFBundleIdentifier</key><string>dev.stadiawave.companion</string>
-<key>CFBundleName</key><string>Wave Companion</string>
+<key>CFBundleName</key><string>StadiaWave companion</string>
+<key>CFBundleDisplayName</key><string>StadiaWave companion</string>
 <key>CFBundleIconFile</key><string>StadiaWave.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>6</string>

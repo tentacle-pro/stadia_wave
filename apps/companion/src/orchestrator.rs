@@ -80,7 +80,8 @@ pub fn build_system_prompt(target_plugin_id: Option<&str>) -> String {
 - 操作系统：{}
 - 可用输入（`inputs` 必须从中声明）：`a`, `b`, `x`, `y`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `dpad_left`, `dpad_right`, `dpad_up`, `dpad_down`, `left_stick`, `right_stick`, `menu`, `options`, `capture`
 - **系统保留键（严禁占用）**：`stadia`、`assistant`（用于语音输入 PTT 与系统控制）
-- 修饰键（`modifiers`）：`cmd`、`ctrl`、`alt`、`shift`
+- 修饰键（`modifiers`）：`cmd`（macOS Command / Windows Win / Linux Super）、`ctrl`、`alt`（macOS Option / Windows&Linux Alt）、`shift`
+- **跨平台提示**：Rhai 脚本可通过 `event.os`（值为 `"macos"` / `"windows"` / `"linux"`）区分系统；例如切换应用在 macOS 用 `cmd + Tab`，在 Windows/Linux 用 `alt + Tab`。
 - 常用键名（`key`）：`KeyA`..`KeyZ`、`Digit0`..`Digit9`、`Tab`、`Enter`、`Escape`、`Space`、`Backspace`、`ArrowLeft`、`ArrowRight`、`ArrowUp`、`ArrowDown`、`BracketLeft`、`BracketRight`、`Minus`、`Equal`、`Command`、`Control`、`Option`、`Shift`
 
 ## 插件 Schema（`wave_behavior::Definition`）
@@ -110,8 +111,9 @@ pub fn build_system_prompt(target_plugin_id: Option<&str>) -> String {
   "on_cancel": [{{ "type": "release_all" }}]
 }}
 ```
-- `program` 也可以是 Rhai 脚本（适合多状态切换、长按/双击、定时节拍）：
-  `{{ "type": "script", "source": "fn handle(frame, state) {{ ... return #{{ handled: true, actions: [...], state: state }}; }}" }}`
+- `program` 也可以是 Rhai 脚本（适合多状态切换、摇杆/扳机、定时节拍）：
+  `{{ "type": "script", "source": "fn on_event(event, state) {{ ... return #{{ handled: true, actions: [...], state: state }}; }}" }}`
+  其中 `event` 含 `axes`（`[lx, ly, rx, ry]`，范围 `-32768..32767`）、`triggers`（`[l2, r2]`，范围 `0..255`）、`pressed`、`released`、`held`、`kind`（`"input"`/`"tick"`）、`time_ms`、`os`、`frontmost_app`。
 - 支持的 `actions`：`key_down`, `key_up`, `key_tap`, `mouse_down` (`left`/`right`), `mouse_up`, `release_all`, `move` (`x`,`y`), `scroll` (`x`,`y`), `rumble` (`left`,`right`,`duration_ms`<=2000), `open_url` (`url`), `copy_text` (`text`), `emit_intent` (`name`,`payload`)。
 - 若插件只针对特定软件（如 Cursor、Chrome、Keynote），请设置 `app_filter: ["Cursor"]`，能极大减少全局按键冲突。
 - 若使用 `key_down` / `mouse_down`，务必在 `on_cancel` 中放入 `{{ "type": "release_all" }}`。
@@ -189,11 +191,7 @@ fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-fn execute_tool(
-    name: &str,
-    arguments: &str,
-    mounted_id: &mut Option<String>,
-) -> Value {
+fn execute_tool(name: &str, arguments: &str, mounted_id: &mut Option<String>) -> Value {
     let args: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
     match name {
         "list_plugins" => {
@@ -283,9 +281,9 @@ pub fn check_enable_conflicts(plugin_id: &str) -> Vec<String> {
                 .cloned()
                 .collect();
             if !overlap.is_empty() {
-                reasons.push(format!(
-                    "与已启用的 Layer 1 基础操控共用按键 [{}]（可关闭对应基础键、改用组合键，或为插件添加前台 App 限定）",
-                    overlap.join(", ")
+                reasons.push(crate::i18n::tf(
+                    "orchestrator.conflict_layer1",
+                    &[("keys", &overlap.join(", "))],
                 ));
             }
         }
@@ -302,7 +300,8 @@ pub async fn run_turn(
     user_input: &str,
     mut on_stage: impl FnMut(&str),
 ) -> Result<OrchestratorReply> {
-    let provider_label = llm::provider_by_id(&target.provider).label;
+    let provider_label =
+        llm::provider_by_id(&target.provider).localized_label(crate::i18n::current_locale());
     let tools = tool_definitions();
 
     let mut messages = vec![json!({
@@ -329,10 +328,13 @@ pub async fn run_turn(
     let mut final_text = String::new();
 
     for round in 0..4 {
-        on_stage(&format!(
-            "正在请求 {provider_label} ({}) · 第 {} 轮…",
-            target.model,
-            round + 1
+        on_stage(&crate::i18n::tf(
+            "orchestrator.stage_requesting",
+            &[
+                ("provider", provider_label),
+                ("model", &target.model),
+                ("turn", &(round + 1).to_string()),
+            ],
         ));
         let resp = llm::chat_with_tools(target, &messages, &tools).await?;
         if resp.tool_calls.is_empty() {
@@ -341,7 +343,10 @@ pub async fn run_turn(
         }
         messages.push(resp.raw_assistant_message);
         for call in resp.tool_calls {
-            on_stage(&format!("正在执行工具 {}…", call.name));
+            on_stage(&crate::i18n::tf(
+                "orchestrator.stage_tool",
+                &[("tool", &call.name)],
+            ));
             crate::diag_log::push(
                 "TOOL",
                 format!(
@@ -372,9 +377,9 @@ pub async fn run_turn(
 
     if final_text.is_empty() {
         final_text = if mounted_plugin_id.is_some() {
-            "插件已校验并热挂载生效，现在就可以按手柄试试看！".into()
+            crate::i18n::t("orchestrator.done_mounted").into()
         } else {
-            "已完成处理。".into()
+            crate::i18n::t("orchestrator.done_generic").into()
         };
     }
 

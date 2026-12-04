@@ -257,7 +257,10 @@ fn read_u32_le(buf: &[u8], offset: usize) -> Result<u32> {
 
 /// Validate and parse a Stadia Controller OTA `.bin` image (both community and local imports).
 pub fn parse_ota_image(bytes: &[u8]) -> Result<OtaImageInfo> {
-    ensure!(bytes.len() >= 1024 + 256, "镜像文件过小，不是合法的 Stadia 固件");
+    ensure!(
+        bytes.len() >= 1024 + 256,
+        "镜像文件过小，不是合法的 Stadia 固件"
+    );
     let has_ivt = bytes[0..4] == IVT_MAGIC;
     let build_info_start = if has_ivt { 1024 + 4096 } else { 1024 };
     ensure!(

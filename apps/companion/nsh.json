@@ -1,8 +1,9 @@
 {
-  "name": "Wave Companion",
+  "name": "StadiaWave companion",
   "id": "dev.stadiawave.companion",
   "version": "0.1.3",
   "build": 6,
+  "icon": "assets/icon.png",
   "rust": ".",
   "root": "App",
   "updater": {

@@ -2,6 +2,7 @@ use super::*;
 fn keys(key: &str) -> Option<u16> {
     match key {
         "cmd" => Some(55),
+        "alt" => Some(58),
         "Tab" => Some(48),
         "Escape" => Some(53),
         "ArrowLeft" => Some(123),
@@ -28,6 +29,7 @@ fn frame(held: &[&str], pressed: &[&str], released: &[&str]) -> Frame {
         held: held.iter().map(|s| s.to_string()).collect(),
         pressed: pressed.iter().map(|s| s.to_string()).collect(),
         released: released.iter().map(|s| s.to_string()).collect(),
+        os: "macos".into(),
         ..Frame::default()
     }
 }
@@ -119,6 +121,28 @@ fn script_example_switches_and_unload_releases_command() {
             ..
         }
     )));
+}
+#[test]
+fn script_example_uses_alt_on_windows_and_linux() {
+    for os in ["windows", "linux"] {
+        let mut runtime = Runtime::new(keys);
+        let mut example: Definition = serde_json::from_str(include_str!(
+            "../../../apps/companion/behaviors/app-switcher.json"
+        ))
+        .unwrap();
+        example.enabled = true;
+        install(&mut runtime, example);
+        let mut f = frame(&["l1"], &["l1"], &[]);
+        f.os = os.into();
+        runtime.dispatch(&f);
+        let events = runtime.drain();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Output::Key { code: 48, down: true, held } if held.contains(&58) && !held.contains(&55))),
+            "expected Alt+Tab on {os}, got {events:?}"
+        );
+    }
 }
 #[test]
 fn disabling_one_scope_preserves_another_scopes_modifier() {
@@ -433,7 +457,10 @@ fn app_filter_scopes_plugin_and_emits_rumble_and_intent() {
         right: 120,
         duration_ms: 150
     }));
-    assert!(out.iter().any(|o| matches!(o, Output::Intent { name, .. } if name == "snap_ui")));
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Intent { name, .. } if name == "snap_ui"))
+    );
     assert_eq!(runtime.last_handled(), &["cursor_tool".to_string()]);
 }
 

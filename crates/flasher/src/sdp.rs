@@ -81,7 +81,13 @@ pub(crate) fn output_report_len(dev: &HidDevice, report_id: u8, fallback: usize)
 }
 
 /// Build the 16-byte big-endian NXP SDP command packet (without the leading Report ID byte).
-pub(crate) fn build_sdp_command(cmd: u16, address: u32, format: u8, count: u32, data: u32) -> [u8; 16] {
+pub(crate) fn build_sdp_command(
+    cmd: u16,
+    address: u32,
+    format: u8,
+    count: u32,
+    data: u32,
+) -> [u8; 16] {
     let mut buf = [0u8; 16];
     buf[0..2].copy_from_slice(&cmd.to_be_bytes());
     buf[2..6].copy_from_slice(&address.to_be_bytes());
@@ -166,7 +172,13 @@ pub fn upload_flashloader(flashloader: &[u8]) -> Result<()> {
     log::info!("NXP SDP WRITE_FILE status = 0x{code:08X}");
 
     // 4. JUMP_ADDRESS to 0x2000_0400 -> device re-enumerates as 15A2:0073
-    let _ = send_sdp_command(&dev, report1_len, SDP_CMD_JUMP_ADDRESS, FLASHLOADER_JUMP_ADDR, 0);
+    let _ = send_sdp_command(
+        &dev,
+        report1_len,
+        SDP_CMD_JUMP_ADDRESS,
+        FLASHLOADER_JUMP_ADDR,
+        0,
+    );
     Ok(())
 }
 

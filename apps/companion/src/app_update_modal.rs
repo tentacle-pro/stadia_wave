@@ -4,9 +4,11 @@ use nsh_base::{button, dialog};
 use nsh_core::prelude::*;
 
 use crate::app_updater::{self, AppUpdateStage, AppUpdateState};
+use crate::i18n::{self, Locale};
 use crate::pages::{INK, MINT, MUTED, control, rule};
 
 pub(crate) fn modal(
+    locale: Signal<Locale>,
     open: Signal<bool>,
     app_update: Signal<AppUpdateState>,
     app_update_shared: Arc<Mutex<AppUpdateState>>,
@@ -44,7 +46,7 @@ pub(crate) fn modal(
                                         .items_center()
                                         .justify_between()
                                         .child(
-                                            text("Wave Companion 软件更新")
+                                            text(move || i18n::tr(locale, "app_update.title"))
                                                 .text_size(px(15.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(INK)),
@@ -62,13 +64,14 @@ pub(crate) fn modal(
                                 )
                                 .child(rule())
                                 .child(dynamic(move || {
+                                    let _ = locale.get();
                                     let st = app_update.get();
                                     let cur_ver = format!("v{}", app_updater::current_app_version());
                                     let latest_ver = st
                                         .latest
                                         .as_ref()
                                         .map(|r| format!("v{}", r.version))
-                                        .unwrap_or_else(|| "已是最新".into());
+                                        .unwrap_or_else(|| i18n::tr(locale, "app_update.up_to_date"));
 
                                     view()
                                         .flex_row()
@@ -79,18 +82,19 @@ pub(crate) fn modal(
                                         .rounded_md()
                                         .bg(rgb(0xf4f8f7))
                                         .child(
-                                            text(format!("当前版本：{cur_ver}"))
+                                            text(i18n::tfr(locale, "app_update.current_version", &[("ver", &cur_ver)]))
                                                 .text_size(px(12.0))
                                                 .text_color(rgb(MUTED)),
                                         )
                                         .child(
-                                            text(format!("最新版本：{latest_ver}"))
+                                            text(i18n::tfr(locale, "app_update.latest_version", &[("ver", &latest_ver)]))
                                                 .text_size(px(12.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(MINT)),
                                         )
                                 }))
                                 .child(dynamic(move || {
+                                    let _ = locale.get();
                                     let st = app_update.get();
                                     if let Some(rel) = st.latest {
                                         view()
@@ -101,7 +105,7 @@ pub(crate) fn modal(
                                                     .items_center()
                                                     .justify_between()
                                                     .child(
-                                                        text(format!("更新日志 · {}", rel.title))
+                                                        text(i18n::tfr(locale, "common.changelog", &[("title", &rel.title)]))
                                                             .text_size(px(12.0))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(INK)),
@@ -118,7 +122,7 @@ pub(crate) fn modal(
                                                                 }
                                                             })
                                                             .child(
-                                                                text("在 GitHub 查看 ↗")
+                                                                text(i18n::tr(locale, "common.view_on_github"))
                                                                     .text_size(px(11.0))
                                                                     .text_color(rgb(MINT)),
                                                             ),
@@ -148,7 +152,7 @@ pub(crate) fn modal(
                                                         .border_1()
                                                         .border_color(rgb(0xfed7aa))
                                                         .child(
-                                                            text("当前为开发运行环境（或无写入权限），暂不支持原地覆盖，请前往 GitHub Release 下载安装包。")
+                                                            text(move || i18n::tr(locale, "app_update.dev_env_notice"))
                                                                 .text_size(px(11.5))
                                                                 .text_color(rgb(0x9a3412)),
                                                         )
@@ -156,16 +160,16 @@ pub(crate) fn modal(
                                             ))
                                     } else if let Some(err) = st.check_error {
                                         view().p_2().child(
-                                            text(format!("检查更新失败：{err}"))
+                                            text(i18n::tfr(locale, "common.check_failed", &[("err", &err)]))
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(0xb42318)),
                                         )
                                     } else {
                                         view().p_2().child(
                                             text(if st.checking {
-                                                "正在从 GitHub Releases 检查更新（Ed25519 签名校验）…"
+                                                i18n::tr(locale, "app_update.checking_github")
                                             } else {
-                                                "当前已是最新版本。"
+                                                i18n::tr(locale, "app_update.already_latest")
                                             })
                                             .text_size(px(11.5))
                                             .text_color(rgb(MUTED)),
@@ -214,6 +218,7 @@ pub(crate) fn modal(
                                 }))
                                 .child(rule())
                                 .child(dynamic(move || {
+                                    let _ = locale.get();
                                     let st = app_update.get();
                                     let is_done = matches!(st.stage, AppUpdateStage::Done);
                                     let is_busy = st.stage.is_busy();
@@ -237,7 +242,7 @@ pub(crate) fn modal(
                                                             .rounded_md()
                                                             .bg(rgb(MINT))
                                                             .child(
-                                                                text("关闭")
+                                                                text(i18n::tr(locale, "common.close"))
                                                                     .text_size(px(12.0))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(rgb(0xffffff)),
@@ -263,9 +268,9 @@ pub(crate) fn modal(
                                                 .child(
                                                     control().child(
                                                         text(if is_checking {
-                                                            "正在检查…"
+                                                            i18n::tr(locale, "common.checking")
                                                         } else {
-                                                            "重新检查"
+                                                            i18n::tr(locale, "common.recheck")
                                                         })
                                                         .text_size(px(12.0))
                                                         .text_color(rgb(INK)),
@@ -283,7 +288,7 @@ pub(crate) fn modal(
                                                         .on_press(move || open.set(false))
                                                         .child(
                                                             control().child(
-                                                                text("关闭")
+                                                                text(i18n::tr(locale, "common.close"))
                                                                     .text_size(px(12.0))
                                                                     .text_color(rgb(MUTED)),
                                                             ),
@@ -320,13 +325,13 @@ pub(crate) fn modal(
                                                                     .bg(rgb(MINT))
                                                                     .child(
                                                                         text(if is_busy {
-                                                                            "正在更新…"
+                                                                            i18n::tr(locale, "app_update.updating")
                                                                         } else if !can_install {
-                                                                            "前往下载 ↗"
+                                                                            i18n::tr(locale, "app_update.go_download")
                                                                         } else if is_failed {
-                                                                            "重试更新"
+                                                                            i18n::tr(locale, "app_update.retry_update")
                                                                         } else {
-                                                                            "立即更新并重启"
+                                                                            i18n::tr(locale, "app_update.update_and_restart")
                                                                         })
                                                                         .text_size(px(12.0))
                                                                         .font_weight(

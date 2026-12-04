@@ -1,6 +1,6 @@
-use anyhow::{Result, bail, ensure};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use anyhow::Context;
+use anyhow::{Result, bail, ensure};
 #[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, rc::autoreleasepool};
 #[cfg(target_os = "macos")]
@@ -254,7 +254,7 @@ pub fn copy(text: &str) -> Result<()> {
     pasteboard.clearContents();
     ensure!(
         pasteboard.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString }),
-        "无法写入剪贴板"
+        crate::i18n::t("desktop.err_clipboard")
     );
     Ok(())
 }
@@ -275,18 +275,22 @@ pub fn copy(text: &str) -> Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .context("无法启动剪贴板工具")?;
+            .with_context(|| crate::i18n::t("desktop.err_clipboard_tool").to_string())?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(text.as_bytes())?;
         }
         let status = child.wait()?;
-        ensure!(status.success(), "无法写入剪贴板");
+        ensure!(
+            status.success(),
+            "{}",
+            crate::i18n::t("desktop.err_clipboard")
+        );
         return Ok(());
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = text;
-        bail!("当前平台暂不支持剪贴板写入")
+        bail!("{}", crate::i18n::t("desktop.err_clipboard_unsupported"))
     }
 }
 
@@ -294,31 +298,32 @@ impl Target {
     pub fn prepare(&self) -> Result<()> {
         #[cfg(target_os = "macos")]
         {
-            ensure!(
-                authorized(),
-                "请在「系统设置 → 隐私与安全性 → 辅助功能」启用 Wave Companion，或切换适配器至遥控模式"
-            );
+            ensure!(authorized(), "{}", crate::i18n::t("desktop.err_ax_hint"));
             let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)
-                .context("录音时的应用已关闭")?;
+                .with_context(|| crate::i18n::t("desktop.err_app_closed").to_string())?;
             ensure!(
                 app.launchDate()
                     .is_some_and(|date| date.timeIntervalSinceReferenceDate() == self.launched),
-                "录音时的应用已重新启动"
+                "{}",
+                crate::i18n::t("desktop.err_app_restarted")
             );
             let front = NSWorkspace::sharedWorkspace()
                 .frontmostApplication()
-                .context("无法确认前台应用")?
+                .with_context(|| crate::i18n::t("desktop.err_frontmost").to_string())?
                 .processIdentifier();
             if front == self.pid {
                 return Ok(());
             }
             if front as u32 != std::process::id() {
-                bail!("请切回 {} 后再确认粘贴", self.name);
+                bail!(
+                    "{}",
+                    crate::i18n::tf("desktop.err_switch_before_paste", &[("app", &self.name)])
+                );
             }
             ensure!(
                 app.activateWithOptions(NSApplicationActivationOptions::empty()),
-                "无法切回 {}，请手动切回后再确认粘贴",
-                self.name
+                "{}",
+                crate::i18n::tf("desktop.err_switch_manual", &[("app", &self.name)])
             );
             Ok(())
         }
@@ -341,11 +346,15 @@ impl Target {
                 let _ = send_hw_keyboard(0x00, [0; 6]);
                 return Ok(true);
             }
-            ensure!(unsafe { AXIsProcessTrusted() }, "辅助功能权限不可用");
+            ensure!(
+                unsafe { AXIsProcessTrusted() },
+                "{}",
+                crate::i18n::t("desktop.err_ax_untrusted")
+            );
             let mut events = Vec::with_capacity(2);
             for down in [true, false] {
-                let event =
-                    CGEvent::new_keyboard_event(None, 9, down).context("无法创建 macOS 粘贴事件")?;
+                let event = CGEvent::new_keyboard_event(None, 9, down)
+                    .with_context(|| crate::i18n::t("desktop.err_cgevent").to_string())?;
                 CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
                 events.push(event);
             }
@@ -666,7 +675,7 @@ fn launcher_name(pid: i32) -> String {
             if let Some(bundle) = app_bundle(&executable) {
                 let name = bundle_name(&bundle);
                 return if through_shell {
-                    format!("{name}（经终端）")
+                    crate::i18n::tf("desktop.app_via_terminal", &[("name", &name)])
                 } else {
                     name
                 };
@@ -675,7 +684,7 @@ fn launcher_name(pid: i32) -> String {
         }
         parent = parent_of(current);
     }
-    "系统（访达或登录项）".to_string()
+    crate::i18n::t("desktop.app_system").to_string()
 }
 
 fn is_shell(executable: &Path) -> bool {

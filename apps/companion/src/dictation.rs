@@ -85,7 +85,8 @@ impl Dictation {
                 Ok(runtime) => runtime,
                 Err(error) => {
                     if let Some(inner) = shared.upgrade() {
-                        inner.lock().unwrap().state.notice = format!("无法启动转写：{error}");
+                        inner.lock().unwrap().state.notice =
+                            crate::i18n::tf("dictation.err_start", &[("err", &error.to_string())]);
                     }
                     return;
                 }
@@ -186,7 +187,7 @@ impl Dictation {
         let (target, language) = {
             let mut inner = self.inner.lock().unwrap();
             if inner.state.draft.is_some() {
-                inner.state.notice = "已有待处理草稿，请先按 A 粘贴或按 B 丢弃。".into();
+                inner.state.notice = crate::i18n::t("dictation.notice_pending_draft").into();
                 return None;
             }
             inner.state.notice.clear();
@@ -219,7 +220,10 @@ impl Dictation {
                         if let Some(draft) = guard.state.draft.as_mut()
                             && draft.id() == id
                         {
-                            draft.phase = Phase::Error(format!("无法启动流式转写：{error}"));
+                            draft.phase = Phase::Error(crate::i18n::tf(
+                                "dictation.err_start_stream",
+                                &[("err", &error.to_string())],
+                            ));
                         }
                     }
                     return;
@@ -243,7 +247,9 @@ impl Dictation {
                     }
                 },
             ));
-            let Some(inner) = shared.upgrade() else { return };
+            let Some(inner) = shared.upgrade() else {
+                return;
+            };
             let mut guard = inner.lock().unwrap();
             let Some(draft) = guard.state.draft.as_mut() else {
                 return;
@@ -259,7 +265,7 @@ impl Dictation {
                 }
                 Ok(_) => {
                     crate::statistics::update(|stats| stats.failure += 1);
-                    draft.phase = Phase::Error("没有识别到语音内容".into());
+                    draft.phase = Phase::Error(crate::i18n::t("asr.err_no_speech").into());
                 }
                 Err(error) => {
                     crate::statistics::update(|stats| stats.failure += 1);
@@ -373,7 +379,7 @@ impl Dictation {
         let Some((_, target)) = target else { return };
         if let Some(draft) = &inner.state.draft {
             if draft.id() != recording.id {
-                inner.state.notice = "已有待处理草稿。新录音已保存，可从下方打开。".into();
+                inner.state.notice = crate::i18n::t("dictation.notice_pending_saved").into();
             }
             return;
         }
@@ -400,7 +406,7 @@ impl Dictation {
             .is_err()
             && let Some(draft) = inner.state.draft.as_mut()
         {
-            draft.phase = Phase::Error("转写任务已停止".into());
+            draft.phase = Phase::Error(crate::i18n::t("dictation.err_stopped").into());
         }
     }
 
@@ -423,7 +429,7 @@ impl Dictation {
         };
         if draft.phase == Phase::Ready && !draft.text.trim().is_empty() {
             inner.state.notice = match desktop::copy(&draft.text) {
-                Ok(()) => "已复制草稿".into(),
+                Ok(()) => crate::i18n::t("dictation.notice_copied").into(),
                 Err(error) => error.to_string(),
             };
         }
@@ -450,7 +456,9 @@ impl Dictation {
             .as_ref()
             .is_some_and(|draft| draft.id() == id)
         {
-            inner.state.clear_draft("已丢弃草稿");
+            inner
+                .state
+                .clear_draft(crate::i18n::t("dictation.notice_discarded"));
             let _ = self.jobs.send(None);
         }
     }
@@ -494,7 +502,7 @@ impl Dictation {
         if let Some(action) = state.action.take() {
             match action {
                 Action::Discard => {
-                    state.clear_draft("已丢弃草稿");
+                    state.clear_draft(crate::i18n::t("dictation.notice_discarded"));
                     let _ = self.jobs.send(None);
                 }
                 Action::Paste if connected => {
@@ -502,17 +510,22 @@ impl Dictation {
                         state.notice = error.to_string();
                     }
                 }
-                Action::Paste => state.notice = "请重新连接 Bridge 后再粘贴。也可先复制。".into(),
+                Action::Paste => {
+                    state.notice = crate::i18n::t("dictation.notice_reconnect_bridge").into()
+                }
             }
         }
         if let Some(deadline) = state.paste_deadline {
             let result = if connected {
                 state.try_paste(deadline)
             } else {
-                Err(anyhow::anyhow!("Bridge 已断开。可复制草稿。"))
+                Err(anyhow::anyhow!(
+                    "{}",
+                    crate::i18n::t("dictation.err_bridge_disconnected")
+                ))
             };
             match result {
-                Ok(true) => state.clear_draft("已向目标应用发送粘贴指令"),
+                Ok(true) => state.clear_draft(crate::i18n::t("dictation.notice_paste_sent")),
                 Ok(false) => {}
                 Err(error) => {
                     state.paste_deadline = None;
@@ -534,12 +547,19 @@ impl State {
 
     fn prepare_paste(&mut self) -> anyhow::Result<()> {
         use anyhow::{Context, ensure};
-        let draft = self.draft.as_ref().context("没有待粘贴的草稿")?;
-        ensure!(!draft.text.trim().is_empty(), "草稿为空");
+        let draft = self
+            .draft
+            .as_ref()
+            .with_context(|| crate::i18n::t("dictation.err_no_draft").to_string())?;
+        ensure!(
+            !draft.text.trim().is_empty(),
+            "{}",
+            crate::i18n::t("dictation.err_empty_draft")
+        );
         draft
             .target
             .as_ref()
-            .context("录音开始时未找到目标应用，请使用复制")?
+            .with_context(|| crate::i18n::t("dictation.err_no_target_app").to_string())?
             .prepare()?;
         self.paste_deadline = Some(Instant::now() + Duration::from_secs(1));
         Ok(())
@@ -550,8 +570,8 @@ impl State {
         let target = draft.target.as_ref().unwrap();
         anyhow::ensure!(
             Instant::now() <= deadline,
-            "无法切回 {}，可先复制草稿",
-            target.name
+            "{}",
+            crate::i18n::tf("dictation.err_switch_app", &[("app", &target.name)])
         );
         target.paste_if_frontmost(&draft.text)
     }
@@ -602,12 +622,12 @@ mod tests {
         dictation.controller_input("bridge", "c0", &["a".into()]);
         let (draft, notice) = dictation.update_desktop(None);
         assert_eq!(draft.unwrap().text, "测试");
-        assert!(notice.contains("重新连接"));
+        assert!(notice.contains("reconnect") || notice.contains("重新连接"));
 
         dictation.controller_input("bridge", "c0", &["a".into()]);
         let (draft, notice) = dictation.update_desktop(Some("bridge"));
         assert_eq!(draft.unwrap().text, "测试");
-        assert!(notice.contains("未找到目标应用"));
+        assert!(notice.contains("target app") || notice.contains("未找到目标应用"));
 
         dictation.controller_input("bridge", "c0", &["b".into()]);
         assert!(dictation.update_desktop(Some("bridge")).0.is_none());

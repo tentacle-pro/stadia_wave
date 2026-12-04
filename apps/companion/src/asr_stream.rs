@@ -30,8 +30,13 @@ const PCM_CHUNK_BYTES: usize = 3200;
 /// Validate a WebSocket endpoint URL (`wss://`, or `ws://` on loopback).
 pub fn validate_ws_endpoint(raw: &str) -> Result<Url> {
     let raw = raw.trim();
-    ensure!(!raw.is_empty(), "请填写流式服务 WebSocket 地址");
-    let mut url = Url::parse(raw).context("服务地址格式不正确")?;
+    ensure!(
+        !raw.is_empty(),
+        "{}",
+        crate::i18n::t("asr_stream.err_ws_empty")
+    );
+    let mut url =
+        Url::parse(raw).with_context(|| crate::i18n::t("asr.err_url_format").to_string())?;
     match url.scheme() {
         "https" => {
             let _ = url.set_scheme("wss");
@@ -40,19 +45,30 @@ pub fn validate_ws_endpoint(raw: &str) -> Result<Url> {
             let _ = url.set_scheme("ws");
         }
         "wss" | "ws" => {}
-        other => bail!("流式服务仅支持 wss://（本机可用 ws://），不支持 {other}://"),
+        other => bail!(
+            "{}",
+            crate::i18n::tf("asr_stream.err_ws_scheme", &[("scheme", other)])
+        ),
     }
     if url.scheme() == "ws" {
         let host = url.host_str().unwrap_or_default();
         let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
-        ensure!(loopback, "非本机流式服务请使用 wss://");
+        ensure!(
+            loopback,
+            "{}",
+            crate::i18n::t("asr_stream.err_ws_wss_required")
+        );
     }
     Ok(url)
 }
 
 /// Extract raw PCM16 payload from a 16 kHz mono WAV file and split it into 100 ms chunks.
 pub fn wav_to_pcm_chunks(wav: &[u8]) -> Result<Vec<Vec<u8>>> {
-    ensure!(wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE", "录音文件不是有效的 WAV 格式");
+    ensure!(
+        wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE",
+        "{}",
+        crate::i18n::t("asr_stream.err_invalid_wav")
+    );
     let mut offset = 12usize;
     let mut pcm: Option<&[u8]> = None;
     while offset + 8 <= wav.len() {
@@ -71,8 +87,12 @@ pub fn wav_to_pcm_chunks(wav: &[u8]) -> Result<Vec<Vec<u8>>> {
         }
         offset = end + (size % 2);
     }
-    let pcm = pcm.context("WAV 文件中未找到音频数据块")?;
-    ensure!(!pcm.is_empty(), "录音音频数据为空");
+    let pcm = pcm.with_context(|| crate::i18n::t("asr_stream.err_no_data_chunk").to_string())?;
+    ensure!(
+        !pcm.is_empty(),
+        "{}",
+        crate::i18n::t("asr_stream.err_empty_audio")
+    );
     Ok(pcm.chunks(PCM_CHUNK_BYTES).map(|c| c.to_vec()).collect())
 }
 
@@ -83,7 +103,10 @@ pub async fn check_stream(target: &asr::Target) -> Result<String> {
         "doubao" => doubao_check(provider, target).await,
         "aliyun" => aliyun_check(provider, target).await,
         "gemini" => gemini_check(provider, target).await,
-        other => bail!("服务 {other} 不支持流式协议"),
+        other => bail!(
+            "{}",
+            crate::i18n::tf("asr_stream.err_unsupported_protocol", &[("id", other)])
+        ),
     }
 }
 
@@ -101,7 +124,10 @@ pub async fn run_stream(
         "doubao" => doubao_stream(provider, target, language, pcm_rx, on_partial).await,
         "aliyun" => aliyun_stream(provider, target, language, pcm_rx, on_partial).await,
         "gemini" => gemini_stream(provider, target, language, pcm_rx, on_partial).await,
-        other => bail!("服务 {other} 不支持流式协议"),
+        other => bail!(
+            "{}",
+            crate::i18n::tf("asr_stream.err_unsupported_protocol", &[("id", other)])
+        ),
     }
 }
 
@@ -138,7 +164,8 @@ struct DoubaoFrame {
 
 impl DoubaoFrame {
     fn is_last(&self) -> bool {
-        (self.flags & DOUBAO_FLAG_LAST) != 0 || ((self.flags & DOUBAO_FLAG_SEQ) != 0 && self.seq < 0)
+        (self.flags & DOUBAO_FLAG_LAST) != 0
+            || ((self.flags & DOUBAO_FLAG_SEQ) != 0 && self.seq < 0)
     }
 
     fn encode(&self) -> Result<Vec<u8>> {
@@ -149,7 +176,10 @@ impl DoubaoFrame {
                 enc.write_all(&self.payload)?;
                 enc.finish()?
             }
-            c => bail!("未知的压缩类型 {c}"),
+            c => bail!(
+                "{}",
+                crate::i18n::tf("asr_stream.err_unknown_comp", &[("code", &c.to_string())])
+            ),
         };
         let mut out = Vec::with_capacity(16 + payload.len());
         out.push((DOUBAO_PROTO_VER << 4) | 1);
@@ -170,17 +200,33 @@ impl DoubaoFrame {
     }
 
     fn decode(raw: &[u8]) -> Result<Self> {
-        ensure!(raw.len() >= 4, "豆包响应帧长度不足");
-        ensure!((raw[0] >> 4) == DOUBAO_PROTO_VER, "豆包协议版本不匹配");
+        ensure!(
+            raw.len() >= 4,
+            "{}",
+            crate::i18n::t("asr_stream.err_doubao_short_frame")
+        );
+        ensure!(
+            (raw[0] >> 4) == DOUBAO_PROTO_VER,
+            "{}",
+            crate::i18n::t("asr_stream.err_doubao_proto")
+        );
         let hsize = ((raw[0] & 0x0F) as usize) * 4;
-        ensure!(hsize >= 4 && hsize <= raw.len(), "豆包帧头大小异常");
+        ensure!(
+            hsize >= 4 && hsize <= raw.len(),
+            "{}",
+            crate::i18n::t("asr_stream.err_doubao_header")
+        );
         let msg_type = raw[1] >> 4;
         let flags = raw[1] & 0x0F;
         let serialization = raw[2] >> 4;
         let compression = raw[2] & 0x0F;
         let mut p = &raw[hsize..];
         let mut read_u32 = || -> Result<u32> {
-            ensure!(p.len() >= 4, "豆包响应帧被截断");
+            ensure!(
+                p.len() >= 4,
+                "{}",
+                crate::i18n::t("asr_stream.err_doubao_truncated_frame")
+            );
             let v = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
             p = &p[4..];
             Ok(v)
@@ -200,7 +246,11 @@ impl DoubaoFrame {
         };
         let body = if msg_type != DOUBAO_MSG_SERVER_ACK {
             let len = read_u32()? as usize;
-            ensure!(len <= p.len(), "豆包响应负载被截断");
+            ensure!(
+                len <= p.len(),
+                "{}",
+                crate::i18n::t("asr_stream.err_doubao_truncated_payload")
+            );
             &p[..len]
         } else {
             p
@@ -213,11 +263,16 @@ impl DoubaoFrame {
                 } else {
                     let mut dec = GzDecoder::new(body);
                     let mut buf = Vec::new();
-                    dec.read_to_end(&mut buf).context("豆包 gzip 响应解压失败")?;
+                    dec.read_to_end(&mut buf).with_context(|| {
+                        crate::i18n::t("asr_stream.err_doubao_gzip").to_string()
+                    })?;
                     buf
                 }
             }
-            c => bail!("豆包未知压缩格式 {c}"),
+            c => bail!(
+                "{}",
+                crate::i18n::tf("asr_stream.err_doubao_comp", &[("code", &c.to_string())])
+            ),
         };
         Ok(Self {
             msg_type,
@@ -234,9 +289,17 @@ impl DoubaoFrame {
 fn doubao_ws_request(
     provider: &asr::Provider,
     target: &asr::Target,
-) -> Result<(tokio_tungstenite::tungstenite::http::Request<()>, String, Url)> {
+) -> Result<(
+    tokio_tungstenite::tungstenite::http::Request<()>,
+    String,
+    Url,
+)> {
     let key = target.api_key.trim();
-    ensure!(!key.is_empty(), "请先填写豆包 API Key / Access Token");
+    ensure!(
+        !key.is_empty(),
+        "{}",
+        crate::i18n::t("asr_stream.err_doubao_key")
+    );
     let model = if target.model.trim().is_empty() {
         provider.default_model
     } else {
@@ -248,19 +311,40 @@ fn doubao_ws_request(
         target.endpoint.trim()
     };
     let url = validate_ws_endpoint(ep_raw)?;
-    let mut req = url.as_str().into_client_request().context("构建豆包 WebSocket 请求失败")?;
+    let mut req = url
+        .as_str()
+        .into_client_request()
+        .with_context(|| crate::i18n::t("asr_stream.err_doubao_req").to_string())?;
     let id = uuid::Uuid::new_v4().to_string();
     let headers = req.headers_mut();
     let app_id = target.app_id.trim();
     if app_id.is_empty() {
-        headers.insert(HeaderName::from_static("x-api-key"), HeaderValue::from_str(key)?);
+        headers.insert(
+            HeaderName::from_static("x-api-key"),
+            HeaderValue::from_str(key)?,
+        );
     } else {
-        headers.insert(HeaderName::from_static("x-api-app-key"), HeaderValue::from_str(app_id)?);
-        headers.insert(HeaderName::from_static("x-api-access-key"), HeaderValue::from_str(key)?);
+        headers.insert(
+            HeaderName::from_static("x-api-app-key"),
+            HeaderValue::from_str(app_id)?,
+        );
+        headers.insert(
+            HeaderName::from_static("x-api-access-key"),
+            HeaderValue::from_str(key)?,
+        );
     }
-    headers.insert(HeaderName::from_static("x-api-resource-id"), HeaderValue::from_str(model)?);
-    headers.insert(HeaderName::from_static("x-api-request-id"), HeaderValue::from_str(&id)?);
-    headers.insert(HeaderName::from_static("x-api-connect-id"), HeaderValue::from_str(&id)?);
+    headers.insert(
+        HeaderName::from_static("x-api-resource-id"),
+        HeaderValue::from_str(model)?,
+    );
+    headers.insert(
+        HeaderName::from_static("x-api-request-id"),
+        HeaderValue::from_str(&id)?,
+    );
+    headers.insert(
+        HeaderName::from_static("x-api-connect-id"),
+        HeaderValue::from_str(&id)?,
+    );
     Ok((req, model.to_owned(), url))
 }
 
@@ -337,8 +421,8 @@ async fn doubao_check(provider: &asr::Provider, target: &asr::Target) -> Result<
     let (req, model, url) = doubao_ws_request(provider, target)?;
     let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(req))
         .await
-        .context("连接豆包流式服务超时")?
-        .context("连接豆包流式服务失败（请检查 API Key / 资源 ID）")?;
+        .with_context(|| crate::i18n::t("asr_stream.err_doubao_timeout").to_string())?
+        .with_context(|| crate::i18n::t("asr_stream.err_doubao_connect").to_string())?;
     let init = DoubaoFrame {
         msg_type: DOUBAO_MSG_FULL_CLIENT,
         flags: 0,
@@ -352,17 +436,32 @@ async fn doubao_check(provider: &asr::Provider, target: &asr::Target) -> Result<
     ws.send(Message::Binary(init.into())).await?;
     let msg = tokio::time::timeout(CONNECT_TIMEOUT, ws.next())
         .await
-        .context("等待豆包握手响应超时")?
-        .context("豆包连接意外断开")??;
+        .with_context(|| crate::i18n::t("asr_stream.err_doubao_handshake_timeout").to_string())?
+        .with_context(|| crate::i18n::t("asr_stream.err_doubao_closed").to_string())??;
     if let Message::Binary(data) = msg {
         let frame = DoubaoFrame::decode(&data)?;
         if frame.msg_type == DOUBAO_MSG_SERVER_ERR {
             let detail = String::from_utf8_lossy(&frame.payload);
-            bail!("豆包服务拒绝（{}）：{}", frame.code, detail.trim());
+            bail!(
+                "{}",
+                crate::i18n::tf(
+                    "asr_stream.err_doubao_rejected",
+                    &[("code", &frame.code.to_string()), ("detail", detail.trim())]
+                )
+            );
         }
     }
     let _ = ws.close(None).await;
-    Ok(format!("已连接 {}（{}，流式就绪）", provider.label, model))
+    Ok(crate::i18n::tf(
+        "asr_stream.connected_ready",
+        &[
+            (
+                "label",
+                provider.localized_label(crate::i18n::current_locale()),
+            ),
+            ("model", &model),
+        ],
+    ))
 }
 
 async fn doubao_stream(
@@ -375,8 +474,8 @@ async fn doubao_stream(
     let (req, _model, url) = doubao_ws_request(provider, target)?;
     let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(req))
         .await
-        .context("连接豆包流式服务超时")?
-        .context("连接豆包流式服务失败")?;
+        .with_context(|| crate::i18n::t("asr_stream.err_doubao_timeout").to_string())?
+        .with_context(|| crate::i18n::t("asr_stream.err_doubao_connect_short").to_string())?;
     let (mut sink, mut stream) = ws.split();
 
     let init = DoubaoFrame {
@@ -394,13 +493,19 @@ async fn doubao_stream(
     // Wait for initial ACK/response
     if let Some(first) = tokio::time::timeout(CONNECT_TIMEOUT, stream.next())
         .await
-        .context("等待豆包握手确认超时")?
+        .with_context(|| crate::i18n::t("asr_stream.err_doubao_ack_timeout").to_string())?
     {
         if let Message::Binary(data) = first? {
             let frame = DoubaoFrame::decode(&data)?;
             if frame.msg_type == DOUBAO_MSG_SERVER_ERR {
                 let detail = String::from_utf8_lossy(&frame.payload);
-                bail!("豆包服务错误（{}）：{}", frame.code, detail.trim());
+                bail!(
+                    "{}",
+                    crate::i18n::tf(
+                        "asr_stream.err_doubao_service",
+                        &[("code", &frame.code.to_string()), ("detail", detail.trim())]
+                    )
+                );
             }
         }
     }
@@ -443,7 +548,7 @@ async fn doubao_stream(
     let recv_res: Result<()> = async {
         while let Some(msg) = tokio::time::timeout(FINAL_TIMEOUT, stream.next())
             .await
-            .context("等待豆包最终识别结果超时")?
+            .with_context(|| crate::i18n::t("asr_stream.err_doubao_final_timeout").to_string())?
         {
             let msg = msg?;
             match msg {
@@ -456,7 +561,13 @@ async fn doubao_stream(
                                 break;
                             }
                             let detail = String::from_utf8_lossy(&frame.payload);
-                            bail!("豆包服务错误（{}）：{}", frame.code, detail.trim());
+                            bail!(
+                                "{}",
+                                crate::i18n::tf(
+                                    "asr_stream.err_doubao_service",
+                                    &[("code", &frame.code.to_string()), ("detail", detail.trim())]
+                                )
+                            );
                         }
                         DOUBAO_MSG_FULL_SERVER => {
                             if let Some(t) = doubao_parse_text(&frame.payload)
@@ -556,9 +667,17 @@ pub fn aliyun_endpoint(raw: &str, model: &str) -> Result<Url> {
 fn aliyun_ws_request(
     provider: &asr::Provider,
     target: &asr::Target,
-) -> Result<(tokio_tungstenite::tungstenite::http::Request<()>, String, bool)> {
+) -> Result<(
+    tokio_tungstenite::tungstenite::http::Request<()>,
+    String,
+    bool,
+)> {
     let key = target.api_key.trim();
-    ensure!(!key.is_empty(), "请先填写阿里云百炼 API Key");
+    ensure!(
+        !key.is_empty(),
+        "{}",
+        crate::i18n::t("asr_stream.err_bailian_key")
+    );
     let model = if target.model.trim().is_empty() {
         provider.default_model
     } else {
@@ -566,7 +685,10 @@ fn aliyun_ws_request(
     };
     let realtime = aliyun_is_realtime(model);
     let url = aliyun_endpoint(&target.endpoint, model)?;
-    let mut req = url.as_str().into_client_request().context("构建阿里云百炼 WebSocket 请求失败")?;
+    let mut req = url
+        .as_str()
+        .into_client_request()
+        .with_context(|| crate::i18n::t("asr_stream.err_bailian_req").to_string())?;
     let headers = req.headers_mut();
     headers.insert(
         HeaderName::from_static("authorization"),
@@ -640,8 +762,8 @@ async fn aliyun_check(provider: &asr::Provider, target: &asr::Target) -> Result<
     let (req, model, realtime) = aliyun_ws_request(provider, target)?;
     let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(req))
         .await
-        .context("连接阿里云百炼流式服务超时")?
-        .context("连接阿里云百炼失败（请检查 API Key）")?;
+        .with_context(|| crate::i18n::t("asr_stream.err_bailian_timeout").to_string())?
+        .with_context(|| crate::i18n::t("asr_stream.err_bailian_connect").to_string())?;
     let task_id = uuid::Uuid::new_v4().simple().to_string();
     ws.send(Message::Text(
         aliyun_start_msg(&model, realtime, &task_id, "").into(),
@@ -651,9 +773,13 @@ async fn aliyun_check(provider: &asr::Provider, target: &asr::Target) -> Result<
     let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
     loop {
         let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
-        ensure!(!remain.is_zero(), "等待阿里云百炼握手确认超时");
+        ensure!(
+            !remain.is_zero(),
+            "{}",
+            crate::i18n::t("asr_stream.err_bailian_ack_timeout")
+        );
         let Some(msg) = tokio::time::timeout(remain, ws.next()).await.ok().flatten() else {
-            bail!("阿里云百炼连接提前关闭");
+            bail!("{}", crate::i18n::t("asr_stream.err_bailian_closed"));
         };
         if let Message::Text(txt) = msg? {
             let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
@@ -667,10 +793,16 @@ async fn aliyun_check(provider: &asr::Provider, target: &asr::Target) -> Result<
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or(&txt);
-                    bail!("阿里云百炼拒绝：{msg}");
+                    bail!(
+                        "{}",
+                        crate::i18n::tf("asr_stream.err_bailian_rejected", &[("msg", msg)])
+                    );
                 }
             } else {
-                let ev = v.pointer("/header/event").and_then(Value::as_str).unwrap_or("");
+                let ev = v
+                    .pointer("/header/event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if ev == "task-started" {
                     break;
                 }
@@ -679,13 +811,25 @@ async fn aliyun_check(provider: &asr::Provider, target: &asr::Target) -> Result<
                         .pointer("/header/error_message")
                         .and_then(Value::as_str)
                         .unwrap_or(&txt);
-                    bail!("阿里云百炼拒绝：{msg}");
+                    bail!(
+                        "{}",
+                        crate::i18n::tf("asr_stream.err_bailian_rejected", &[("msg", msg)])
+                    );
                 }
             }
         }
     }
     let _ = ws.close(None).await;
-    Ok(format!("已连接 {}（{}，流式就绪）", provider.label, model))
+    Ok(crate::i18n::tf(
+        "asr_stream.connected_ready",
+        &[
+            (
+                "label",
+                provider.localized_label(crate::i18n::current_locale()),
+            ),
+            ("model", &model),
+        ],
+    ))
 }
 
 async fn aliyun_stream(
@@ -698,8 +842,8 @@ async fn aliyun_stream(
     let (req, model, realtime) = aliyun_ws_request(provider, target)?;
     let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(req))
         .await
-        .context("连接阿里云百炼流式服务超时")?
-        .context("连接阿里云百炼流式服务失败")?;
+        .with_context(|| crate::i18n::t("asr_stream.err_bailian_timeout").to_string())?
+        .with_context(|| crate::i18n::t("asr_stream.err_bailian_connect_short").to_string())?;
     let (mut sink, mut stream) = ws.split();
 
     let task_id = uuid::Uuid::new_v4().simple().to_string();
@@ -712,9 +856,17 @@ async fn aliyun_stream(
     let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
     loop {
         let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
-        ensure!(!remain.is_zero(), "等待阿里云百炼会话就绪超时");
-        let Some(msg) = tokio::time::timeout(remain, stream.next()).await.ok().flatten() else {
-            bail!("阿里云百炼连接提前关闭");
+        ensure!(
+            !remain.is_zero(),
+            "{}",
+            crate::i18n::t("asr_stream.err_bailian_session_timeout")
+        );
+        let Some(msg) = tokio::time::timeout(remain, stream.next())
+            .await
+            .ok()
+            .flatten()
+        else {
+            bail!("{}", crate::i18n::t("asr_stream.err_bailian_closed"));
         };
         if let Message::Text(txt) = msg? {
             let v: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
@@ -728,10 +880,16 @@ async fn aliyun_stream(
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or(&txt);
-                    bail!("阿里云百炼错误：{msg}");
+                    bail!(
+                        "{}",
+                        crate::i18n::tf("asr_stream.err_bailian_error", &[("msg", msg)])
+                    );
                 }
             } else {
-                let ev = v.pointer("/header/event").and_then(Value::as_str).unwrap_or("");
+                let ev = v
+                    .pointer("/header/event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if ev == "task-started" {
                     break;
                 }
@@ -740,7 +898,10 @@ async fn aliyun_stream(
                         .pointer("/header/error_message")
                         .and_then(Value::as_str)
                         .unwrap_or(&txt);
-                    bail!("阿里云百炼错误：{msg}");
+                    bail!(
+                        "{}",
+                        crate::i18n::tf("asr_stream.err_bailian_error", &[("msg", msg)])
+                    );
                 }
             }
         }
@@ -787,7 +948,7 @@ async fn aliyun_stream(
     let recv_res: Result<()> = async {
         while let Some(msg) = tokio::time::timeout(FINAL_TIMEOUT, stream.next())
             .await
-            .context("等待阿里云百炼最终结果超时")?
+            .with_context(|| crate::i18n::t("asr_stream.err_bailian_final_timeout").to_string())?
         {
             match msg? {
                 Message::Text(txt) => {
@@ -824,19 +985,31 @@ async fn aliyun_stream(
                                     .pointer("/error/message")
                                     .and_then(Value::as_str)
                                     .unwrap_or(&txt);
-                                if !sentences.is_empty() && msg.to_ascii_lowercase().contains("task failed") {
+                                if !sentences.is_empty()
+                                    && msg.to_ascii_lowercase().contains("task failed")
+                                {
                                     break;
                                 }
-                                bail!("阿里云百炼错误：{msg}");
+                                bail!(
+                                    "{}",
+                                    crate::i18n::tf(
+                                        "asr_stream.err_bailian_error",
+                                        &[("msg", msg)]
+                                    )
+                                );
                             }
                             _ => {}
                         }
                     } else {
-                        let ev = v.pointer("/header/event").and_then(Value::as_str).unwrap_or("");
+                        let ev = v
+                            .pointer("/header/event")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
                         match ev {
                             "result-generated" => {
                                 if let Some(s) = v.pointer("/payload/output/sentence") {
-                                    if s.get("heartbeat").and_then(Value::as_bool).unwrap_or(false) {
+                                    if s.get("heartbeat").and_then(Value::as_bool).unwrap_or(false)
+                                    {
                                         continue;
                                     }
                                     let id = s
@@ -862,7 +1035,13 @@ async fn aliyun_stream(
                                     .pointer("/header/error_message")
                                     .and_then(Value::as_str)
                                     .unwrap_or(&txt);
-                                bail!("阿里云百炼错误：{msg}");
+                                bail!(
+                                    "{}",
+                                    crate::i18n::tf(
+                                        "asr_stream.err_bailian_error",
+                                        &[("msg", msg)]
+                                    )
+                                );
                             }
                             _ => {}
                         }
@@ -891,7 +1070,11 @@ const GEMINI_DEFAULT_PATH: &str =
 
 fn gemini_connect_url(provider: &asr::Provider, target: &asr::Target) -> Result<(Url, String)> {
     let key = target.api_key.trim();
-    ensure!(!key.is_empty(), "请先填写 Google Gemini API Key");
+    ensure!(
+        !key.is_empty(),
+        "{}",
+        crate::i18n::t("asr_stream.err_gemini_key")
+    );
     let model = if target.model.trim().is_empty() {
         provider.default_model
     } else {
@@ -996,7 +1179,7 @@ fn gemini_extract_error(v: &Value) -> Option<String> {
         .get("message")
         .and_then(Value::as_str)
         .or_else(|| err.get("status").and_then(Value::as_str))
-        .unwrap_or("Gemini 服务返回错误");
+        .unwrap_or_else(|| crate::i18n::t("asr_stream.err_gemini_default"));
     Some(msg.to_owned())
 }
 
@@ -1004,36 +1187,58 @@ async fn gemini_check(provider: &asr::Provider, target: &asr::Target) -> Result<
     let (url, model) = gemini_connect_url(provider, target)?;
     let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(url.as_str()))
         .await
-        .context("连接 Google Gemini Live 超时")?
-        .context("连接 Google Gemini Live 失败（请检查网络与 API Key）")?;
+        .with_context(|| crate::i18n::t("asr_stream.err_gemini_timeout").to_string())?
+        .with_context(|| crate::i18n::t("asr_stream.err_gemini_connect").to_string())?;
     ws.send(Message::Text(gemini_setup_msg(&model, "").into()))
         .await?;
     let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
     loop {
         let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
-        ensure!(!remain.is_zero(), "等待 Gemini setupComplete 超时");
+        ensure!(
+            !remain.is_zero(),
+            "{}",
+            crate::i18n::t("asr_stream.err_gemini_setup_timeout")
+        );
         let Some(msg) = tokio::time::timeout(remain, ws.next()).await.ok().flatten() else {
-            bail!("Gemini 连接提前关闭");
+            bail!("{}", crate::i18n::t("asr_stream.err_gemini_closed"));
         };
         let bytes = match msg? {
             Message::Text(t) => t.as_bytes().to_vec(),
             Message::Binary(b) => b.to_vec(),
             Message::Close(f) => {
                 let reason = f.map(|c| c.reason.to_string()).unwrap_or_default();
-                bail!("Gemini 关闭连接：{reason}");
+                bail!(
+                    "{}",
+                    crate::i18n::tf(
+                        "asr_stream.err_gemini_closed_reason",
+                        &[("reason", &reason)]
+                    )
+                );
             }
             _ => continue,
         };
         let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if let Some(err) = gemini_extract_error(&v) {
-            bail!("Gemini 拒绝：{err}");
+            bail!(
+                "{}",
+                crate::i18n::tf("asr_stream.err_gemini_rejected", &[("err", &err)])
+            );
         }
         if v.get("setupComplete").is_some() || v.get("setup_complete").is_some() {
             break;
         }
     }
     let _ = ws.close(None).await;
-    Ok(format!("已连接 {}（{}，流式就绪）", provider.label, model))
+    Ok(crate::i18n::tf(
+        "asr_stream.connected_ready",
+        &[
+            (
+                "label",
+                provider.localized_label(crate::i18n::current_locale()),
+            ),
+            ("model", &model),
+        ],
+    ))
 }
 
 async fn gemini_stream(
@@ -1046,8 +1251,8 @@ async fn gemini_stream(
     let (url, model) = gemini_connect_url(provider, target)?;
     let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(url.as_str()))
         .await
-        .context("连接 Google Gemini Live 超时")?
-        .context("连接 Google Gemini Live 失败")?;
+        .with_context(|| crate::i18n::t("asr_stream.err_gemini_timeout").to_string())?
+        .with_context(|| crate::i18n::t("asr_stream.err_gemini_connect_short").to_string())?;
     let (mut sink, mut stream) = ws.split();
 
     sink.send(Message::Text(gemini_setup_msg(&model, language).into()))
@@ -1056,22 +1261,39 @@ async fn gemini_stream(
     let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
     loop {
         let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
-        ensure!(!remain.is_zero(), "等待 Gemini setupComplete 超时");
-        let Some(msg) = tokio::time::timeout(remain, stream.next()).await.ok().flatten() else {
-            bail!("Gemini 连接提前关闭");
+        ensure!(
+            !remain.is_zero(),
+            "{}",
+            crate::i18n::t("asr_stream.err_gemini_setup_timeout")
+        );
+        let Some(msg) = tokio::time::timeout(remain, stream.next())
+            .await
+            .ok()
+            .flatten()
+        else {
+            bail!("{}", crate::i18n::t("asr_stream.err_gemini_closed"));
         };
         let bytes = match msg? {
             Message::Text(t) => t.as_bytes().to_vec(),
             Message::Binary(b) => b.to_vec(),
             Message::Close(f) => {
                 let reason = f.map(|c| c.reason.to_string()).unwrap_or_default();
-                bail!("Gemini 关闭连接：{reason}");
+                bail!(
+                    "{}",
+                    crate::i18n::tf(
+                        "asr_stream.err_gemini_closed_reason",
+                        &[("reason", &reason)]
+                    )
+                );
             }
             _ => continue,
         };
         let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if let Some(err) = gemini_extract_error(&v) {
-            bail!("Gemini 错误：{err}");
+            bail!(
+                "{}",
+                crate::i18n::tf("asr_stream.err_gemini_error", &[("err", &err)])
+            );
         }
         if v.get("setupComplete").is_some() || v.get("setup_complete").is_some() {
             break;
@@ -1121,7 +1343,12 @@ async fn gemini_stream(
             let Some(msg) = (match next {
                 Ok(m) => m,
                 Err(_) if finishing => break,
-                Err(_) => return Err(anyhow!("等待 Gemini 识别结果超时")),
+                Err(_) => {
+                    return Err(anyhow!(
+                        "{}",
+                        crate::i18n::t("asr_stream.err_gemini_result_timeout")
+                    ));
+                }
             }) else {
                 break;
             };
@@ -1133,7 +1360,10 @@ async fn gemini_stream(
             };
             let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             if let Some(err) = gemini_extract_error(&v) {
-                bail!("Gemini 错误：{err}");
+                bail!(
+                    "{}",
+                    crate::i18n::tf("asr_stream.err_gemini_error", &[("err", &err)])
+                );
             }
             if v.get("goAway").is_some() || v.get("go_away").is_some() {
                 break;
@@ -1198,9 +1428,7 @@ mod tests {
             compression: DOUBAO_COMP_GZIP,
             seq: 0,
             code: 0,
-            payload: r#"{"result":{"text":"你好 StadiaWave"}}"#
-                .as_bytes()
-                .to_vec(),
+            payload: r#"{"result":{"text":"你好 StadiaWave"}}"#.as_bytes().to_vec(),
         };
         let encoded = frame.encode().unwrap();
         let decoded = DoubaoFrame::decode(&encoded).unwrap();

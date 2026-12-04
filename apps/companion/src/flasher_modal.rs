@@ -14,6 +14,7 @@ use wave_flasher::{
     verify_oem_controller,
 };
 
+use crate::i18n::{self, Locale};
 use crate::pages::{INK, MINT, MUTED, RULE, control, rule};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,7 +40,7 @@ struct VerifyWorkerState {
     error: Option<String>,
 }
 
-fn step_pill(idx: usize, label: &'static str, current: usize) -> impl IntoElement {
+fn step_pill(idx: usize, label: String, current: usize) -> impl IntoElement {
     let active = idx == current;
     let done = idx < current;
     view()
@@ -72,7 +73,11 @@ fn step_pill(idx: usize, label: &'static str, current: usize) -> impl IntoElemen
         )
 }
 
-pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoElement {
+pub(crate) fn wizard(
+    locale: Signal<Locale>,
+    open: Signal<bool>,
+    ble_wizard: Signal<bool>,
+) -> impl IntoElement {
     // 0 = Select target, 1 = Verify OEM, 2 = Unlock SDP, 3 = Flashing, 4 = Done
     let step = signal(0usize);
     let source = signal(SelectedSource::Wifi282115);
@@ -202,14 +207,14 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                 None
             };
             if sel == SelectedSource::LocalBin && maybe_local.is_none() {
-                flash_error.set("请先校验并加载有效的本地 .bin 固件文件。".into());
+                flash_error.set(i18n::t("flasher.err_load_local_bin").into());
                 return;
             }
             {
                 let mut f = f_start.lock().unwrap();
                 f.running = true;
                 f.percent = 0;
-                f.message = "正在准备固件与 NXP 引导组件…".into();
+                f.message = i18n::t("flasher.status_preparing").into();
                 f.error = None;
                 f.done = false;
             }
@@ -251,7 +256,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                 match res {
                     Ok(()) => {
                         guard.percent = 100;
-                        guard.message = "固件刷写完成！".into();
+                        guard.message = i18n::t("flasher.status_done").into();
                         guard.done = true;
                     }
                     Err(err) => {
@@ -298,7 +303,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                         .items_center()
                                         .justify_between()
                                         .child(
-                                            text("Stadia 手柄官方固件刷写向导")
+                                            text(move || i18n::tr(locale, "flasher.title"))
                                                 .text_size(px(15.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(INK)),
@@ -317,17 +322,18 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                 .child(
                                     // Stepper pills
                                     dynamic(move || {
+                                        let _ = locale.get();
                                         let cur = step.get();
                                         view()
                                             .flex_row()
                                             .items_center()
                                             .gap_1()
                                             .flex_wrap()
-                                            .child(step_pill(0, "选择目标", cur))
-                                            .child(step_pill(1, "直连校验", cur))
-                                            .child(step_pill(2, "按键解锁", cur))
-                                            .child(step_pill(3, "写入固件", cur))
-                                            .child(step_pill(4, "完成", cur))
+                                            .child(step_pill(0, i18n::tr(locale, "flasher.step_target"), cur))
+                                            .child(step_pill(1, i18n::tr(locale, "flasher.step_verify"), cur))
+                                            .child(step_pill(2, i18n::tr(locale, "flasher.step_unlock"), cur))
+                                            .child(step_pill(3, i18n::tr(locale, "flasher.step_flash"), cur))
+                                            .child(step_pill(4, i18n::tr(locale, "flasher.step_done"), cur))
                                     }),
                                 )
                                 .child(rule())
@@ -339,7 +345,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                         view()
                                             .gap_3()
                                             .child(
-                                                text("请选择要刷入的官方固件版本（刷机需用 USB 数据线将手柄直连电脑）：")
+                                                text(move || i18n::tr(locale, "flasher.select_prompt"))
                                                     .text_size(px(12.0))
                                                     .text_color(rgb(MUTED)),
                                             )
@@ -383,7 +389,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                             .items_center()
                                                                             .gap_2()
                                                                             .child(
-                                                                                text("Wi-Fi 模式")
+                                                                                text(move || i18n::tr(locale, "flasher.wifi_mode"))
                                                                                     .text_size(px(14.0))
                                                                                     .font_weight(FontWeight::SEMIBOLD),
                                                                             )
@@ -394,7 +400,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                                     .rounded_sm()
                                                                                     .bg(rgb(0xd7efe8))
                                                                                     .child(
-                                                                                        text("推荐 · 282115")
+                                                                                        text(move || i18n::tr(locale, "flasher.wifi_recommended"))
                                                                                             .text_size(px(10.0))
                                                                                             .font_weight(FontWeight::MEDIUM)
                                                                                             .text_color(rgb(MINT)),
@@ -402,7 +408,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                             ),
                                                                     )
                                                                     .child(
-                                                                        text("搭配 StadiaWave 适配器使用，完整支持无线低延迟游戏、3.5mm 耳机与麦克风、语音输入及无限自定义按键编排。")
+                                                                        text(move || i18n::tr(locale, "flasher.wifi_desc"))
                                                                             .text_size(px(11.5))
                                                                             .text_color(rgb(MUTED)),
                                                                     ),
@@ -444,7 +450,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                             .items_center()
                                                                             .gap_2()
                                                                             .child(
-                                                                                text("蓝牙模式")
+                                                                                text(move || i18n::tr(locale, "flasher.bt_mode"))
                                                                                     .text_size(px(14.0))
                                                                                     .font_weight(FontWeight::SEMIBOLD),
                                                                             )
@@ -462,7 +468,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                             ),
                                                                     )
                                                                     .child(
-                                                                        text("注意：刷入蓝牙模式后，麦克风和 3.5mm 耳机孔均不可用，手柄将退化为普通蓝牙手柄，无法解锁 StadiaWave 无限自定义功能。")
+                                                                        text(move || i18n::tr(locale, "flasher.bt_desc"))
                                                                             .text_size(px(11.5))
                                                                             .text_color(rgb(0xb45309)),
                                                                     ),
@@ -492,7 +498,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .items_center()
                                                             .gap_2()
                                                             .child(
-                                                                text("或导入本地 .bin：")
+                                                                text(move || i18n::tr(locale, "flasher.or_import_local"))
                                                                     .text_size(px(11.5))
                                                                     .text_color(rgb(MUTED)),
                                                             )
@@ -522,9 +528,9 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                         let l_pick = l_pick.clone();
                                                                         spawn(async move {
                                                                             let dlg = OpenDialog::files()
-                                                                                .title("选择 Stadia 官方固件 (.bin)")
+                                                                                .title(i18n::t("flasher.dialog_title"))
                                                                                 .filter(FileFilter::new(
-                                                                                    "Stadia 固件镜像",
+                                                                                    i18n::t("flasher.dialog_filter"),
                                                                                     ["bin"],
                                                                                 ));
                                                                             match pick_paths(dlg).await {
@@ -537,12 +543,14 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                                                 local_is_wifi.set(mode == FirmwareMode::WifiGotham);
                                                                                                 *l_pick.lock().unwrap() = Some(bytes);
                                                                                                 local_error.set(String::new());
-                                                                                                local_summary.set(format!(
-                                                                                                    "✓ 已选中本地镜像：Build {} ({}) · {} (0x{:08X})",
-                                                                                                    info.build_id_high,
-                                                                                                    mode.label(),
-                                                                                                    info.partition.name,
-                                                                                                    info.partition.offset
+                                                                                                local_summary.set(i18n::tf(
+                                                                                                    "flasher.local_selected",
+                                                                                                    &[
+                                                                                                        ("build", &info.build_id_high.to_string()),
+                                                                                                        ("kind", mode.label()),
+                                                                                                        ("size", info.partition.name),
+                                                                                                        ("crc", &format!("{:08X}", info.partition.offset)),
+                                                                                                    ],
                                                                                                 ));
                                                                                                 source.set(SelectedSource::LocalBin);
                                                                                             }
@@ -555,14 +563,14 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                                 }
                                                                                 Ok(None) => {}
                                                                                 Err(err) => {
-                                                                                    local_error.set(format!("无法打开文件选择框：{err}"));
+                                                                                    local_error.set(i18n::tf("flasher.err_open_dialog", &[("err", &err.to_string())]));
                                                                                 }
                                                                             }
                                                                         });
                                                                     })
                                                                     .child(
                                                                         control().child(
-                                                                            text("选择文件…").text_size(px(11.5)),
+                                                                            text(move || i18n::tr(locale, "flasher.choose_file")).text_size(px(11.5)),
                                                                         ),
                                                                     ),
                                                             )
@@ -572,7 +580,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                         let p = local_path.get();
                                                                         let trimmed = p.trim();
                                                                         if trimmed.is_empty() {
-                                                                            local_error.set("请先选择或输入本地 .bin 文件路径".into());
+                                                                            local_error.set(i18n::t("flasher.err_empty_path").into());
                                                                             return;
                                                                         }
                                                                         match load_local_firmware(&PathBuf::from(trimmed)) {
@@ -581,12 +589,14 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                                 local_is_wifi.set(mode == FirmwareMode::WifiGotham);
                                                                                 *l_manual.lock().unwrap() = Some(bytes);
                                                                                 local_error.set(String::new());
-                                                                                local_summary.set(format!(
-                                                                                    "✓ 已选中本地镜像：Build {} ({}) · {} (0x{:08X})",
-                                                                                    info.build_id_high,
-                                                                                    mode.label(),
-                                                                                    info.partition.name,
-                                                                                    info.partition.offset
+                                                                                local_summary.set(i18n::tf(
+                                                                                    "flasher.local_selected",
+                                                                                    &[
+                                                                                        ("build", &info.build_id_high.to_string()),
+                                                                                        ("kind", mode.label()),
+                                                                                        ("size", info.partition.name),
+                                                                                        ("crc", &format!("{:08X}", info.partition.offset)),
+                                                                                    ],
                                                                                 ));
                                                                                 source.set(SelectedSource::LocalBin);
                                                                             }
@@ -598,7 +608,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                     })
                                                                     .child(
                                                                         control().child(
-                                                                            text("校验").text_size(px(11.5)),
+                                                                            text(move || i18n::tr(locale, "flasher.verify_btn")).text_size(px(11.5)),
                                                                         ),
                                                                     ),
                                                             )
@@ -621,7 +631,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     )),
                                             )
                                             .child(
-                                                text("安全说明：社区镜像将在刷写前按需拉取并强制执行 SHA-256 完整性校验；全程请勿拔掉 USB 线。")
+                                                text(move || i18n::tr(locale, "flasher.safety_note"))
                                                     .text_size(px(11.0))
                                                     .text_color(rgb(MUTED)),
                                             )
@@ -634,18 +644,18 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .child(
                                                         text(move || match source.get() {
                                                             SelectedSource::Wifi282115 => {
-                                                                "当前将刷入：在线拉取 Wi-Fi 官方稳定版 (282115)".into()
+                                                                i18n::tr(locale, "flasher.target_wifi")
                                                             }
                                                             SelectedSource::Bluetooth337784 => {
-                                                                "当前将刷入：在线拉取蓝牙官方版 (337784)".into()
+                                                                i18n::tr(locale, "flasher.target_bt")
                                                             }
                                                             SelectedSource::LocalBin => {
                                                                 let kind = if local_is_wifi.get() {
-                                                                    "Wi-Fi"
+                                                                    "Wi-Fi".to_string()
                                                                 } else {
-                                                                    "蓝牙"
+                                                                    i18n::tr(locale, "flasher.kind_bt")
                                                                 };
-                                                                format!("当前将刷入：本地 {kind} 镜像 (.bin)")
+                                                                i18n::tfr(locale, "flasher.target_local", &[("kind", &kind)])
                                                             }
                                                         })
                                                         .text_size(px(11.5))
@@ -665,7 +675,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                     .rounded_md()
                                                                     .bg(rgb(MINT))
                                                                     .child(
-                                                                        text("下一步：直连校验 →")
+                                                                        text(move || i18n::tr(locale, "flasher.next_verify"))
                                                                             .text_size(px(12.0))
                                                                             .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(rgb(0xffffff)),
@@ -710,7 +720,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                         view()
                                             .gap_3()
                                             .child(
-                                                text("请使用 USB 数据线将 Stadia 手柄直接连接到电脑（不要插在 StadiaWave 适配器上，勿使用仅充电线）：")
+                                                text(move || i18n::tr(locale, "flasher.usb_prompt"))
                                                     .text_size(px(12.0))
                                                     .text_color(rgb(INK)),
                                             )
@@ -723,13 +733,13 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .border_1()
                                                     .border_color(rgb(0xdde8e4))
                                                     .child(
-                                                        text("⏳ 等待检测到 USB 直连的 Stadia 手柄…")
+                                                        text(move || i18n::tr(locale, "flasher.waiting_usb"))
                                                             .text_size(px(12.5))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(INK)),
                                                     )
                                                     .child(
-                                                        text("若插线后一直无反应，请确认手柄已充电至少 30 分钟，并更换支持数据传输的 Type-C 线。")
+                                                        text(move || i18n::tr(locale, "flasher.usb_tip"))
                                                             .text_size(px(11.5))
                                                             .text_color(rgb(MUTED)),
                                                     ),
@@ -741,13 +751,13 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .border_1()
                                                     .border_color(rgb(0xb8ddd4))
                                                     .child(
-                                                        text("✓ 检测到手柄已处于刷机解锁模式（1FC9:0135 / 15A2:0073）")
+                                                        text(move || i18n::tr(locale, "flasher.already_unlocked"))
                                                             .text_size(px(12.5))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(MINT)),
                                                     )
                                                     .child(
-                                                        text("你可以直接点击下一步进入刷写；若想先校验当前固件与电量，请拔线长按 Stadia 键 10 秒复位后重插。")
+                                                        text(move || i18n::tr(locale, "flasher.already_unlocked_tip"))
                                                             .text_size(px(11.5))
                                                             .text_color(rgb(MUTED)),
                                                     ),
@@ -758,7 +768,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .rounded_md()
                                                             .bg(rgb(0xf4f8f7))
                                                             .child(
-                                                                text("正在读取手柄序列号、固件版本与电量…")
+                                                                text(i18n::tr(locale, "flasher.reading_info"))
                                                                     .text_size(px(12.5))
                                                                     .text_color(rgb(MINT)),
                                                             );
@@ -773,7 +783,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .border_1()
                                                             .border_color(rgb(0xf5c2c7))
                                                             .child(
-                                                                text(format!("校验失败：{err}"))
+                                                                text(i18n::tfr(locale, "flasher.verify_failed", &[("err", &err)]))
                                                                     .text_size(px(12.0))
                                                                     .text_color(rgb(0xb91c1c)),
                                                             );
@@ -785,7 +795,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                         let has_gate_err = gate_err.is_some();
                                                         let batt_str = match rep.battery_percent {
                                                             Some(pct) => format!("{pct}%"),
-                                                            None => "无法读取".into(),
+                                                            None => i18n::tr(locale, "flasher.unreadable"),
                                                         };
                                                         let need_manual = rep.battery_percent.is_none();
                                                         return view()
@@ -796,19 +806,22 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                             .border_1()
                                                             .border_color(rgb(0xb8ddd4))
                                                             .child(
-                                                                text("✓ 已识别 Stadia 手柄 (18D1:9400)")
+                                                                text(i18n::tr(locale, "flasher.oem_detected"))
                                                                     .text_size(px(12.5))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .text_color(rgb(MINT)),
                                                             )
                                                             .child(
-                                                                text(format!(
-                                                                    "序列号：{} ({:?})  ·  当前固件：{} ({})  ·  电量：{}",
-                                                                    rep.serial_number,
-                                                                    rep.hardware,
-                                                                    rep.build_number,
-                                                                    rep.mode.label(),
-                                                                    batt_str
+                                                                text(i18n::tfr(
+                                                                    locale,
+                                                                    "flasher.oem_info",
+                                                                    &[
+                                                                        ("serial", &rep.serial_number),
+                                                                        ("rev", &format!("{:?}", rep.hardware)),
+                                                                        ("fw", &rep.build_number.to_string()),
+                                                                        ("kind", rep.mode.label()),
+                                                                        ("bat", &batt_str),
+                                                                    ],
                                                                 ))
                                                                 .text_size(px(11.5))
                                                                 .text_color(rgb(INK)),
@@ -831,9 +844,9 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                         .child(
                                                                             text(move || {
                                                                                 if manual_battery_ok.get() {
-                                                                                    "☑ 我已确认手柄电量在 20% 以上"
+                                                                                    i18n::tr(locale, "flasher.battery_checked")
                                                                                 } else {
-                                                                                    "☐ 电量未能自动读取，请勾选确认电量 ≥ 20%"
+                                                                                    i18n::tr(locale, "flasher.battery_unchecked")
                                                                                 }
                                                                             })
                                                                             .text_size(px(11.5))
@@ -853,7 +866,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .child(
                                                         button()
                                                             .on_press(move || step.set(0))
-                                                            .child(control().child(text("← 上一步").text_size(px(12.0)))),
+                                                            .child(control().child(text(move || i18n::tr(locale, "flasher.prev_step")).text_size(px(12.0)))),
                                                     )
                                                     .child(
                                                         view()
@@ -865,7 +878,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                     .on_press(move || {
                                                                         trigger_verify(v_retry.clone());
                                                                     })
-                                                                    .child(control().child(text("重新校验").text_size(px(12.0)))),
+                                                                    .child(control().child(text(move || i18n::tr(locale, "flasher.reverify")).text_size(px(12.0)))),
                                                             )
                                                             .child(
                                                                 button()
@@ -884,7 +897,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                                 })
                                                                             })
                                                                             .child(
-                                                                                text("下一步：按键解锁 →")
+                                                                                text(move || i18n::tr(locale, "flasher.next_unlock"))
                                                                                     .text_size(px(12.0))
                                                                                     .font_weight(FontWeight::MEDIUM)
                                                                                     .text_color(rgb(0xffffff)),
@@ -917,23 +930,23 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .border_1()
                                                     .border_color(rgb(0xdde8e4))
                                                     .child(
-                                                        text("请严格按以下官方步骤将手柄解锁进入刷机模式：")
+                                                        text(move || i18n::tr(locale, "flasher.unlock_title"))
                                                             .text_size(px(12.5))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(rgb(INK)),
                                                     )
                                                     .child(
-                                                        text("1. 拔掉 USB 线，确认手柄完全关机（若指示灯仍亮，长按 Stadia 键 4 秒关机）。")
+                                                        text(move || i18n::tr(locale, "flasher.unlock_step1"))
                                                             .text_size(px(12.0))
                                                             .text_color(rgb(INK)),
                                                     )
                                                     .child(
-                                                        text("2. 按住左上角「Options (•••)」键不松手，插入 USB 数据线 → 状态灯应保持完全不亮（若亮灯请拔线重来）。")
+                                                        text(move || i18n::tr(locale, "flasher.unlock_step2"))
                                                             .text_size(px(12.0))
                                                             .text_color(rgb(INK)),
                                                     )
                                                     .child(
-                                                        text("3. 松开后，同时按住「Options (•••) + Assistant + A + Y」四个按键约 1 秒。")
+                                                        text(move || i18n::tr(locale, "flasher.unlock_step3"))
                                                             .text_size(px(12.0))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(MINT)),
@@ -953,16 +966,16 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .child(
                                                         text(move || match usb_state.get() {
                                                             UsbDeviceState::NxpSdp => {
-                                                                "✓ 已检测到 NXP SDP 刷机解锁模式 (1FC9:0135)，可以开始刷写！"
+                                                                i18n::tr(locale, "flasher.unlock_sdp")
                                                             }
                                                             UsbDeviceState::NxpFlashloader => {
-                                                                "✓ 已检测到 NXP Flashloader 模式 (15A2:0073)，可以开始刷写！"
+                                                                i18n::tr(locale, "flasher.unlock_flashloader")
                                                             }
                                                             UsbDeviceState::OemController { .. } => {
-                                                                "已检测到手柄接入 (18D1:9400)：若状态灯保持不亮，请直接继续第 3 步同时按住 Options(•••) + Assistant + A + Y；若灯已亮起，请拔线关机后重做第 2 步。"
+                                                                i18n::tr(locale, "flasher.unlock_oem_hint")
                                                             }
                                                             UsbDeviceState::Disconnected => {
-                                                                "⏳ 正在等待手柄解锁进入刷机模式…"
+                                                                i18n::tr(locale, "flasher.unlock_waiting")
                                                             }
                                                         })
                                                         .text_size(px(12.0))
@@ -979,7 +992,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .child(
                                                         button()
                                                             .on_press(move || step.set(1))
-                                                            .child(control().child(text("← 上一步").text_size(px(12.0)))),
+                                                            .child(control().child(text(move || i18n::tr(locale, "flasher.prev_step")).text_size(px(12.0)))),
                                                     )
                                                     .child(
                                                         button()
@@ -998,7 +1011,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                         })
                                                                     })
                                                                     .child(
-                                                                        text("开始校验并刷写")
+                                                                        text(move || i18n::tr(locale, "flasher.start_flash"))
                                                                             .text_size(px(12.0))
                                                                             .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(rgb(0xffffff)),
@@ -1019,7 +1032,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                 text(move || {
                                                     let m = flash_message.get();
                                                     if m.is_empty() {
-                                                        "正在准备刷写…".into()
+                                                        i18n::tr(locale, "flasher.preparing_flash")
                                                     } else {
                                                         m
                                                     }
@@ -1046,7 +1059,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     ),
                                             )
                                             .child(
-                                                text("刷写大约需要 1–2 分钟，全程请勿拔掉 USB 线或关闭窗口。")
+                                                text(move || i18n::tr(locale, "flasher.flashing_warning"))
                                                     .text_size(px(11.5))
                                                     .text_color(rgb(MUTED)),
                                             )
@@ -1063,13 +1076,13 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                         .border_color(rgb(0xf5c2c7))
                                                         .child(
                                                             text(move || {
-                                                                format!("刷写中断：{}", flash_error.get())
+                                                                i18n::tfr(locale, "flasher.flash_interrupted", &[("err", &flash_error.get())])
                                                             })
                                                             .text_size(px(12.0))
                                                             .text_color(rgb(0xb91c1c)),
                                                         )
                                                         .child(
-                                                            text("别慌，手柄没有变砖：若为刷写中断，请拔掉 USB 线 → 长按 Stadia 键 10 秒硬复位 → 返回解锁步骤重试；若为网络无法访问 GitHub，可点下方链接手动下载固件后返回第 1 步从本地导入。")
+                                                            text(move || i18n::tr(locale, "flasher.no_brick_tip"))
                                                                 .text_size(px(11.5))
                                                                 .text_color(rgb(INK)),
                                                         )
@@ -1095,9 +1108,9 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                         .child(
                                                                             text(move || match source.get() {
                                                                                 SelectedSource::Bluetooth337784 => {
-                                                                                    "手动下载蓝牙官方固件 (337784) ↗"
+                                                                                    i18n::tr(locale, "flasher.manual_dl_bt")
                                                                                 }
-                                                                                _ => "手动下载 Wi-Fi 官方固件 (282115) ↗",
+                                                                                _ => i18n::tr(locale, "flasher.manual_dl_wifi"),
                                                                             })
                                                                             .text_size(px(11.5))
                                                                             .text_color(rgb(MINT)),
@@ -1114,7 +1127,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                             flash_error.set(String::new());
                                                                             step.set(0);
                                                                         })
-                                                                        .child(control().child(text("返回第 1 步导入本地 .bin").text_size(px(11.5)))),
+                                                                        .child(control().child(text(move || i18n::tr(locale, "flasher.back_step1_local")).text_size(px(11.5)))),
                                                                 )
                                                                 .child(
                                                                     button()
@@ -1122,12 +1135,12 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                             flash_error.set(String::new());
                                                                             step.set(2);
                                                                         })
-                                                                        .child(control().child(text("返回解锁步骤").text_size(px(11.5)))),
+                                                                        .child(control().child(text(move || i18n::tr(locale, "flasher.back_unlock")).text_size(px(11.5)))),
                                                                 )
                                                                 .child(
                                                                     button()
                                                                         .on_press(move || retry())
-                                                                        .child(control().child(text("直接重试").text_size(px(11.5)))),
+                                                                        .child(control().child(text(move || i18n::tr(locale, "flasher.retry_now")).text_size(px(11.5)))),
                                                                 ),
                                                         )
                                                 },
@@ -1156,20 +1169,20 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .border_1()
                                                     .border_color(rgb(0xb8ddd4))
                                                     .child(
-                                                        text("✓ 固件刷写成功！")
+                                                        text(move || i18n::tr(locale, "flasher.success_title"))
                                                             .text_size(px(14.5))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(rgb(MINT)),
                                                     )
                                                     .child(
-                                                        text("1. 现在可以安全拔掉 USB 数据线，长按 Stadia 键 4 秒开机。")
+                                                        text(move || i18n::tr(locale, "flasher.success_step1"))
                                                             .text_size(px(12.0))
                                                             .text_color(rgb(INK)),
                                                     )
                                                     .child(when(
                                                         move || is_wifi,
                                                         move || {
-                                                            text("2. 提示：刷回 Wi-Fi 固件后首次配网注册时，若白灯一直闪动且按键仅震动，长按 Stadia 键关机再开机，第二次启动即可正常秒连适配器！")
+                                                            text(move || i18n::tr(locale, "flasher.success_wifi_step2"))
                                                                 .text_size(px(11.5))
                                                                 .text_color(rgb(MUTED))
                                                         },
@@ -1177,7 +1190,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .child(when(
                                                         move || !is_wifi,
                                                         move || {
-                                                            text("2. 蓝牙配对提示：同时按住 Y + Stadia 键 2 秒至橙色灯闪动，即可在手机或电脑的系统蓝牙列表中搜索并连接「Stadia Controller」。")
+                                                            text(move || i18n::tr(locale, "flasher.success_bt_step2"))
                                                                 .text_size(px(11.5))
                                                                 .text_color(rgb(MUTED))
                                                         },
@@ -1191,7 +1204,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                     .child(
                                                         button()
                                                             .on_press(move || close_done())
-                                                            .child(control().child(text("完成关闭").text_size(px(12.0)))),
+                                                            .child(control().child(text(move || i18n::tr(locale, "flasher.done_close")).text_size(px(12.0)))),
                                                     )
                                                     .child(when(
                                                         move || is_wifi,
@@ -1209,7 +1222,7 @@ pub(crate) fn wizard(open: Signal<bool>, ble_wizard: Signal<bool>) -> impl IntoE
                                                                         .rounded_md()
                                                                         .bg(rgb(MINT))
                                                                         .child(
-                                                                            text("下一步：去给手柄配网 →")
+                                                                            text(move || i18n::tr(locale, "flasher.next_ble_setup"))
                                                                                 .text_size(px(12.0))
                                                                                 .font_weight(FontWeight::MEDIUM)
                                                                                 .text_color(rgb(0xffffff)),

@@ -181,7 +181,10 @@ impl MbootClient {
 
     fn read_generic_response(&self, timeout: Duration) -> Result<()> {
         let (rid, payload) = self.read_packet(timeout)?;
-        ensure!(rid == 3, "期望 mboot 命令回复 (Report 3)，收到 Report {rid}");
+        ensure!(
+            rid == 3,
+            "期望 mboot 命令回复 (Report 3)，收到 Report {rid}"
+        );
         let reply = parse_command_reply(&payload)?;
         if reply.tag == RESP_GENERIC {
             let status = reply.params.first().copied().unwrap_or(0);
@@ -219,7 +222,10 @@ impl MbootClient {
             hex::encode(&resp_raw[..resp_raw.len().min(20)])
         );
         let status = reply.params.first().copied().unwrap_or(0);
-        ensure!(status == 0, "ReadMemory(0x{addr:08X}) 失败，状态码 {status}");
+        ensure!(
+            status == 0,
+            "ReadMemory(0x{addr:08X}) 失败，状态码 {status}"
+        );
         ensure!(
             (reply.flags & 1) != 0,
             "ReadMemory(0x{addr:08X}) 未携带数据阶段"
@@ -293,12 +299,7 @@ impl MbootClient {
         )
     }
 
-    fn erase_region(
-        &self,
-        mut addr: u32,
-        total: u32,
-        mut on_pct: impl FnMut(f32),
-    ) -> Result<()> {
+    fn erase_region(&self, mut addr: u32, total: u32, mut on_pct: impl FnMut(f32)) -> Result<()> {
         let mut remaining = total;
         while remaining > 0 {
             let chunk = remaining.min(ERASE_CHUNK);
@@ -315,12 +316,7 @@ impl MbootClient {
         Ok(())
     }
 
-    fn write_memory(
-        &self,
-        addr: u32,
-        data: &[u8],
-        mut on_pct: impl FnMut(f32),
-    ) -> Result<()> {
+    fn write_memory(&self, addr: u32, data: &[u8], mut on_pct: impl FnMut(f32)) -> Result<()> {
         self.send_command(
             CMD_WRITE_MEMORY,
             1, // flags = 1 (has data phase)
@@ -450,7 +446,10 @@ pub fn flash_firmware_image(
     // 7. Write firmware image (54% -> 98%)
     client.write_memory(part.offset, image, |p| {
         let mapped = (54.0 + p * 0.44).round().clamp(54.0, 98.0) as u8;
-        report(mapped, &format!("正在写入固件至 {}… ({mapped}%)", part.name));
+        report(
+            mapped,
+            &format!("正在写入固件至 {}… ({mapped}%)", part.name),
+        );
     })?;
 
     // 8. Set bootable GPR flag for Application A/B

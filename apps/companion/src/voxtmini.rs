@@ -27,26 +27,25 @@ impl VoxtMiniStatus {
 
     pub fn summary(&self) -> String {
         match self {
-            Self::NotInstalled => {
-                "未检测到 VoxtMini（请先安装到 /Applications/VoxtMini.app）".into()
-            }
-            Self::NotRunning => "已安装 VoxtMini，但当前未运行，请先启动 VoxtMini。".into(),
-            Self::TriggerDisabled => {
-                "VoxtMini 已运行，但尚未开启「设置 → 开发与集成 → 允许外部应用触发」。".into()
-            }
+            Self::NotInstalled => crate::i18n::t("voxtmini.not_installed").into(),
+            Self::NotRunning => crate::i18n::t("voxtmini.not_running").into(),
+            Self::TriggerDisabled => crate::i18n::t("voxtmini.external_disabled").into(),
             Self::Ready { state, stadia_mic } => {
                 let phase = match state.as_str() {
-                    "recording" => "（录音中）",
-                    "processing" => "（处理中）",
+                    "recording" => crate::i18n::t("voxtmini.phase_recording"),
+                    "processing" => crate::i18n::t("voxtmini.phase_processing"),
                     _ => "",
                 };
                 if let Some((uid, name)) = stadia_mic {
-                    format!("已就绪{phase} · 已识别到 {name} ({uid})")
+                    crate::i18n::tf(
+                        "voxtmini.ready_with_mic",
+                        &[("phase", phase), ("name", name), ("uid", uid)],
+                    )
                 } else {
-                    format!("已就绪{phase} · 未检测到 StadiaWave Mic（请确认适配器已插入）")
+                    crate::i18n::tf("voxtmini.ready_no_mic", &[("phase", phase)])
                 }
             }
-            Self::Error(err) => format!("检测失败：{err}"),
+            Self::Error(err) => crate::i18n::tf("voxtmini.check_failed", &[("err", err)]),
         }
     }
 }
@@ -98,7 +97,7 @@ fn run_ctl(args: &[&str]) -> Result<ControlResponse> {
     let output = Command::new(CTL_PATH)
         .args(args)
         .output()
-        .with_context(|| format!("无法执行 {CTL_PATH}"))?;
+        .with_context(|| crate::i18n::tf("voxtmini.err_exec_ctl", &[("path", CTL_PATH)]))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     if let Ok(resp) = serde_json::from_str::<ControlResponse>(stdout.trim()) {
@@ -109,7 +108,10 @@ fn run_ctl(args: &[&str]) -> Result<ControlResponse> {
     } else if !stdout.trim().is_empty() {
         stdout.trim().to_owned()
     } else {
-        format!("voxtmini-ctl 退出码 {}", output.status)
+        crate::i18n::tf(
+            "voxtmini.err_ctl_exit",
+            &[("status", &output.status.to_string())],
+        )
     };
     bail!("{msg}")
 }
@@ -187,9 +189,12 @@ pub fn start_session(feature: &str, fallback_query: &str) -> Result<()> {
     if !resp.ok {
         let err = resp.error;
         if err.to_ascii_lowercase().contains("disabled") {
-            bail!("VoxtMini 未开启外部触发（请在 VoxtMini「设置 → 开发与集成」开启）");
+            bail!("{}", crate::i18n::t("voxtmini.err_trigger_disabled"));
         }
-        bail!("VoxtMini 启动录音失败：{err}");
+        bail!(
+            "{}",
+            crate::i18n::tf("voxtmini.err_start_rec", &[("err", &err)])
+        );
     }
     Ok(())
 }
@@ -197,13 +202,23 @@ pub fn start_session(feature: &str, fallback_query: &str) -> Result<()> {
 /// Stop the active VoxtMini session, wait for transcription + dictionary +
 /// LLM post-processing, and return the resulting text.
 pub fn stop_and_wait() -> Result<String> {
-    let resp = run_ctl(&["trigger", "stop", "--wait", "--source", "stadiawave", "--json"])?;
+    let resp = run_ctl(&[
+        "trigger",
+        "stop",
+        "--wait",
+        "--source",
+        "stadiawave",
+        "--json",
+    ])?;
     if !resp.ok {
-        bail!("VoxtMini 转写失败：{}", resp.error);
+        bail!(
+            "{}",
+            crate::i18n::tf("voxtmini.err_transcribe", &[("err", &resp.error)])
+        );
     }
     let text = resp.text.trim().to_owned();
     if text.is_empty() {
-        bail!("未识别到有效语音内容");
+        bail!("{}", crate::i18n::t("asr.err_no_speech"));
     }
     Ok(text)
 }

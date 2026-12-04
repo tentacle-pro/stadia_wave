@@ -28,6 +28,7 @@ pub enum Kind {
     MiMoUpload,
 }
 
+#[allow(dead_code)]
 pub struct Provider {
     pub id: &'static str,
     pub kind: Kind,
@@ -41,6 +42,45 @@ pub struct Provider {
     pub key_optional: bool,
     pub has_app_id: bool,
     pub is_custom: bool,
+}
+
+impl Provider {
+    pub fn localized_label(&self, locale: crate::i18n::Locale) -> &'static str {
+        match self.id {
+            "doubao" => crate::i18n::t_for(locale, "asr.doubao.label"),
+            "bailian" => crate::i18n::t_for(locale, "asr.bailian.label"),
+            "stepfun" => crate::i18n::t_for(locale, "asr.stepfun.label"),
+            "zhipu" => crate::i18n::t_for(locale, "asr.zhipu.label"),
+            "mimo" => crate::i18n::t_for(locale, "asr.mimo.label"),
+            CUSTOM_ID => crate::i18n::t_for(locale, "asr.custom.label"),
+            _ => self.label,
+        }
+    }
+
+    pub fn localized_mode_tag(&self, locale: crate::i18n::Locale) -> &'static str {
+        match self.kind {
+            #[cfg(target_os = "macos")]
+            Kind::VoxtMini => crate::i18n::t_for(locale, "asr.voxtmini.mode_tag"),
+            Kind::Streaming => crate::i18n::t_for(locale, "asr.mode_stream"),
+            Kind::OpenAiUpload | Kind::MiMoUpload => crate::i18n::t_for(locale, "asr.mode_upload"),
+        }
+    }
+
+    pub fn localized_summary(&self, locale: crate::i18n::Locale) -> &'static str {
+        let key = match self.id {
+            VOXTMINI_ID => "asr.voxtmini.summary",
+            "doubao" => "asr.doubao.summary",
+            "bailian" => "asr.bailian.summary",
+            "gemini" => "asr.gemini.summary",
+            "openai" => "asr.openai.summary",
+            "stepfun" => "asr.stepfun.summary",
+            "zhipu" => "asr.zhipu.summary",
+            "mimo" => "asr.mimo.summary",
+            CUSTOM_ID => "asr.custom.summary",
+            _ => return self.summary,
+        };
+        crate::i18n::t_for(locale, key)
+    }
 }
 
 pub const PROVIDERS: &[Provider] = &[
@@ -99,7 +139,11 @@ pub const PROVIDERS: &[Provider] = &[
         summary: "Google Gemini Live 实时流式语音转写，支持多语种混说与智能标点。",
         default_endpoint: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
         default_model: "gemini-3.5-transcribe-live",
-        suggested_models: &["gemini-3.5-transcribe-live", "gemini-4-hydrogen", "gemini-4-neon"],
+        suggested_models: &[
+            "gemini-3.5-transcribe-live",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+        ],
         key_url: "https://aistudio.google.com/apikey",
         key_optional: false,
         has_app_id: false,
@@ -255,15 +299,21 @@ pub fn stored_api_key(provider_id: &str) -> Option<String> {
 }
 
 pub fn store_api_key(provider_id: &str, value: &str) -> Result<()> {
-    let entry = keyring::Entry::new(ASR_KEYRING_SERVICE, provider_id).context("无法访问钥匙串")?;
+    let entry = keyring::Entry::new(ASR_KEYRING_SERVICE, provider_id)
+        .with_context(|| crate::i18n::t("asr.err_keyring_access").to_string())?;
     let value = value.trim();
     if value.is_empty() {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(anyhow::Error::msg(format!("无法删除已保存的密钥：{error}"))),
+            Err(error) => Err(anyhow::Error::msg(crate::i18n::tf(
+                "asr.err_keyring_delete",
+                &[("err", &error.to_string())],
+            ))),
         }
     } else {
-        entry.set_password(value).context("无法把密钥写入钥匙串")
+        entry
+            .set_password(value)
+            .with_context(|| crate::i18n::t("asr.err_keyring_save").to_string())
     }
 }
 
@@ -307,11 +357,12 @@ pub async fn transcribe(
     match provider.kind {
         #[cfg(target_os = "macos")]
         Kind::VoxtMini => {
-            bail!("VoxtMini 使用外部实时采麦触发，请直接按住手柄 Assistant 键说话测试。")
+            bail!("{}", crate::i18n::t("asr.err_voxtmini_test_hint"))
         }
         Kind::Streaming => {
             // Replay a saved 16kHz WAV file through the streaming WebSocket client (for retry / test).
-            let wav = fs::read(recording).context("无法读取录音 WAV 文件")?;
+            let wav = fs::read(recording)
+                .with_context(|| crate::i18n::t("asr.err_read_wav").to_string())?;
             let chunks = crate::asr_stream::wav_to_pcm_chunks(&wav)?;
             let mut effective = target.clone();
             if let Some(m) = model_override.map(str::trim).filter(|m| !m.is_empty()) {
@@ -323,7 +374,11 @@ pub async fn transcribe(
             }
             drop(tx);
             let text = crate::asr_stream::run_stream(&effective, language, rx, |_| {}).await?;
-            ensure!(!text.trim().is_empty(), "没有识别到语音内容");
+            ensure!(
+                !text.trim().is_empty(),
+                "{}",
+                crate::i18n::t("asr.err_no_speech")
+            );
             Ok(text)
         }
         Kind::OpenAiUpload => {
@@ -352,7 +407,7 @@ fn transcription_url(endpoint: &Url) -> Result<Url> {
     } else {
         format!("{base}/v1/audio/transcriptions")
     };
-    Url::parse(&full).context("无法拼接 ASR 转写接口地址")
+    Url::parse(&full).with_context(|| crate::i18n::t("asr.err_join_url").to_string())
 }
 
 fn effective_endpoint<'a>(provider: &'a Provider, target: &'a Target) -> &'a str {
@@ -387,16 +442,17 @@ fn authorization(target: &Target) -> Option<String> {
 
 fn failure(status: reqwest::StatusCode, body: &str) -> String {
     match status.as_u16() {
-        401 | 403 => "服务拒绝了凭据（401/403），请检查 API Key".to_string(),
-        404 => "服务没有该接口（404），请检查接口地址".to_string(),
+        401 | 403 => crate::i18n::t("asr.err_auth_rejected").to_string(),
+        404 => crate::i18n::t("asr.err_not_found").to_string(),
         _ => {
             let body = body.trim();
             if body.is_empty() {
-                format!("服务返回 HTTP {status}")
+                crate::i18n::tf("asr.err_http_status", &[("status", &status.to_string())])
             } else {
-                format!(
-                    "服务返回 HTTP {status}：{}",
-                    body.chars().take(200).collect::<String>()
+                let detail: String = body.chars().take(200).collect();
+                crate::i18n::tf(
+                    "asr.err_http_status_detail",
+                    &[("status", &status.to_string()), ("detail", &detail)],
                 )
             }
         }
@@ -451,10 +507,14 @@ async fn openai_check(provider: &Provider, target: &Target) -> Result<String> {
     let ep_raw = effective_endpoint(provider, target);
     let endpoint = provider.validate(ep_raw)?;
     if !provider.key_optional && target.api_key.trim().is_empty() {
-        bail!("请先填写 API Key");
+        bail!("{}", crate::i18n::t("asr.err_enter_api_key"));
     }
     let model = effective_model(provider, target, None);
-    ensure!(!model.is_empty(), "请先填写模型名称");
+    ensure!(
+        !model.is_empty(),
+        "{}",
+        crate::i18n::t("asr.err_enter_model")
+    );
 
     let url = transcription_url(&endpoint)?;
     let boundary = uuid::Uuid::new_v4().simple().to_string();
@@ -473,10 +533,10 @@ async fn openai_check(provider: &Provider, target: &Target) -> Result<String> {
     let response = request
         .send()
         .await
-        .context("无法连接 ASR 服务，请检查地址与网络")?;
+        .with_context(|| crate::i18n::t("asr.err_connect").to_string())?;
     let status = response.status();
     if status.is_success() {
-        return Ok(format!("连通正常 · {model}"));
+        return Ok(crate::i18n::tf("asr.check_ok", &[("model", model)]));
     }
     let text = response.text().await.unwrap_or_default();
     bail!("{}", failure(status, &text))
@@ -492,10 +552,11 @@ async fn openai_transcribe(
     let ep_raw = effective_endpoint(provider, target);
     let endpoint = provider.validate(ep_raw)?;
     let model = effective_model(provider, target, model_override);
-    ensure!(!model.is_empty(), "未指定 ASR 模型名称");
+    ensure!(!model.is_empty(), "{}", crate::i18n::t("asr.err_no_model"));
 
-    let wav = fs::read(recording).context("无法读取录音 WAV 文件")?;
-    ensure!(wav.len() > 44, "没有可转写的音频");
+    let wav =
+        fs::read(recording).with_context(|| crate::i18n::t("asr.err_read_wav").to_string())?;
+    ensure!(wav.len() > 44, "{}", crate::i18n::t("asr.err_empty_audio"));
 
     let boundary = uuid::Uuid::new_v4().simple().to_string();
     let body = build_multipart_body(&boundary, model, language, &wav);
@@ -512,7 +573,7 @@ async fn openai_transcribe(
     let response = request
         .send()
         .await
-        .context("无法连接 ASR 服务，请检查地址与网络")?;
+        .with_context(|| crate::i18n::t("asr.err_connect").to_string())?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
@@ -521,9 +582,9 @@ async fn openai_transcribe(
     let transcript = response
         .json::<Transcript>()
         .await
-        .context("服务返回的转写结果格式无效")?;
+        .with_context(|| crate::i18n::t("asr.err_invalid_response").to_string())?;
     let text = transcript.text.trim().to_owned();
-    ensure!(!text.is_empty(), "没有识别到语音内容");
+    ensure!(!text.is_empty(), "{}", crate::i18n::t("asr.err_no_speech"));
     Ok(text)
 }
 
@@ -534,7 +595,7 @@ fn mimo_url(endpoint: &Url) -> Result<Url> {
     } else {
         format!("{base}/chat/completions")
     };
-    Url::parse(&full).context("无法拼接小米 MiMo 接口地址")
+    Url::parse(&full).with_context(|| crate::i18n::t("asr.err_mimo_url").to_string())
 }
 
 fn mimo_language(lang: &str) -> &'static str {
@@ -571,10 +632,11 @@ fn mimo_body(model: &str, wav: &[u8], language: &str) -> Value {
 }
 
 fn mimo_parse_text(raw: &str) -> Result<String> {
-    let v: Value = serde_json::from_str(raw).context("小米 MiMo 返回结果格式无效")?;
+    let v: Value = serde_json::from_str(raw)
+        .with_context(|| crate::i18n::t("asr.err_mimo_invalid").to_string())?;
     let content = v
         .pointer("/choices/0/message/content")
-        .context("小米 MiMo 返回中缺少 choices[0].message.content")?;
+        .with_context(|| crate::i18n::t("asr.err_mimo_missing_content").to_string())?;
     if let Some(s) = content.as_str() {
         return Ok(s.trim().to_owned());
     }
@@ -587,14 +649,14 @@ fn mimo_parse_text(raw: &str) -> Result<String> {
         }
         return Ok(out.trim().to_owned());
     }
-    bail!("小米 MiMo 返回了不支持的内容格式")
+    bail!("{}", crate::i18n::t("asr.err_mimo_unsupported"))
 }
 
 async fn mimo_check(provider: &Provider, target: &Target) -> Result<String> {
     let ep_raw = effective_endpoint(provider, target);
     let endpoint = provider.validate(ep_raw)?;
     if target.api_key.trim().is_empty() {
-        bail!("请先填写小米 MiMo API Key");
+        bail!("{}", crate::i18n::t("asr.err_mimo_key"));
     }
     let model = effective_model(provider, target, None);
     let url = mimo_url(&endpoint)?;
@@ -608,10 +670,10 @@ async fn mimo_check(provider: &Provider, target: &Target) -> Result<String> {
     let response = request
         .send()
         .await
-        .context("无法连接小米 MiMo 服务，请检查地址与网络")?;
+        .with_context(|| crate::i18n::t("asr.err_mimo_connect").to_string())?;
     let status = response.status();
     if status.is_success() {
-        return Ok(format!("连通正常 · {model}"));
+        return Ok(crate::i18n::tf("asr.check_ok", &[("model", model)]));
     }
     let text = response.text().await.unwrap_or_default();
     bail!("{}", failure(status, &text))
@@ -627,8 +689,9 @@ async fn mimo_transcribe(
     let ep_raw = effective_endpoint(provider, target);
     let endpoint = provider.validate(ep_raw)?;
     let model = effective_model(provider, target, model_override);
-    let wav = fs::read(recording).context("无法读取录音 WAV 文件")?;
-    ensure!(wav.len() > 44, "没有可转写的音频");
+    let wav =
+        fs::read(recording).with_context(|| crate::i18n::t("asr.err_read_wav").to_string())?;
+    ensure!(wav.len() > 44, "{}", crate::i18n::t("asr.err_empty_audio"));
     let mut request = client(Duration::from_secs(90))?
         .post(mimo_url(&endpoint)?)
         .json(&mimo_body(model, &wav, language));
@@ -638,7 +701,7 @@ async fn mimo_transcribe(
     let response = request
         .send()
         .await
-        .context("无法连接小米 MiMo 服务，请检查地址与网络")?;
+        .with_context(|| crate::i18n::t("asr.err_mimo_connect").to_string())?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
@@ -646,24 +709,32 @@ async fn mimo_transcribe(
     }
     let raw = response.text().await.unwrap_or_default();
     let text = mimo_parse_text(&raw)?;
-    ensure!(!text.is_empty(), "没有识别到语音内容");
+    ensure!(!text.is_empty(), "{}", crate::i18n::t("asr.err_no_speech"));
     Ok(text)
 }
 
 fn remote_endpoint(value: &str) -> Result<Url> {
-    let url = Url::parse(value.trim()).context("服务地址格式不正确")?;
+    let url = Url::parse(value.trim())
+        .with_context(|| crate::i18n::t("asr.err_url_format").to_string())?;
     ensure!(
         matches!(url.scheme(), "http" | "https"),
-        "服务地址必须以 http:// 或 https:// 开头"
+        "{}",
+        crate::i18n::t("asr.err_url_scheme")
     );
-    ensure!(url.host_str().is_some(), "服务地址缺少主机名");
+    ensure!(
+        url.host_str().is_some(),
+        "{}",
+        crate::i18n::t("asr.err_url_host")
+    );
     ensure!(
         url.username().is_empty() && url.password().is_none(),
-        "请不要在地址中写入用户名或密码"
+        "{}",
+        crate::i18n::t("asr.err_url_userinfo")
     );
     ensure!(
         url.query().is_none() && url.fragment().is_none(),
-        "服务地址不要包含查询参数或锚点"
+        "{}",
+        crate::i18n::t("asr.err_url_query")
     );
     Ok(url)
 }

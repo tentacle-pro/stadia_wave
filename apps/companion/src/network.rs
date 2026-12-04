@@ -51,7 +51,7 @@ impl Default for ViewState {
         Self {
             adapter_mode: AdapterMode::Disconnected,
             switching_mode: false,
-            status: "正在检测 StadiaWave USB 适配器…".into(),
+            status: crate::i18n::t("network.detecting").into(),
             connected: false,
             active_bridge: None,
             axes: [0; 4],
@@ -123,15 +123,13 @@ fn recordings_dir() -> PathBuf {
 
 fn status_for_mode(mode: AdapterMode, controller_ready: bool) -> String {
     match mode {
-        AdapterMode::Disconnected => "请插入 StadiaWave USB 适配器。".into(),
-        AdapterMode::GamepadDs4 => "已识别为手柄模式（DS4），可直接游玩或切换到遥控模式。".into(),
-        AdapterMode::GamepadXInput => {
-            "已识别为手柄模式（Xbox 360），可直接游玩或切换到遥控模式。".into()
-        }
+        AdapterMode::Disconnected => crate::i18n::t("network.mode_disconnected").into(),
+        AdapterMode::GamepadDs4 => crate::i18n::t("network.mode_ds4").into(),
+        AdapterMode::GamepadXInput => crate::i18n::t("network.mode_xinput").into(),
         AdapterMode::Remote if controller_ready => {
-            "遥控模式已就绪：按键编排与语音输入已激活。".into()
+            crate::i18n::t("network.mode_remote_ready").into()
         }
-        AdapterMode::Remote => "已进入遥控模式，等待 Stadia 手柄无线连接…".into(),
+        AdapterMode::Remote => crate::i18n::t("network.mode_remote_waiting").into(),
     }
 }
 
@@ -163,7 +161,8 @@ fn run_usb_worker(
     let mut api = match HidApi::new() {
         Ok(api) => api,
         Err(err) => {
-            state.lock().unwrap().status = format!("无法初始化 USB HID 服务：{err}");
+            state.lock().unwrap().status =
+                crate::i18n::tf("network.err_hid_init", &[("err", &format!("{err:#}"))]);
             return;
         }
     };
@@ -190,7 +189,7 @@ fn run_usb_worker(
                         let mut s = state.lock().unwrap();
                         s.switching_mode = true;
                         s.command_result.clear();
-                        s.status = "正在切换至遥控模式…".into();
+                        s.status = crate::i18n::t("network.switching_remote").into();
                     }
                     let switch_res = if let Some(gp) = gp_conn.take() {
                         let sent = gp.send_enter_remote();
@@ -219,13 +218,13 @@ fn run_usb_worker(
                                     s.firmware_version = fw_ver;
                                 }
                                 s.status = status_for_mode(AdapterMode::Remote, false);
-                                s.command_result = "已切换至遥控模式".into();
+                                s.command_result = crate::i18n::t("network.switched_remote").into();
                             }
                             Ok(None) => {
                                 let mode = wave_adapter::detect_mode(&mut api);
                                 clear_remote_session(&state, mode);
                                 state.lock().unwrap().command_result =
-                                    "遥控设备已重枚举但未能打开 HID 接口。".into();
+                                    crate::i18n::t("network.err_remote_hid").into();
                             }
                             Err(err) => {
                                 let mode = wave_adapter::detect_mode(&mut api);
@@ -265,7 +264,7 @@ fn run_usb_worker(
                         let mut s = state.lock().unwrap();
                         s.switching_mode = true;
                         s.command_result.clear();
-                        s.status = "正在切回手柄模式…".into();
+                        s.status = crate::i18n::t("network.switching_gamepad").into();
                     }
                     if let Some(remote) = conn.take() {
                         let _ = remote.return_to_gamepad();
@@ -276,7 +275,8 @@ fn run_usb_worker(
                     std::thread::sleep(Duration::from_millis(550));
                     let mode = wave_adapter::detect_mode(&mut api);
                     clear_remote_session(&state, mode);
-                    state.lock().unwrap().command_result = "已切回手柄模式".into();
+                    state.lock().unwrap().command_result =
+                        crate::i18n::t("network.switched_gamepad").into();
                 }
                 Command::Rumble {
                     left,
@@ -285,8 +285,11 @@ fn run_usb_worker(
                 } => {
                     if let Some(remote) = &conn {
                         let msg = match remote.rumble(left, right, duration_ms) {
-                            Ok(()) => "已发送震动测试指令".into(),
-                            Err(err) => format!("震动指令失败：{err:#}"),
+                            Ok(()) => crate::i18n::t("network.rumble_sent").into(),
+                            Err(err) => crate::i18n::tf(
+                                "network.rumble_failed",
+                                &[("err", &format!("{err:#}"))],
+                            ),
                         };
                         state.lock().unwrap().command_result = msg;
                     }
@@ -304,13 +307,17 @@ fn run_usb_worker(
                                 gp_conn = Some(gp);
                                 r
                             }
-                            Ok(None) => Err(anyhow::anyhow!("未检测到 StadiaWave USB 适配器")),
+                            Ok(None) => {
+                                Err(anyhow::anyhow!("{}", crate::i18n::t("network.no_adapter")))
+                            }
                             Err(err) => Err(err),
                         }
                     };
                     let msg = match res {
-                        Ok(()) => "已触发适配器 BLE 配网广播".into(),
-                        Err(err) => format!("触发 BLE 配网失败：{err:#}"),
+                        Ok(()) => crate::i18n::t("network.ble_sent").into(),
+                        Err(err) => {
+                            crate::i18n::tf("network.ble_failed", &[("err", &format!("{err:#}"))])
+                        }
                     };
                     state.lock().unwrap().command_result = msg;
                 }
@@ -327,7 +334,9 @@ fn run_usb_worker(
                         let mode = wave_adapter::detect_mode(&mut api);
                         match GamepadConnection::open(&mut api, mode) {
                             Ok(Some(gp)) => gp.enter_bootloader(),
-                            Ok(None) => Err(anyhow::anyhow!("未检测到 StadiaWave USB 适配器")),
+                            Ok(None) => {
+                                Err(anyhow::anyhow!("{}", crate::i18n::t("network.no_adapter")))
+                            }
                             Err(err) => Err(err),
                         }
                     };
@@ -338,11 +347,14 @@ fn run_usb_worker(
                             s.adapter_mode = AdapterMode::Disconnected;
                             s.connected = false;
                             s.firmware_version = None;
-                            s.status = "适配器正在进入下载模式…".into();
-                            s.command_result = "已发送进入下载模式指令".into();
+                            s.status = crate::i18n::t("network.entering_bootloader").into();
+                            s.command_result = crate::i18n::t("network.bootloader_sent").into();
                         }
                         Err(err) => {
-                            s.command_result = format!("进入下载模式失败：{err:#}");
+                            s.command_result = crate::i18n::tf(
+                                "network.bootloader_failed",
+                                &[("err", &format!("{err:#}"))],
+                            );
                         }
                     }
                 }
@@ -389,7 +401,9 @@ fn run_usb_worker(
                         drop(remote);
                     } else if let Ok(Some(remote)) = RemoteConnection::open(&mut api) {
                         let res = remote.return_to_gamepad();
-                        log::info!("Shutdown: opened Remote handle & sent CMD_RETURN_GAMEPAD: {res:?}");
+                        log::info!(
+                            "Shutdown: opened Remote handle & sent CMD_RETURN_GAMEPAD: {res:?}"
+                        );
                         std::thread::sleep(Duration::from_millis(150));
                         drop(remote);
                     }
@@ -428,7 +442,10 @@ fn run_usb_worker(
                         && let Some(t) = stadia_solo_pressed_at.take()
                         && t.elapsed() < Duration::from_millis(600)
                     {
-                        crate::diag_log::push("INPUT", "Stadia 独立短按 -> 唤起 Wave Companion 窗口");
+                        crate::diag_log::push(
+                            "INPUT",
+                            "Stadia 独立短按 -> 唤起 Wave Companion 窗口",
+                        );
                         state.lock().unwrap().show_window_seq += 1;
                     }
 
@@ -472,7 +489,9 @@ fn run_usb_worker(
                         if dictation.as_ref().is_some_and(Dictation::uses_voxtmini) {
                             #[cfg(target_os = "macos")]
                             {
-                                log::info!("Assistant PTT pressed -> VoxtMini trigger start ({rec_id})");
+                                log::info!(
+                                    "Assistant PTT pressed -> VoxtMini trigger start ({rec_id})"
+                                );
                                 if let Some(d) = &dictation {
                                     d.recording_started(rec_id.clone());
                                 }
@@ -530,8 +549,10 @@ fn run_usb_worker(
                                         if let Some(d) = &dictation {
                                             d.discard(&rec_id);
                                         }
-                                        state.lock().unwrap().command_result =
-                                            format!("启动麦克风流式录音失败：{err:#}");
+                                        state.lock().unwrap().command_result = crate::i18n::tf(
+                                            "network.err_start_stream_mic",
+                                            &[("err", &format!("{err:#}"))],
+                                        );
                                     }
                                 }
                             } else {
@@ -553,8 +574,10 @@ fn run_usb_worker(
                                 }
                                 Err(err) => {
                                     let _ = remote.set_mic_mode(2);
-                                    state.lock().unwrap().command_result =
-                                        format!("启动麦克风录音失败：{err:#}");
+                                    state.lock().unwrap().command_result = crate::i18n::tf(
+                                        "network.err_start_mic",
+                                        &[("err", &format!("{err:#}"))],
+                                    );
                                 }
                             }
                         }
@@ -628,8 +651,10 @@ fn run_usb_worker(
                                 }
                                 Err(err) => {
                                     state.lock().unwrap().recording = None;
-                                    state.lock().unwrap().command_result =
-                                        format!("录音结束：{err:#}");
+                                    state.lock().unwrap().command_result = crate::i18n::tf(
+                                        "network.recording_ended",
+                                        &[("err", &format!("{err:#}"))],
+                                    );
                                     if let Some(d) = &dictation {
                                         if is_streaming {
                                             d.discard(&rec_id);
@@ -652,9 +677,7 @@ fn run_usb_worker(
                     // Update shared UI state
                     let voice_active = active_rec.is_some()
                         || voxtmini_rec_id.is_some()
-                        || dictation
-                            .as_ref()
-                            .is_some_and(Dictation::mapping_blocked);
+                        || dictation.as_ref().is_some_and(Dictation::mapping_blocked);
                     {
                         let mut s = state.lock().unwrap();
                         s.adapter_mode = AdapterMode::Remote;
@@ -673,9 +696,9 @@ fn run_usb_worker(
                             running: true,
                             version: Some(format!("USB Remote v{}", tel.proto_ver)),
                             message: if tel.ready {
-                                "手柄已通过无线连接".into()
+                                crate::i18n::t("network.ctrl_connected").into()
                             } else {
-                                "等待手柄连接".into()
+                                crate::i18n::t("network.ctrl_waiting").into()
                             },
                             controllers: if tel.ready {
                                 vec![ControllerState {
