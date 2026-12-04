@@ -61,10 +61,13 @@ jobs:
             $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
           }
           $ver = "${{ steps.meta.outputs.version }}"
-          $srcDir = Resolve-Path "apps/companion/.nsh/out/Wave Companion"
+          $nshJson = Get-Content "apps/companion/nsh.json" -Raw | ConvertFrom-Json
+          $appName = $nshJson.name
+          $appSlug = $appName -replace ' ', '-'
+          $srcDir = Resolve-Path "apps/companion/.nsh/out/$appName"
           $exeName = (Get-ChildItem -Path $srcDir -Filter "*.exe" | Select-Object -First 1).Name
           if (-not $exeName) { throw "No .exe found in $srcDir" }
-          $outFile = Join-Path (Resolve-Path "apps/companion/.nsh/out") "Wave-Companion-$ver-windows-x86_64-setup.exe"
+          $outFile = Join-Path (Resolve-Path "apps/companion/.nsh/out") "$appSlug-$ver-windows-x86_64-setup.exe"
           & $nsis "/DVERSION=$ver" "/DEXE_NAME=$exeName" "/DSOURCE_DIR=$srcDir" "/DOUT_FILE=$outFile" "scripts/windows-installer.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

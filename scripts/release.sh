@@ -164,8 +164,12 @@ PY
     SIGN_ARGS=(--sign "$APPLE_SIGNING_IDENTITY")
   fi
 
+  APP_NAME=$(python3 -c 'import json; print(json.load(open("apps/companion/nsh.json", encoding="utf-8"))["name"])')
+  APP_SLUG="${APP_NAME// /-}"
+
   (
     cd apps/companion
+    rm -rf .nsh/out/*.app
     if [ "$NSH_TARGET" = "macos" ]; then
       CARGO_PROFILE_RELEASE_STRIP=none nsh package --target "$NSH_TARGET" --app-version "$VERSION" "${SIGN_ARGS[@]}"
     else
@@ -176,10 +180,10 @@ PY
   MAC_ARCHIVE=""
   DMG_PATH=""
   if [ "$NSH_TARGET" = "macos" ]; then
-    APP_BUNDLE="apps/companion/.nsh/out/Wave Companion.app"
+    APP_BUNDLE="apps/companion/.nsh/out/${APP_NAME}.app"
     MAC_ARCHIVE=$(find apps/companion/.nsh/out -maxdepth 1 -name "*-${VERSION}-macos-*.tar.gz" | head -n 1)
     if [ -z "$MAC_ARCHIVE" ] || [ ! -d "$APP_BUNDLE" ]; then
-      echo "Error: expected macOS .app and *-${VERSION}-macos-*.tar.gz in apps/companion/.nsh/out/" >&2
+      echo "Error: expected ${APP_BUNDLE} and *-${VERSION}-macos-*.tar.gz in apps/companion/.nsh/out/" >&2
       exit 1
     fi
 
@@ -196,18 +200,36 @@ PY
         NOTARY_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
       fi
 
+      notarize_and_check() {
+        local target_path="$1"
+        local out_json
+        out_json="$(mktemp /tmp/notary-XXXXXX.json)"
+        xcrun notarytool submit "$target_path" "${NOTARY_ARGS[@]}" --wait --output-format json > "$out_json"
+        local status sub_id
+        status=$(plutil -extract status raw -o - "$out_json" 2>/dev/null || echo "Unknown")
+        sub_id=$(plutil -extract id raw -o - "$out_json" 2>/dev/null || echo "")
+        rm -f "$out_json"
+        if [ "$status" != "Accepted" ]; then
+          echo "Error: Notarization failed (status=$status, id=$sub_id)" >&2
+          if [ -n "$sub_id" ]; then
+            xcrun notarytool log "$sub_id" "${NOTARY_ARGS[@]}" || true
+          fi
+          exit 1
+        fi
+      }
+
       if [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
-        echo "Notarizing & stapling Wave Companion.app..."
-        APP_ZIP="$(mktemp -u /tmp/wave-companion-app-XXXXXX).zip"
+        echo "Notarizing & stapling ${APP_NAME}.app..."
+        APP_ZIP="$(mktemp -u /tmp/stadiawave-app-XXXXXX).zip"
         ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
-        xcrun notarytool submit "$APP_ZIP" "${NOTARY_ARGS[@]}" --wait
+        notarize_and_check "$APP_ZIP"
         rm -f "$APP_ZIP"
         xcrun stapler staple "$APP_BUNDLE"
         xcrun stapler validate "$APP_BUNDLE"
 
         # Repack .tar.gz with the stapled .app so in-app auto-update also receives a notarized bundle
         rm -f "$MAC_ARCHIVE"
-        tar -czf "$MAC_ARCHIVE" -C "apps/companion/.nsh/out" "Wave Companion.app"
+        tar -czf "$MAC_ARCHIVE" -C "apps/companion/.nsh/out" "${APP_NAME}.app"
       else
         echo "Note: notarization env vars not set; skipping notarization."
       fi
@@ -217,24 +239,24 @@ PY
         x86_64) DMG_ARCH="x86_64" ;;
         *) DMG_ARCH="$(uname -m)" ;;
       esac
-      DMG_PATH="apps/companion/.nsh/out/Wave-Companion-${VERSION}-macos-${DMG_ARCH}.dmg"
+      DMG_PATH="apps/companion/.nsh/out/${APP_SLUG}-${VERSION}-macos-${DMG_ARCH}.dmg"
       rm -f "$DMG_PATH"
 
       if command -v create-dmg >/dev/null 2>&1; then
         create-dmg \
-          --volname "Wave Companion Installer" \
+          --volname "${APP_NAME} Installer" \
           --volicon "apps/companion/assets/StadiaWave.icns" \
           --window-pos 200 120 \
           --window-size 800 400 \
           --icon-size 100 \
-          --icon "Wave Companion.app" 200 190 \
-          --hide-extension "Wave Companion.app" \
+          --icon "${APP_NAME}.app" 200 190 \
+          --hide-extension "${APP_NAME}.app" \
           --app-drop-link 600 185 \
           --overwrite \
           "$DMG_PATH" \
           "$APP_BUNDLE"
       else
-        hdiutil create -volname "Wave Companion" -srcfolder "$APP_BUNDLE" -ov -format UDZO "$DMG_PATH"
+        hdiutil create -volname "${APP_NAME}" -srcfolder "$APP_BUNDLE" -ov -format UDZO "$DMG_PATH"
       fi
 
       echo "Signing DMG: $DMG_PATH"
@@ -242,7 +264,7 @@ PY
 
       if [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
         echo "Notarizing & stapling DMG: $DMG_PATH"
-        xcrun notarytool submit "$DMG_PATH" "${NOTARY_ARGS[@]}" --wait
+        notarize_and_check "$DMG_PATH"
         xcrun stapler staple "$DMG_PATH"
         xcrun stapler validate "$DMG_PATH"
       fi
