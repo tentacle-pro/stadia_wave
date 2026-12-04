@@ -4307,7 +4307,7 @@ dependencies = [
 
 [[package]]
 name = "wave-adapter"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4319,7 +4319,7 @@ dependencies = [
 
 [[package]]
 name = "wave-behavior"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "rhai",
@@ -4329,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "wave-companion"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "wave-flasher"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "directories",
@@ -4384,7 +4384,7 @@ dependencies = [
 
 [[package]]
 name = "wave-protocol"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "hex",
  "ring",

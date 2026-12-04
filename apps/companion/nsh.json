@@ -1,14 +1,20 @@
 {
   "name": "StadiaWave Companion",
   "id": "dev.stadiawave.companion",
-  "version": "0.1.3",
-  "build": 6,
+  "version": "0.1.4",
+  "build": 7,
   "icon": "assets/icon.png",
   "singleInstance": true,
   "macos": {
     "infoPlistStrings": {
-      "en": { "CFBundleDisplayName": "StadiaWave Companion", "CFBundleName": "StadiaWave Companion" },
-      "zh-Hans": { "CFBundleDisplayName": "StadiaWave 伙伴", "CFBundleName": "StadiaWave 伙伴" }
+      "en": {
+        "CFBundleDisplayName": "StadiaWave Companion",
+        "CFBundleName": "StadiaWave Companion"
+      },
+      "zh-Hans": {
+        "CFBundleDisplayName": "StadiaWave 伙伴",
+        "CFBundleName": "StadiaWave 伙伴"
+      }
     }
   },
   "rust": ".",
