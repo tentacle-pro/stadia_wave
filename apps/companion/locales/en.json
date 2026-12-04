@@ -138,6 +138,7 @@
   "flasher.bt_mode": "Bluetooth Mode",
   "flasher.bt_desc": "Note: In Bluetooth mode, the mic and 3.5mm jack are disabled. The controller acts as a standard Bluetooth gamepad without StadiaWave custom features.",
   "flasher.or_import_local": "Or import local .bin:",
+  "flasher.download_282115_tooltip": "Download official Wi-Fi firmware (282115 .bin)",
   "flasher.dialog_title": "Select Official Stadia Firmware (.bin)",
   "flasher.dialog_filter": "Stadia Firmware Image",
   "flasher.local_selected": "✓ Selected local image: Build {build} ({kind}) · {size} (0x{crc})",

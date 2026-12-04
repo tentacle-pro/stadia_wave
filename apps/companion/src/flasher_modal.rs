@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use nsh_base::{button, dialog};
+use nsh_base::{button, dialog, tooltip};
 use nsh_core::element::input;
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
@@ -501,6 +501,44 @@ pub(crate) fn wizard(
                                                                 text(move || i18n::tr(locale, "flasher.or_import_local"))
                                                                     .text_size(px(11.5))
                                                                     .text_color(rgb(MUTED)),
+                                                            )
+                                                            .child(
+                                                                button()
+                                                                    .on_press(move || {
+                                                                        spawn(async move {
+                                                                            let _ = open_url("https://github.com/StadiaMemories/firmware/raw/refs/heads/main/ota.282115.stable-channel.gotham-pvt-a.214f6fe20f7b993046c77a9245c5805b056882dc.bin").await;
+                                                                        });
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .w(px(24.0))
+                                                                            .h(px(24.0))
+                                                                            .flex_none()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .rounded_md()
+                                                                            .bg(rgb(0xe8f3f0))
+                                                                            .border_1()
+                                                                            .border_color(rgb(0xcbe2db))
+                                                                            .tooltip(
+                                                                                tooltip().delay(180.0).child(
+                                                                                    view()
+                                                                                        .px_2()
+                                                                                        .py_1()
+                                                                                        .rounded_md()
+                                                                                        .bg(rgb(0x1f2d2a))
+                                                                                        .text_color(rgb(0xf4f8f7))
+                                                                                        .text_size(px(11.5))
+                                                                                        .child(text(move || i18n::tr(locale, "flasher.download_282115_tooltip"))),
+                                                                                ),
+                                                                            )
+                                                                            .child(
+                                                                                text("↓")
+                                                                                    .text_size(px(12.5))
+                                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                                    .text_color(rgb(MINT)),
+                                                                            ),
+                                                                    ),
                                                             )
                                                             .child(
                                                                 input()

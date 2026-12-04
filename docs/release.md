@@ -6,6 +6,8 @@
 
 ## 0. 一键发版命令（推荐）
 
+> 发布 macOS 正式版 App 前，请先按 **3.2 节** 设置 `APPLE_SIGNING_IDENTITY` 与公证环境变量（未设置时仅做本地 ad-hoc 打包，不生成公证 DMG）。
+
 ```sh
 # 发布桌面客户端（自动更新 Cargo.toml / Cargo.lock / nsh.json / Info.plist，提交后打 app-v* Tag 并推送）
 ./scripts/release.sh app v0.1.1 "- 新增应用自动升级与签名校验"
@@ -23,12 +25,12 @@
 
 ---
 
-## 1. Tag 命名规范一览
+## 1. Tag 命名与构建分工一览
 
-| 目标 | Tag 格式 | 触发的工作流 | 产出位置 |
+| 目标 | Tag 格式 | 本地构建与上传 | GitHub Actions 职责 |
 | :--- | :--- | :--- | :--- |
-| **ESP32-S3 接收器固件** | `firmware-vX.Y.Z` | [firmware-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/firmware-release.yml) | GitHub Release（供 Companion App 检测刷写）+ [Web 刷机页](https://tentacle-pro.github.io/stadia_wave/) |
-| **Wave Companion 桌面端** | `app-vX.Y.Z` | [app-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/app-release.yml) | GitHub Release（macOS `.tar.gz` / Windows NSIS `*-setup.exe` + `.zip` / Linux `.tar.gz` + `latest.json` + `.sig`） |
+| **ESP32-S3 接收器固件** | `firmware-vX.Y.Z` | 本地 `idf.py build`（~12 秒）+ `gh release create` 上传 `.bin` 与 `manifest.json` | [firmware-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/firmware-release.yml)：从 Release 拉取 `.bin` 部署 [Web 刷机页](https://tentacle-pro.github.io/stadia_wave/)（~10 秒） |
+| **Wave Companion 桌面端** | `app-vX.Y.Z` | 本地 `nsh package --target macos`（几秒）+ 先建 Draft Release 上传 macOS `.tar.gz` | [app-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/app-release.yml)：仅在 `windows-latest` 构建 `.zip` 与 NSIS `*-setup.exe`，合并 macOS 包签名 `latest.json` 后正式发布 |
 
 ---
 
@@ -76,7 +78,27 @@ WAVE_FIRMWARE_VERSION=0.1.2 idf.py build
 
 *(若本机还未生成过密钥对，可用 `nsh keygen ~/.config/stadiawave/update` 生成，对应公钥保存在 [apps/companion/nsh.json](file:///Users/dio/workspace/stadia_wave/apps/companion/nsh.json)。)*
 
-### 3.2 命令行打 Tag 发版
+### 3.2 macOS 签名与公证环境变量（可选，推荐正式发版设置）
+
+若本地设置了签名与公证环境变量，`./scripts/release.sh app` 会自动对 `.app` 与生成的 `.dmg` 完成签名、Apple 公证与 `stapler staple` 装订，并将 `.dmg` 与 `.tar.gz` 一起上传：
+
+```sh
+export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+
+# 公证凭据三选一：
+# 1) Keychain profile（推荐）：
+export APPLE_NOTARY_PROFILE="your-notary-profile"
+# 2) Apple ID + App 专用密码：
+# export APPLE_ID="you@example.com"
+# export APPLE_PASSWORD="xxxx-xxxx-xxxx-xxxx"
+# export APPLE_TEAM_ID="TEAMID"
+# 3) App Store Connect API Key：
+# export APPLE_API_KEY="..."
+# export APPLE_API_ISSUER="..."
+# export APPLE_API_KEY_PATH="/path/to/AuthKey.p8"
+```
+
+### 3.3 命令行打 Tag 发版
 
 ```sh
 git tag -a app-v0.1.1 -m "Wave Companion v0.1.1" -m "- 新增 xxx\n- 修复 yyy"

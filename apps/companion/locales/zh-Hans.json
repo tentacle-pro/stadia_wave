@@ -138,6 +138,7 @@
   "flasher.bt_mode": "蓝牙模式",
   "flasher.bt_desc": "注意：刷入蓝牙模式后，麦克风和 3.5mm 耳机孔均不可用，手柄将退化为普通蓝牙手柄，无法解锁 StadiaWave 无限自定义功能。",
   "flasher.or_import_local": "或导入本地 .bin：",
+  "flasher.download_282115_tooltip": "下载官方 Wi-Fi 固件 (282115 .bin)",
   "flasher.dialog_title": "选择 Stadia 官方固件 (.bin)",
   "flasher.dialog_filter": "Stadia 固件镜像",
   "flasher.local_selected": "✓ 已选中本地镜像：Build {build} ({kind}) · {size} (0x{crc})",
