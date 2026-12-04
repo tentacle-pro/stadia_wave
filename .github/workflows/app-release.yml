@@ -67,8 +67,9 @@ jobs:
           $srcDir = Resolve-Path "apps/companion/.nsh/out/$appName"
           $exeName = (Get-ChildItem -Path $srcDir -Filter "*.exe" | Select-Object -First 1).Name
           if (-not $exeName) { throw "No .exe found in $srcDir" }
+          $iconFile = Resolve-Path "apps/companion/assets/icon.ico"
           $outFile = Join-Path (Resolve-Path "apps/companion/.nsh/out") "$appSlug-$ver-windows-x86_64-setup.exe"
-          & $nsis "/DVERSION=$ver" "/DEXE_NAME=$exeName" "/DSOURCE_DIR=$srcDir" "/DOUT_FILE=$outFile" "scripts/windows-installer.nsi"
+          & $nsis "/DVERSION=$ver" "/DEXE_NAME=$exeName" "/DICON_FILE=$iconFile" "/DSOURCE_DIR=$srcDir" "/DOUT_FILE=$outFile" "scripts/windows-installer.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows artifacts

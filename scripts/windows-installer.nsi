@@ -8,8 +8,10 @@ InstallDirRegKey HKCU "Software\WaveCompanion" "InstallDir"
 RequestExecutionLevel user
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "${ICON_FILE}"
-!define MUI_UNICON "${ICON_FILE}"
+!ifdef ICON_FILE
+  !define MUI_ICON "${ICON_FILE}"
+  !define MUI_UNICON "${ICON_FILE}"
+!endif
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
