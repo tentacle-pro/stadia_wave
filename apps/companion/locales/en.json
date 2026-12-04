@@ -239,7 +239,6 @@
   "overview.test_in_gamepad_hint": "Switch to Gamepad Mode to test all buttons and sticks on Hardware Tester.",
   "overview.mic": "Microphone",
   "overview.headphone": "Headphones",
-  "overview.keyboard": "Keyboard",
   "overview.view_remote_keys": "View Remote key map ↗",
   "overview.controller_title": "Stadia Controller",
   "overview.controller_hint": "Requires official 282115 Wi-Fi firmware; live battery, headset, and mic status are reported in both Gamepad and Remote modes.",

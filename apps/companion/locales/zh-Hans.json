@@ -239,7 +239,6 @@
   "overview.test_in_gamepad_hint": "请在「手柄模式」下前往 Hardware Tester 测试全部按键与摇杆。",
   "overview.mic": "麦克风",
   "overview.headphone": "耳机",
-  "overview.keyboard": "键盘",
   "overview.view_remote_keys": "查看遥控按键说明 ↗",
   "overview.controller_title": "Stadia 手柄",
   "overview.controller_hint": "手柄需刷入 282115 稳定版 Wi-Fi 固件；手柄模式与遥控模式均支持实时电量、耳机与麦克风状态上报。",

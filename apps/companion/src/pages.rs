@@ -1116,7 +1116,6 @@ pub fn overview(
                                 .gap_1()
                                 .child(compact_row(locale, "overview.mic", "StadiaWave Mic".into()))
                                 .child(compact_row(locale, "overview.headphone", "StadiaWave Headphone".into()))
-                                .child(compact_row(locale, "overview.keyboard", "StadiaWave Remote".into()))
                                 .child(
                                     view().pt_1().child(
                                         button()
