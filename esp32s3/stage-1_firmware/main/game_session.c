@@ -1,6 +1,7 @@
 #include "game_session.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,13 +44,12 @@ extern const uint8_t gts_privkey_pem_end[]     asm("_binary_gts_privkey_pem_end"
 #define STUN_ATTR_FP        0x8028
 #define STUN_ATTR_ICE_CTLD  0x8029
 
-#define GAME_ICE_UFRAG      "game1"
 #define GAME_ICE_PWD        "stadiacast_game_password_123456"
 #define HOST_CAND_PRIORITY  2130706431U
 
 #define WIRE_ID_RTP         0x0066
 #define WIRE_ID_GAME_RPC    0xFFFA
-#define DTLS_RX_Q_CAP       12
+#define DTLS_RX_Q_CAP       10
 #define GAME_TX_Q_CAP       12
 #define GAME_MAX_PAYLOAD    512
 
@@ -81,26 +81,46 @@ typedef struct {
     size_t len;
 } bytes_enc_t;
 
-static int s_udp_fd = -1;
-static struct sockaddr_in s_peer_addr;
-static bool s_has_peer = false;
-static volatile bool s_dtls_connected = false;
-static bool s_rtp_framed = false;
-static uint16_t s_rtp_seq = 1;
-static uint32_t s_feedback_seq = 1;
+typedef struct {
+    uint8_t idx;
+    uint16_t local_port;
+    char local_ufrag[16];
+    int udp_fd;
+    struct sockaddr_in peer_addr;
+    bool has_peer;
+    volatile bool dtls_connected;
+    volatile bool reset_req;
+    bool dtls_started;
+    bool rtp_framed;
+    uint16_t rtp_seq;
+    uint32_t feedback_seq;
+    int64_t last_stun_us;
 
+    char remote_ufrag[16];
+    char remote_pwd[64];
+
+    mbedtls_ssl_context ssl;
+    game_timer_t timer;
+    game_dgram_t *rx_q;
+    int rx_head;
+    int rx_tail;
+    int rx_count;
+    QueueHandle_t tx_q;
+
+    volatile uint16_t rumble_left;
+    volatile uint16_t rumble_right;
+    volatile bool rumble_dirty;
+    int64_t last_rumble_tx_us;
+
+    // Non-blocking tactile pulse state machine (P1=1 buzz, P2=2 buzzes, Find Controller)
+    volatile uint8_t pulse_pending;
+    uint8_t pulse_remaining;
+    bool pulse_on;
+    int64_t pulse_next_us;
+} game_slot_t;
+
+static game_slot_t s_slots[STADIA_MAX_SLOTS];
 static char s_dtls_fp[128] = {0};
-static char s_remote_ufrag[16] = {0};
-static char s_remote_pwd[64] = {0};
-
-static game_dgram_t *s_rx_q = NULL;
-static int s_rx_head = 0, s_rx_tail = 0, s_rx_count = 0;
-static QueueHandle_t s_tx_q = NULL;
-
-static volatile uint16_t s_rumble_left = 0;
-static volatile uint16_t s_rumble_right = 0;
-static volatile bool s_rumble_dirty = false;
-static int64_t s_last_rumble_tx_us = 0;
 
 static bool dec_bytes_cb(pb_istream_t *stream, const pb_field_t *field, void **arg)
 {
@@ -157,9 +177,9 @@ static int timer_get(void *ctx)
 
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
-    (void)ctx;
-    if (!s_has_peer || s_udp_fd < 0) return MBEDTLS_ERR_SSL_WANT_WRITE;
-    int r = sendto(s_udp_fd, buf, len, 0, (struct sockaddr *)&s_peer_addr, sizeof(s_peer_addr));
+    game_slot_t *s = (game_slot_t *)ctx;
+    if (!s || !s->has_peer || s->udp_fd < 0) return MBEDTLS_ERR_SSL_WANT_WRITE;
+    int r = sendto(s->udp_fd, buf, len, 0, (struct sockaddr *)&s->peer_addr, sizeof(s->peer_addr));
     if (r < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return MBEDTLS_ERR_SSL_WANT_WRITE;
         return -1;
@@ -169,13 +189,13 @@ static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 
 static int bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
-    (void)ctx;
-    if (s_rx_count == 0) return MBEDTLS_ERR_SSL_WANT_READ;
-    size_t plen = s_rx_q[s_rx_head].len;
+    game_slot_t *s = (game_slot_t *)ctx;
+    if (!s || s->rx_count == 0) return MBEDTLS_ERR_SSL_WANT_READ;
+    size_t plen = s->rx_q[s->rx_head].len;
     size_t copy = plen < len ? plen : len;
-    memcpy(buf, s_rx_q[s_rx_head].data, copy);
-    s_rx_head = (s_rx_head + 1) % DTLS_RX_Q_CAP;
-    s_rx_count--;
+    memcpy(buf, s->rx_q[s->rx_head].data, copy);
+    s->rx_head = (s->rx_head + 1) % DTLS_RX_Q_CAP;
+    s->rx_count--;
     return (int)copy;
 }
 
@@ -215,9 +235,9 @@ static size_t stun_attr(uint8_t *b, size_t off, uint16_t t, const void *v, uint1
     return off + 4 + l + pad;
 }
 
-static void send_stun_req(const struct sockaddr_in *to)
+static void send_stun_req(game_slot_t *s, const struct sockaddr_in *to)
 {
-    if (!s_remote_pwd[0]) return;
+    if (!s->remote_pwd[0]) return;
     uint8_t req[128] = {0};
     req[0] = (STUN_BINDING_REQ >> 8) & 0xFF; req[1] = STUN_BINDING_REQ & 0xFF;
     req[4] = (STUN_MAGIC >> 24) & 0xFF; req[5] = (STUN_MAGIC >> 16) & 0xFF;
@@ -226,18 +246,18 @@ static void send_stun_req(const struct sockaddr_in *to)
 
     size_t off = 20;
     char uname[32];
-    int ulen = snprintf(uname, sizeof(uname), "%s:%s", s_remote_ufrag, GAME_ICE_UFRAG);
+    int ulen = snprintf(uname, sizeof(uname), "%s:%s", s->remote_ufrag, s->local_ufrag);
     off = stun_attr(req, off, STUN_ATTR_USERNAME, uname, (uint16_t)ulen);
     uint8_t prio[4] = {(HOST_CAND_PRIORITY >> 24) & 0xFF, (HOST_CAND_PRIORITY >> 16) & 0xFF,
                        (HOST_CAND_PRIORITY >> 8) & 0xFF, HOST_CAND_PRIORITY & 0xFF};
     off = stun_attr(req, off, STUN_ATTR_PRIORITY, prio, 4);
-    uint8_t tie[8] = {0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99};
+    uint8_t tie[8] = {0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, (uint8_t)(0x99 + s->idx)};
     off = stun_attr(req, off, STUN_ATTR_ICE_CTLD, tie, 8);
 
     uint16_t lmi = (uint16_t)(off - 20 + 24);
     req[2] = (lmi >> 8) & 0xFF; req[3] = lmi & 0xFF;
     uint8_t mac[20] = {0};
-    hmac_sha1((const uint8_t *)s_remote_pwd, strlen(s_remote_pwd), req, off, mac);
+    hmac_sha1((const uint8_t *)s->remote_pwd, strlen(s->remote_pwd), req, off, mac);
     off = stun_attr(req, off, STUN_ATTR_MI, mac, 20);
 
     uint16_t ltot = (uint16_t)(off - 20 + 8);
@@ -246,21 +266,22 @@ static void send_stun_req(const struct sockaddr_in *to)
     uint8_t fp[4] = {(crc >> 24) & 0xFF, (crc >> 16) & 0xFF, (crc >> 8) & 0xFF, crc & 0xFF};
     off = stun_attr(req, off, STUN_ATTR_FP, fp, 4);
 
-    sendto(s_udp_fd, req, off, 0, (const struct sockaddr *)to, sizeof(*to));
+    sendto(s->udp_fd, req, off, 0, (const struct sockaddr *)to, sizeof(*to));
 }
 
-static void handle_stun(const uint8_t *pkt, size_t len, const struct sockaddr_in *from)
+static void handle_stun(game_slot_t *s, const uint8_t *pkt, size_t len, const struct sockaddr_in *from)
 {
     if (len < 20) return;
     uint16_t mtype = (uint16_t)((pkt[0] << 8) | pkt[1]);
     uint32_t magic = (uint32_t)((pkt[4] << 24) | (pkt[5] << 16) | (pkt[6] << 8) | pkt[7]);
     if (magic != STUN_MAGIC || mtype != STUN_BINDING_REQ) return;
 
-    if (!s_has_peer || s_peer_addr.sin_addr.s_addr != from->sin_addr.s_addr ||
-        s_peer_addr.sin_port != from->sin_port) {
-        s_peer_addr = *from;
-        s_has_peer = true;
-        ESP_LOGI(TAG, "Game ICE peer bound: %s:%u", inet_ntoa(from->sin_addr), ntohs(from->sin_port));
+    if (!s->has_peer || s->peer_addr.sin_addr.s_addr != from->sin_addr.s_addr ||
+        s->peer_addr.sin_port != from->sin_port) {
+        s->peer_addr = *from;
+        s->has_peer = true;
+        ESP_LOGI(TAG, "[slot %u] Game ICE peer bound: %s:%u",
+                 s->idx, inet_ntoa(from->sin_addr), ntohs(from->sin_port));
     }
 
     uint8_t resp[64] = {0};
@@ -284,22 +305,22 @@ static void handle_stun(const uint8_t *pkt, size_t len, const struct sockaddr_in
     uint8_t fp[4] = {(crc >> 24) & 0xFF, (crc >> 16) & 0xFF, (crc >> 8) & 0xFF, crc & 0xFF};
     off = stun_attr(resp, off, STUN_ATTR_FP, fp, 4);
 
-    sendto(s_udp_fd, resp, off, 0, (const struct sockaddr *)from, sizeof(*from));
+    sendto(s->udp_fd, resp, off, 0, (const struct sockaddr *)from, sizeof(*from));
 }
 
-static void queue_game_tx(uint16_t msg_id, const uint8_t *payload, size_t len)
+static void queue_game_tx(game_slot_t *s, uint16_t msg_id, const uint8_t *payload, size_t len)
 {
-    if (!s_tx_q || len > GAME_MAX_PAYLOAD) return;
+    if (!s->tx_q || len > GAME_MAX_PAYLOAD) return;
     game_tx_item_t *it = malloc(sizeof(game_tx_item_t));
     if (!it) return;
     it->msg_id = msg_id;
     it->len = (uint16_t)len;
     if (payload && len > 0) memcpy(it->payload, payload, len);
-    xQueueSend(s_tx_q, it, 0);
+    xQueueSend(s->tx_q, it, 0);
     free(it);
 }
 
-static void send_rumble_packet(uint16_t left, uint16_t right)
+static void send_rumble_packet(game_slot_t *s, uint16_t left, uint16_t right)
 {
     chrome_cloudcast_streaming_InputMessageSlim slim = chrome_cloudcast_streaming_InputMessageSlim_init_zero;
     slim.has_relative_time_us = true;
@@ -316,7 +337,7 @@ static void send_rumble_packet(uint16_t left, uint16_t right)
     chrome_cloudcast_streaming_InputProtocolMessage msg = chrome_cloudcast_streaming_InputProtocolMessage_init_zero;
     msg.has_input_message_series = true;
     msg.input_message_series.has_sequence_number = true;
-    msg.input_message_series.sequence_number = s_feedback_seq++;
+    msg.input_message_series.sequence_number = s->feedback_seq++;
     msg.input_message_series.has_base_timestamp_us = true;
     msg.input_message_series.base_timestamp_us = (uint64_t)esp_timer_get_time();
     msg.input_message_series.messages.funcs.encode = enc_feedback_series_cb;
@@ -325,26 +346,26 @@ static void send_rumble_packet(uint16_t left, uint16_t right)
     uint8_t pb_buf[128];
     pb_ostream_t os = pb_ostream_from_buffer(pb_buf, sizeof(pb_buf));
     if (!pb_encode(&os, chrome_cloudcast_streaming_InputProtocolMessage_fields, &msg)) {
-        ESP_LOGE(TAG, "InputFeedback encode failed: %s", PB_GET_ERROR(&os));
+        ESP_LOGE(TAG, "[slot %u] InputFeedback encode failed: %s", s->idx, PB_GET_ERROR(&os));
         return;
     }
 
-    if (s_rtp_framed) {
+    if (s->rtp_framed) {
         uint8_t rtp_buf[140];
         rtp_buf[0] = 0x80;
         rtp_buf[1] = 96;
-        rtp_buf[2] = (s_rtp_seq >> 8) & 0xFF;
-        rtp_buf[3] = s_rtp_seq & 0xFF;
-        s_rtp_seq++;
+        rtp_buf[2] = (s->rtp_seq >> 8) & 0xFF;
+        rtp_buf[3] = s->rtp_seq & 0xFF;
+        s->rtp_seq++;
         memset(rtp_buf + 4, 0, 8);
         memcpy(rtp_buf + 12, pb_buf, os.bytes_written);
-        queue_game_tx(WIRE_ID_RTP, rtp_buf, 12 + os.bytes_written);
+        queue_game_tx(s, WIRE_ID_RTP, rtp_buf, 12 + os.bytes_written);
     } else {
-        queue_game_tx(WIRE_ID_RTP, pb_buf, os.bytes_written);
+        queue_game_tx(s, WIRE_ID_RTP, pb_buf, os.bytes_written);
     }
 }
 
-static void handle_game_wire(const uint8_t *rec, size_t len)
+static void handle_game_wire(game_slot_t *s, const uint8_t *rec, size_t len)
 {
     if (len < 8) return;
     uint16_t msg_id = (uint16_t)(rec[2] | (rec[3] << 8));
@@ -353,7 +374,7 @@ static void handle_game_wire(const uint8_t *rec, size_t len)
 
     if (msg_id == WIRE_ID_RTP && plen > 0) {
         if (plen >= 12 && (pay[0] & 0xC0) == 0x80) {
-            s_rtp_framed = true;
+            s->rtp_framed = true;
             pay += 12;
             plen -= 12;
         }
@@ -369,18 +390,17 @@ static void handle_game_wire(const uint8_t *rec, size_t len)
             uint8_t abuf[16];
             pb_ostream_t os = pb_ostream_from_buffer(abuf, sizeof(abuf));
             if (pb_encode(&os, chrome_cloudcast_streaming_InputProtocolMessage_fields, &ack)) {
-                if (s_rtp_framed) {
+                if (s->rtp_framed) {
                     uint8_t rtp[32] = {0x80, 96};
-                    rtp[2] = (s_rtp_seq >> 8) & 0xFF; rtp[3] = s_rtp_seq & 0xFF; s_rtp_seq++;
+                    rtp[2] = (s->rtp_seq >> 8) & 0xFF; rtp[3] = s->rtp_seq & 0xFF; s->rtp_seq++;
                     memcpy(rtp + 12, abuf, os.bytes_written);
-                    queue_game_tx(WIRE_ID_RTP, rtp, 12 + os.bytes_written);
+                    queue_game_tx(s, WIRE_ID_RTP, rtp, 12 + os.bytes_written);
                 } else {
-                    queue_game_tx(WIRE_ID_RTP, abuf, os.bytes_written);
+                    queue_game_tx(s, WIRE_ID_RTP, abuf, os.bytes_written);
                 }
             }
         }
     } else if (msg_id == WIRE_ID_GAME_RPC || msg_id == 0x0074) {
-        // Reply empty OK to any Game RPC request
         if (plen > 0 && pay[0] == 0x0a) {
             uint8_t *sub = NULL;
             pb_istream_t is = pb_istream_from_buffer(pay + 1, plen - 1);
@@ -401,12 +421,34 @@ static void handle_game_wire(const uint8_t *rec, size_t len)
                     uint8_t rbuf[32];
                     pb_ostream_t os = pb_ostream_from_buffer(rbuf, sizeof(rbuf));
                     if (pb_encode(&os, gotham_rpc_RpcMessage_fields, &resp)) {
-                        queue_game_tx(msg_id, rbuf, os.bytes_written);
+                        queue_game_tx(s, msg_id, rbuf, os.bytes_written);
                     }
                 }
             }
         }
     }
+}
+
+static void reset_slot_internal(game_slot_t *s, game_tx_item_t *scratch_item)
+{
+    s->reset_req = false;
+    s->dtls_connected = false;
+    s->has_peer = false;
+    s->dtls_started = false;
+    s->rx_head = s->rx_tail = s->rx_count = 0;
+    s->rumble_left = 0;
+    s->rumble_right = 0;
+    s->rumble_dirty = false;
+    s->pulse_pending = 0;
+    s->pulse_remaining = 0;
+    s->pulse_on = false;
+    s->last_stun_us = 0;
+    mbedtls_ssl_session_reset(&s->ssl);
+    if (s->tx_q && scratch_item) {
+        while (xQueueReceive(s->tx_q, scratch_item, 0) == pdTRUE) {
+        }
+    }
+    ESP_LOGI(TAG, "[slot %u] GameSession state reset", s->idx);
 }
 
 static void game_session_task(void *arg)
@@ -420,12 +462,10 @@ static void game_session_task(void *arg)
     mbedtls_x509_crt srvcert;
     mbedtls_pk_context pkey;
     mbedtls_ssl_config conf;
-    mbedtls_ssl_context ssl;
 
     mbedtls_x509_crt_init(&srvcert);
     mbedtls_pk_init(&pkey);
     mbedtls_ssl_config_init(&conf);
-    mbedtls_ssl_init(&ssl);
 
     mbedtls_x509_crt_parse(&srvcert, gts_fullchain_pem_start,
                            (size_t)(gts_fullchain_pem_end - gts_fullchain_pem_start));
@@ -451,112 +491,175 @@ static void game_session_task(void *arg)
     ESP_ERROR_CHECK(mbedtls_ssl_conf_own_cert(&conf, &srvcert, &pkey));
     mbedtls_ssl_conf_dtls_cookies(&conf, NULL, NULL, NULL);
     mbedtls_ssl_conf_dtls_srtp_protection_profiles(&conf, srtp_profiles);
-    ESP_ERROR_CHECK(mbedtls_ssl_setup(&ssl, &conf));
-    mbedtls_ssl_set_mtu(&ssl, 1200);
 
-    game_timer_t timer = {0};
-    mbedtls_ssl_set_bio(&ssl, NULL, bio_send, bio_recv, NULL);
-    mbedtls_ssl_set_timer_cb(&ssl, &timer, timer_set, timer_get);
+    int max_fd = -1;
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        game_slot_t *s = &s_slots[i];
+        mbedtls_ssl_init(&s->ssl);
+        ESP_ERROR_CHECK(mbedtls_ssl_setup(&s->ssl, &conf));
+        mbedtls_ssl_set_mtu(&s->ssl, 1200);
+        mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
+        mbedtls_ssl_set_timer_cb(&s->ssl, &s->timer, timer_set, timer_get);
 
-    s_udp_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    struct timeval tv = {.tv_sec = 0, .tv_usec = 20000};
-    setsockopt(s_udp_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        s->udp_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        int flags = fcntl(s->udp_fd, F_GETFL, 0);
+        fcntl(s->udp_fd, F_SETFL, flags | O_NONBLOCK);
 
-    struct sockaddr_in bind_addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(GAME_LOCAL_PORT),
-        .sin_addr.s_addr = htonl(INADDR_ANY),
-    };
-    bind(s_udp_fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr));
-    ESP_LOGI(TAG, "GameSession UDP listening on :%d", GAME_LOCAL_PORT);
+        struct sockaddr_in bind_addr = {
+            .sin_family = AF_INET,
+            .sin_port = htons(s->local_port),
+            .sin_addr.s_addr = htonl(INADDR_ANY),
+        };
+        if (bind(s->udp_fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
+            ESP_LOGE(TAG, "[slot %d] GameSession UDP bind :%u failed", i, s->local_port);
+            close(s->udp_fd);
+            s->udp_fd = -1;
+            continue;
+        }
+        if (s->udp_fd > max_fd) max_fd = s->udp_fd;
+        ESP_LOGI(TAG, "[slot %d] GameSession UDP listening on :%u", i, s->local_port);
+    }
 
     uint8_t *rx_buf = malloc(1600);
     uint8_t *tx_buf = malloc(GAME_MAX_PAYLOAD + 8);
     game_tx_item_t *tx_item = malloc(sizeof(game_tx_item_t));
-    int64_t last_stun_us = 0;
-    bool dtls_started = false;
 
     while (1) {
-        struct sockaddr_in from;
-        socklen_t flen = sizeof(from);
-        int n = recvfrom(s_udp_fd, rx_buf, 1600, 0, (struct sockaddr *)&from, &flen);
-        if (n > 0) {
-            uint8_t b0 = rx_buf[0];
-            if (b0 < 2) {
-                handle_stun(rx_buf, (size_t)n, &from);
-            } else if (b0 >= 20 && b0 <= 63) {
-                if (!s_has_peer) {
-                    s_peer_addr = from;
-                    s_has_peer = true;
-                }
-                if (s_dtls_connected && n > 13 && rx_buf[0] == 22 && rx_buf[13] == 1) {
-                    s_dtls_connected = false;
-                    s_rx_head = s_rx_tail = s_rx_count = 0;
-                    mbedtls_ssl_session_reset(&ssl);
-                }
-                dtls_started = true;
-                if (s_rx_count < DTLS_RX_Q_CAP && n <= (int)sizeof(s_rx_q[0].data)) {
-                    memcpy(s_rx_q[s_rx_tail].data, rx_buf, (size_t)n);
-                    s_rx_q[s_rx_tail].len = (size_t)n;
-                    s_rx_tail = (s_rx_tail + 1) % DTLS_RX_Q_CAP;
-                    s_rx_count++;
-                }
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+            if (s_slots[i].udp_fd >= 0) {
+                FD_SET(s_slots[i].udp_fd, &rfds);
             }
+        }
+        struct timeval tv = {.tv_sec = 0, .tv_usec = 15000};
+        if (max_fd >= 0) {
+            select(max_fd + 1, &rfds, NULL, NULL, &tv);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(15));
         }
 
         int64_t now_us = esp_timer_get_time();
-        if (s_has_peer && !s_dtls_connected && (now_us - last_stun_us >= 1000000)) {
-            last_stun_us = now_us;
-            send_stun_req(&s_peer_addr);
-        }
 
-        if (s_has_peer && !s_dtls_connected && dtls_started) {
-            int hs = mbedtls_ssl_handshake(&ssl);
-            if (hs == 0) {
-                s_dtls_connected = true;
-                ESP_LOGI(TAG, ">>> MILESTONE: GameSession DTLS Connected (Rumble Ready)! <<<");
-            } else if (hs != MBEDTLS_ERR_SSL_WANT_READ && hs != MBEDTLS_ERR_SSL_WANT_WRITE) {
-                ESP_LOGW(TAG, "Game DTLS handshake err: -0x%04x", -hs);
-                s_rx_head = s_rx_tail = s_rx_count = 0;
-                dtls_started = false;
-                mbedtls_ssl_session_reset(&ssl);
+        for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+            game_slot_t *s = &s_slots[i];
+            if (s->udp_fd < 0) continue;
+
+            if (s->reset_req) {
+                reset_slot_internal(s, tx_item);
             }
-        }
 
-        if (s_dtls_connected) {
-            while (1) {
-                int r = mbedtls_ssl_read(&ssl, rx_buf, 1600);
-                if (r > 0) {
-                    handle_game_wire(rx_buf, (size_t)r);
-                } else if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                    break;
-                } else {
-                    s_dtls_connected = false;
-                    s_rx_head = s_rx_tail = s_rx_count = 0;
-                    dtls_started = false;
-                    mbedtls_ssl_session_reset(&ssl);
-                    break;
+            if (FD_ISSET(s->udp_fd, &rfds)) {
+                for (int burst = 0; burst < 12; burst++) {
+                    struct sockaddr_in from;
+                    socklen_t flen = sizeof(from);
+                    int n = recvfrom(s->udp_fd, rx_buf, 1600, 0, (struct sockaddr *)&from, &flen);
+                    if (n <= 0) break;
+
+                    uint8_t b0 = rx_buf[0];
+                    if (b0 < 2) {
+                        handle_stun(s, rx_buf, (size_t)n, &from);
+                    } else if (b0 >= 20 && b0 <= 63) {
+                        if (!s->has_peer) {
+                            s->peer_addr = from;
+                            s->has_peer = true;
+                        }
+                        if (s->dtls_connected && n > 13 && rx_buf[0] == 22 && rx_buf[13] == 1) {
+                            s->dtls_connected = false;
+                            s->rx_head = s->rx_tail = s->rx_count = 0;
+                            mbedtls_ssl_session_reset(&s->ssl);
+                        }
+                        s->dtls_started = true;
+                        if (s->rx_count < DTLS_RX_Q_CAP && n <= (int)sizeof(s->rx_q[0].data)) {
+                            memcpy(s->rx_q[s->rx_tail].data, rx_buf, (size_t)n);
+                            s->rx_q[s->rx_tail].len = (size_t)n;
+                            s->rx_tail = (s->rx_tail + 1) % DTLS_RX_Q_CAP;
+                            s->rx_count++;
+                        }
+                    }
                 }
             }
 
-            if (s_rumble_dirty || ((s_rumble_left > 0 || s_rumble_right > 0) &&
-                                   (now_us - s_last_rumble_tx_us >= 2000000))) {
-                s_rumble_dirty = false;
-                s_last_rumble_tx_us = now_us;
-                send_rumble_packet(s_rumble_left, s_rumble_right);
+            if (s->has_peer && !s->dtls_connected && (now_us - s->last_stun_us >= 1000000)) {
+                s->last_stun_us = now_us;
+                send_stun_req(s, &s->peer_addr);
             }
 
-            while (s_dtls_connected && xQueueReceive(s_tx_q, tx_item, 0) == pdTRUE) {
-                uint32_t total = 8 + tx_item->len;
-                tx_buf[0] = 0; tx_buf[1] = 0;
-                tx_buf[2] = tx_item->msg_id & 0xFF;
-                tx_buf[3] = (tx_item->msg_id >> 8) & 0xFF;
-                tx_buf[4] = total & 0xFF;
-                tx_buf[5] = (total >> 8) & 0xFF;
-                tx_buf[6] = (total >> 16) & 0xFF;
-                tx_buf[7] = 0;
-                if (tx_item->len > 0) memcpy(tx_buf + 8, tx_item->payload, tx_item->len);
-                mbedtls_ssl_write(&ssl, tx_buf, total);
+            if (s->has_peer && !s->dtls_connected && s->dtls_started) {
+                int hs = mbedtls_ssl_handshake(&s->ssl);
+                if (hs == 0) {
+                    s->dtls_connected = true;
+                    ESP_LOGI(TAG, ">>> [slot %d] MILESTONE: GameSession DTLS Connected (Rumble Ready)! <<<", i);
+                    // Tactile player slot confirmation: P1 buzzes once, P2 buzzes twice
+                    s->pulse_pending = (uint8_t)(i + 1);
+                } else if (hs != MBEDTLS_ERR_SSL_WANT_READ && hs != MBEDTLS_ERR_SSL_WANT_WRITE) {
+                    ESP_LOGW(TAG, "[slot %d] Game DTLS handshake err: -0x%04x", i, -hs);
+                    s->rx_head = s->rx_tail = s->rx_count = 0;
+                    s->dtls_started = false;
+                    mbedtls_ssl_session_reset(&s->ssl);
+                }
+            }
+
+            if (s->dtls_connected) {
+                while (1) {
+                    int r = mbedtls_ssl_read(&s->ssl, rx_buf, 1600);
+                    if (r > 0) {
+                        handle_game_wire(s, rx_buf, (size_t)r);
+                    } else if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                        break;
+                    } else {
+                        s->dtls_connected = false;
+                        s->rx_head = s->rx_tail = s->rx_count = 0;
+                        s->dtls_started = false;
+                        mbedtls_ssl_session_reset(&s->ssl);
+                        break;
+                    }
+                }
+
+                // Drive non-blocking tactile pulse sequence (connect buzz / Find Controller)
+                if (s->pulse_pending > 0) {
+                    s->pulse_remaining = s->pulse_pending;
+                    s->pulse_pending = 0;
+                    s->pulse_on = false;
+                    s->pulse_next_us = now_us;
+                }
+                if (s->pulse_remaining > 0 && now_us >= s->pulse_next_us) {
+                    if (!s->pulse_on) {
+                        s->pulse_on = true;
+                        s->pulse_next_us = now_us + 150000; // 150ms buzz
+                        send_rumble_packet(s, 0x5800, 0x5800);
+                        s->last_rumble_tx_us = now_us;
+                    } else {
+                        s->pulse_on = false;
+                        s->pulse_remaining--;
+                        s->pulse_next_us = now_us + 120000; // 120ms gap
+                        if (s->pulse_remaining == 0) {
+                            send_rumble_packet(s, s->rumble_left, s->rumble_right);
+                        } else {
+                            send_rumble_packet(s, 0, 0);
+                        }
+                        s->last_rumble_tx_us = now_us;
+                    }
+                } else if (s->pulse_remaining == 0 &&
+                           (s->rumble_dirty || ((s->rumble_left > 0 || s->rumble_right > 0) &&
+                                                (now_us - s->last_rumble_tx_us >= 2000000)))) {
+                    s->rumble_dirty = false;
+                    s->last_rumble_tx_us = now_us;
+                    send_rumble_packet(s, s->rumble_left, s->rumble_right);
+                }
+
+                while (s->dtls_connected && xQueueReceive(s->tx_q, tx_item, 0) == pdTRUE) {
+                    uint32_t total = 8 + tx_item->len;
+                    tx_buf[0] = 0; tx_buf[1] = 0;
+                    tx_buf[2] = tx_item->msg_id & 0xFF;
+                    tx_buf[3] = (tx_item->msg_id >> 8) & 0xFF;
+                    tx_buf[4] = total & 0xFF;
+                    tx_buf[5] = (total >> 8) & 0xFF;
+                    tx_buf[6] = (total >> 16) & 0xFF;
+                    tx_buf[7] = 0;
+                    if (tx_item->len > 0) memcpy(tx_buf + 8, tx_item->payload, tx_item->len);
+                    mbedtls_ssl_write(&s->ssl, tx_buf, total);
+                }
             }
         }
     }
@@ -564,30 +667,65 @@ static void game_session_task(void *arg)
 
 esp_err_t game_session_start(void)
 {
-    s_rx_q = calloc(DTLS_RX_Q_CAP, sizeof(game_dgram_t));
-    s_tx_q = xQueueCreate(GAME_TX_Q_CAP, sizeof(game_tx_item_t));
-    if (!s_rx_q || !s_tx_q) return ESP_ERR_NO_MEM;
-    xTaskCreatePinnedToCore(game_session_task, "game_sess", 8192, NULL, 5, NULL, 0);
+    memset(s_slots, 0, sizeof(s_slots));
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        s_slots[i].idx = (uint8_t)i;
+        s_slots[i].udp_fd = -1;
+        s_slots[i].local_port = STADIA_GAME_PORT_FOR_SLOT(i);
+        s_slots[i].rtp_seq = 1;
+        s_slots[i].feedback_seq = 1;
+        snprintf(s_slots[i].local_ufrag, sizeof(s_slots[i].local_ufrag), "game%d", i + 1);
+        s_slots[i].rx_q = calloc(DTLS_RX_Q_CAP, sizeof(game_dgram_t));
+        s_slots[i].tx_q = xQueueCreate(GAME_TX_Q_CAP, sizeof(game_tx_item_t));
+        if (!s_slots[i].rx_q || !s_slots[i].tx_q) return ESP_ERR_NO_MEM;
+    }
+    xTaskCreatePinnedToCore(game_session_task, "game_sess", 10240, NULL, 5, NULL, 0);
     return ESP_OK;
+}
+
+bool game_session_is_connected_slot(uint8_t slot)
+{
+    if (slot >= STADIA_MAX_SLOTS) return false;
+    return s_slots[slot].dtls_connected;
 }
 
 bool game_session_is_connected(void)
 {
-    return s_dtls_connected;
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        if (s_slots[i].dtls_connected) return true;
+    }
+    return false;
 }
 
-void game_session_set_rumble(uint8_t left_8bit, uint8_t right_8bit)
+void game_session_reset_slot(uint8_t slot)
 {
-    s_rumble_left = (uint16_t)left_8bit * 257U;
-    s_rumble_right = (uint16_t)right_8bit * 257U;
-    s_rumble_dirty = true;
+    if (slot >= STADIA_MAX_SLOTS) return;
+    s_slots[slot].reset_req = true;
 }
 
-bool game_session_handle_proxy_request(const uint8_t *inner_rpc_buf, size_t inner_rpc_len,
+void game_session_set_rumble(uint8_t slot, uint8_t left_8bit, uint8_t right_8bit)
+{
+    if (slot >= STADIA_MAX_SLOTS) return;
+    s_slots[slot].rumble_left = (uint16_t)left_8bit * 257U;
+    s_slots[slot].rumble_right = (uint16_t)right_8bit * 257U;
+    s_slots[slot].rumble_dirty = true;
+}
+
+void game_session_trigger_pulse(uint8_t slot, uint8_t pulse_count)
+{
+    if (slot >= STADIA_MAX_SLOTS || pulse_count == 0) return;
+    if (pulse_count > 4) pulse_count = 4;
+    s_slots[slot].pulse_pending = pulse_count;
+}
+
+bool game_session_handle_proxy_request(uint8_t slot,
+                                       const uint8_t *inner_rpc_buf, size_t inner_rpc_len,
                                        uint8_t *out_dtc_buf, size_t out_dtc_max, size_t *out_dtc_len)
 {
-    // inner_rpc_buf is RpcMessage { request { ticket, payload: StreamerRequest } }
-    if (!inner_rpc_buf || inner_rpc_len < 2 || inner_rpc_buf[0] != 0x0a) return false;
+    if (slot >= STADIA_MAX_SLOTS || !inner_rpc_buf || inner_rpc_len < 2 || inner_rpc_buf[0] != 0x0a) {
+        return false;
+    }
+    game_slot_t *s = &s_slots[slot];
 
     pb_istream_t is = pb_istream_from_buffer(inner_rpc_buf + 1, inner_rpc_len - 1);
     uint64_t rlen = 0;
@@ -636,12 +774,12 @@ bool game_session_handle_proxy_request(const uint8_t *inner_rpc_buf, size_t inne
     }
     free(offer_buf);
 
-    snprintf(s_remote_ufrag, sizeof(s_remote_ufrag), "%s", offer->ice_ufrag);
-    snprintf(s_remote_pwd, sizeof(s_remote_pwd), "%s", offer->ice_password);
-    ESP_LOGI(TAG, "Game ProxyRequest: inner_ticket=%lu, ufrag=%s, raw_dtls=%d",
-             (unsigned long)inner_req.ticket, s_remote_ufrag, offer->raw_dtls);
+    snprintf(s->remote_ufrag, sizeof(s->remote_ufrag), "%s", offer->ice_ufrag);
+    snprintf(s->remote_pwd, sizeof(s->remote_pwd), "%s", offer->ice_password);
+    ESP_LOGI(TAG, "[slot %u] Game ProxyRequest: inner_ticket=%lu, ufrag=%s, raw_dtls=%d -> port=%u",
+             slot, (unsigned long)inner_req.ticket, s->remote_ufrag, offer->raw_dtls, s->local_port);
 
-    snprintf(ans->ice_ufrag, sizeof(ans->ice_ufrag), "%s", GAME_ICE_UFRAG);
+    snprintf(ans->ice_ufrag, sizeof(ans->ice_ufrag), "%s", s->local_ufrag);
     snprintf(ans->ice_password, sizeof(ans->ice_password), "%s", GAME_ICE_PWD);
     snprintf(ans->fingerprint, sizeof(ans->fingerprint), "%s", s_dtls_fp);
     ans->client_type = chrome_cloudcast_proto_api_common_RtcSdpAnswer_ClientType_DAYDREAM;
@@ -658,7 +796,7 @@ bool game_session_handle_proxy_request(const uint8_t *inner_rpc_buf, size_t inne
     snprintf(cand.foundation, sizeof(cand.foundation), "1");
     cand.priority = HOST_CAND_PRIORITY;
     snprintf(cand.local_endpoint_ip, sizeof(cand.local_endpoint_ip), "192.168.4.1");
-    cand.local_endpoint_port = GAME_LOCAL_PORT;
+    cand.local_endpoint_port = s->local_port;
 
     uint8_t ans_buf[256], cand_buf[96], sr_resp_buf[400], inner_resp_buf[450];
     pb_ostream_t aos = pb_ostream_from_buffer(ans_buf, sizeof(ans_buf));

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,11 +15,18 @@ enum {
     ITF_NUM_TOTAL
 };
 
-#define ITF_NUM_HID            ITF_NUM_GAMEPAD
-#define ITF_NUM_XINPUT_WINUSB  5
-#define ITF_NUM_TOTAL_XINPUT   6
-#define ITF_NUM_REMOTE_KBM     5
-#define ITF_NUM_TOTAL_REMOTE   6
+#define ITF_NUM_HID                 ITF_NUM_GAMEPAD
+#define ITF_NUM_HID_P2              5
+#define ITF_NUM_TOTAL_DS4_DUAL      6
+
+#define ITF_NUM_XINPUT_WINUSB       5
+#define ITF_NUM_TOTAL_XINPUT        6
+#define ITF_NUM_XINPUT_P2           5
+#define ITF_NUM_XINPUT_DUAL_WINUSB  6
+#define ITF_NUM_TOTAL_XINPUT_DUAL   7
+
+#define ITF_NUM_REMOTE_KBM          5
+#define ITF_NUM_TOTAL_REMOTE        6
 
 typedef enum {
     USB_GAMEPAD_MODE_DS4    = 0,
@@ -27,6 +36,8 @@ typedef enum {
 
 void usb_descriptors_set_mode(usb_gamepad_mode_t mode);
 usb_gamepad_mode_t usb_descriptors_get_mode(void);
+void usb_descriptors_set_dual(bool dual);
+bool usb_descriptors_is_dual(void);
 void usb_bridge_notify_windows_host(void);
 
 #ifdef __cplusplus

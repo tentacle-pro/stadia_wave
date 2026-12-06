@@ -1,4 +1,9 @@
 #include "wifi_ap.h"
+#include "display_rpc.h"
+#include "game_session.h"
+#include "rtc_endpoint.h"
+#include "session_signaling.h"
+#include "usb_bridge.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -56,6 +61,14 @@ static void load_or_generate_ap_password(void)
     }
 }
 
+typedef struct {
+    bool valid;
+    uint8_t mac[6];
+    uint32_t ip;
+} sta_lease_t;
+
+static sta_lease_t s_sta_leases[4];
+
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data)
 {
@@ -67,9 +80,41 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         wifi_event_ap_stadisconnected_t *ev = (wifi_event_ap_stadisconnected_t *)event_data;
         ESP_LOGI(TAG, "Station disconnected: " MACSTR ", AID=%d, reason=%d",
                  MAC2STR(ev->mac), ev->aid, ev->reason);
+        for (int i = 0; i < 4; i++) {
+            if (s_sta_leases[i].valid && memcmp(s_sta_leases[i].mac, ev->mac, 6) == 0) {
+                uint32_t ip = s_sta_leases[i].ip;
+                s_sta_leases[i].valid = false;
+                s_sta_leases[i].ip = 0;
+                int released = session_signaling_release_ip(ip);
+                if (released >= 0) {
+                    rtc_endpoint_reset_slot((uint8_t)released);
+                    display_rpc_reset_slot((uint8_t)released);
+                    game_session_reset_slot((uint8_t)released);
+                    usb_bridge_reset_slot((uint8_t)released);
+                }
+                break;
+            }
+        }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_AP_STAIPASSIGNED) {
         ip_event_ap_staipassigned_t *ev = (ip_event_ap_staipassigned_t *)event_data;
-        ESP_LOGI(TAG, "Controller IP assigned: " IPSTR, IP2STR(&ev->ip));
+        ESP_LOGI(TAG, "Controller IP assigned: " IPSTR " (" MACSTR ")",
+                 IP2STR(&ev->ip), MAC2STR(ev->mac));
+        int free_idx = -1;
+        for (int i = 0; i < 4; i++) {
+            if (s_sta_leases[i].valid && memcmp(s_sta_leases[i].mac, ev->mac, 6) == 0) {
+                s_sta_leases[i].ip = ev->ip.addr;
+                free_idx = i;
+                break;
+            }
+            if (!s_sta_leases[i].valid && free_idx < 0) {
+                free_idx = i;
+            }
+        }
+        if (free_idx >= 0) {
+            s_sta_leases[free_idx].valid = true;
+            memcpy(s_sta_leases[free_idx].mac, ev->mac, 6);
+            s_sta_leases[free_idx].ip = ev->ip.addr;
+        }
     }
 }
 

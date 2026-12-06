@@ -20,10 +20,8 @@ static const char *TAG = "signaling";
 // Host candidate priority: (126 << 24) | (65535 << 8) | 255
 #define HOST_CANDIDATE_PRIORITY 2130706431U
 
-#define LOCAL_ICE_UFRAG "stadia1"
 #define LOCAL_ICE_PWD   "stadiacast_ice_password_123456"
 #define REG_TOKEN       "local-reg-token-0001"
-#define DISPLAY_ID      "local-stadia-display-0001"
 #define DISPLAY_TOKEN   "local-display-token-0001"
 
 typedef struct {
@@ -42,12 +40,13 @@ typedef struct {
     size_t len;
 } bytes_encode_ctx_t;
 
-static struct {
-    SemaphoreHandle_t lock;
+typedef struct {
+    bool occupied;
+    uint32_t peer_ip;
+    char device_id[64];
     EventGroupHandle_t ev;
     char local_ip[40];
     uint16_t local_port;
-    char dtls_fp[128];
     stadia_remote_rtc_info_t remote_rtc;
     bool has_pending_gmsg;
     int64_t pending_gmsg_id;
@@ -55,6 +54,12 @@ static struct {
     size_t pending_payload_len;
     int64_t gmsg_seq;
     bool discovery_resolved;
+} sig_slot_t;
+
+static struct {
+    SemaphoreHandle_t lock;
+    char dtls_fp[128];
+    sig_slot_t slots[STADIA_MAX_SLOTS];
 } s_sig;
 
 static bool decode_string_cb(pb_istream_t *stream, const pb_field_t *field, void **arg)
@@ -120,14 +125,16 @@ void session_signaling_init(void)
 {
     memset(&s_sig, 0, sizeof(s_sig));
     s_sig.lock = xSemaphoreCreateMutex();
-    s_sig.ev = xEventGroupCreate();
-    snprintf(s_sig.local_ip, sizeof(s_sig.local_ip), "192.168.4.1");
-    s_sig.local_port = 40000;
     snprintf(s_sig.dtls_fp, sizeof(s_sig.dtls_fp),
              "sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:"
              "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF");
-    ESP_LOGI(TAG, "Signaling state machine initialized (endpoint=%s:%u)",
-             s_sig.local_ip, s_sig.local_port);
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        s_sig.slots[i].ev = xEventGroupCreate();
+        snprintf(s_sig.slots[i].local_ip, sizeof(s_sig.slots[i].local_ip), "192.168.4.1");
+        s_sig.slots[i].local_port = STADIA_RTC_PORT_FOR_SLOT(i);
+    }
+    ESP_LOGI(TAG, "Signaling state machine initialized (slots=%d, ports=%u/%u)",
+             STADIA_MAX_SLOTS, STADIA_RTC_PORT_FOR_SLOT(0), STADIA_RTC_PORT_FOR_SLOT(1));
 }
 
 void session_signaling_set_dtls_fingerprint(const char *sha256_fp)
@@ -139,35 +146,106 @@ void session_signaling_set_dtls_fingerprint(const char *sha256_fp)
     ESP_LOGI(TAG, "DTLS fingerprint updated: %s", sha256_fp);
 }
 
-void session_signaling_set_local_endpoint(const char *ip, uint16_t port)
+void session_signaling_set_local_endpoint(uint8_t slot, const char *ip, uint16_t port)
 {
-    if (!ip) return;
+    if (!ip || slot >= STADIA_MAX_SLOTS) return;
     xSemaphoreTake(s_sig.lock, portMAX_DELAY);
-    snprintf(s_sig.local_ip, sizeof(s_sig.local_ip), "%s", ip);
-    s_sig.local_port = port;
+    snprintf(s_sig.slots[slot].local_ip, sizeof(s_sig.slots[slot].local_ip), "%s", ip);
+    s_sig.slots[slot].local_port = port;
     xSemaphoreGive(s_sig.lock);
 }
 
-bool session_signaling_get_remote_rtc(stadia_remote_rtc_info_t *out)
+int session_signaling_resolve_slot(uint32_t peer_ip)
 {
-    if (!out) return false;
     xSemaphoreTake(s_sig.lock, portMAX_DELAY);
-    *out = s_sig.remote_rtc;
+    // 1. Existing IP match
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        if (s_sig.slots[i].occupied && s_sig.slots[i].peer_ip == peer_ip) {
+            xSemaphoreGive(s_sig.lock);
+            return i;
+        }
+    }
+    // 2. First free slot
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        if (!s_sig.slots[i].occupied) {
+            s_sig.slots[i].occupied = true;
+            s_sig.slots[i].peer_ip = peer_ip;
+            s_sig.slots[i].device_id[0] = '\0';
+            s_sig.slots[i].remote_rtc.valid = false;
+            s_sig.slots[i].has_pending_gmsg = false;
+            s_sig.slots[i].discovery_resolved = false;
+            xSemaphoreGive(s_sig.lock);
+            ESP_LOGI(TAG, "Assigned controller IP 0x%08lx -> slot P%d (RTC port %u)",
+                     (unsigned long)peer_ip, i + 1, STADIA_RTC_PORT_FOR_SLOT(i));
+            return i;
+        }
+    }
+    xSemaphoreGive(s_sig.lock);
+    ESP_LOGW(TAG, "All %d controller slots occupied; rejecting IP 0x%08lx",
+             STADIA_MAX_SLOTS, (unsigned long)peer_ip);
+    return -1;
+}
+
+int session_signaling_release_ip(uint32_t peer_ip)
+{
+    if (peer_ip == 0) return -1;
+    xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        if (s_sig.slots[i].occupied && s_sig.slots[i].peer_ip == peer_ip) {
+            s_sig.slots[i].occupied = false;
+            s_sig.slots[i].peer_ip = 0;
+            s_sig.slots[i].remote_rtc.valid = false;
+            s_sig.slots[i].has_pending_gmsg = false;
+            s_sig.slots[i].discovery_resolved = false;
+            xSemaphoreGive(s_sig.lock);
+            ESP_LOGI(TAG, "Released slot P%d (IP 0x%08lx disconnected)", i + 1, (unsigned long)peer_ip);
+            return i;
+        }
+    }
+    xSemaphoreGive(s_sig.lock);
+    return -1;
+}
+
+bool session_signaling_slot_occupied(uint8_t slot)
+{
+    if (slot >= STADIA_MAX_SLOTS) return false;
+    xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+    bool occ = s_sig.slots[slot].occupied;
+    xSemaphoreGive(s_sig.lock);
+    return occ;
+}
+
+void session_signaling_get_slot_device_id(uint8_t slot, char *out_buf, size_t out_cap)
+{
+    if (!out_buf || out_cap == 0) return;
+    out_buf[0] = '\0';
+    if (slot >= STADIA_MAX_SLOTS) return;
+    xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+    snprintf(out_buf, out_cap, "%s", s_sig.slots[slot].device_id);
+    xSemaphoreGive(s_sig.lock);
+}
+
+bool session_signaling_get_remote_rtc(uint8_t slot, stadia_remote_rtc_info_t *out)
+{
+    if (!out || slot >= STADIA_MAX_SLOTS) return false;
+    xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+    *out = s_sig.slots[slot].remote_rtc;
     xSemaphoreGive(s_sig.lock);
     return out->valid;
 }
 
-bool session_signaling_is_discovery_resolved(void)
+bool session_signaling_is_discovery_resolved(uint8_t slot)
 {
+    if (slot >= STADIA_MAX_SLOTS) return false;
     xSemaphoreTake(s_sig.lock, portMAX_DELAY);
-    bool resolved = s_sig.discovery_resolved;
+    bool resolved = s_sig.slots[slot].discovery_resolved;
     xSemaphoreGive(s_sig.lock);
     return resolved;
 }
 
-static bool process_offer_and_queue_answer(const uint8_t *offer_bundle, size_t offer_len, const char *via)
+static bool process_offer_and_queue_answer(uint8_t slot, const uint8_t *offer_bundle, size_t offer_len, const char *via)
 {
-    if (!offer_bundle || offer_len == 0) {
+    if (slot >= STADIA_MAX_SLOTS || !offer_bundle || offer_len == 0) {
         return false;
     }
 
@@ -214,16 +292,17 @@ static bool process_offer_and_queue_answer(const uint8_t *offer_bundle, size_t o
     }
 
     xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+    sig_slot_t *sl = &s_sig.slots[slot];
 
-    s_sig.remote_rtc.valid = true;
-    snprintf(s_sig.remote_rtc.ice_ufrag, sizeof(s_sig.remote_rtc.ice_ufrag), "%s", offer->ice_ufrag);
-    snprintf(s_sig.remote_rtc.ice_password, sizeof(s_sig.remote_rtc.ice_password), "%s", offer->ice_password);
-    snprintf(s_sig.remote_rtc.fingerprint, sizeof(s_sig.remote_rtc.fingerprint), "%s", offer->fingerprint);
-    s_sig.remote_rtc.audio_ssrc = offer->audio_ssrc;
-    s_sig.remote_rtc.raw_dtls = offer->raw_dtls;
-    s_sig.remote_rtc.delayed_acks = offer->delayed_acks;
-    s_sig.remote_rtc.use_rtp_timestamps = offer->use_rtp_timestamps;
-    s_sig.discovery_resolved = false;
+    sl->remote_rtc.valid = true;
+    snprintf(sl->remote_rtc.ice_ufrag, sizeof(sl->remote_rtc.ice_ufrag), "%s", offer->ice_ufrag);
+    snprintf(sl->remote_rtc.ice_password, sizeof(sl->remote_rtc.ice_password), "%s", offer->ice_password);
+    snprintf(sl->remote_rtc.fingerprint, sizeof(sl->remote_rtc.fingerprint), "%s", offer->fingerprint);
+    sl->remote_rtc.audio_ssrc = offer->audio_ssrc;
+    sl->remote_rtc.raw_dtls = offer->raw_dtls;
+    sl->remote_rtc.delayed_acks = offer->delayed_acks;
+    sl->remote_rtc.use_rtp_timestamps = offer->use_rtp_timestamps;
+    sl->discovery_resolved = false;
 
     // Build WebRtcSdpAndIceCandidates answer bundle
     out_bundle->has_sdp = true;
@@ -231,7 +310,7 @@ static bool process_offer_and_queue_answer(const uint8_t *offer_bundle, size_t o
     out_bundle->sdp.has_sdp_answer = true;
 
     chrome_cloudcast_proto_api_common_RtcSdpAnswer *ans = &out_bundle->sdp.sdp_answer;
-    snprintf(ans->ice_ufrag, sizeof(ans->ice_ufrag), "%s", LOCAL_ICE_UFRAG);
+    snprintf(ans->ice_ufrag, sizeof(ans->ice_ufrag), "stadia%u", (unsigned)(slot + 1));
     snprintf(ans->ice_password, sizeof(ans->ice_password), "%s", LOCAL_ICE_PWD);
     snprintf(ans->fingerprint, sizeof(ans->fingerprint), "%s", s_sig.dtls_fp);
     ans->client_type = chrome_cloudcast_proto_api_common_RtcSdpAnswer_ClientType_DAYDREAM;
@@ -253,22 +332,23 @@ static bool process_offer_and_queue_answer(const uint8_t *offer_bundle, size_t o
     cand->sdp_mline_index = 0;
     snprintf(cand->foundation, sizeof(cand->foundation), "1");
     cand->priority = HOST_CANDIDATE_PRIORITY;
-    snprintf(cand->local_endpoint_ip, sizeof(cand->local_endpoint_ip), "%s", s_sig.local_ip);
-    cand->local_endpoint_port = s_sig.local_port;
+    snprintf(cand->local_endpoint_ip, sizeof(cand->local_endpoint_ip), "%s", sl->local_ip);
+    cand->local_endpoint_port = sl->local_port;
 
-    pb_ostream_t ostream = pb_ostream_from_buffer(s_sig.pending_payload, sizeof(s_sig.pending_payload));
+    pb_ostream_t ostream = pb_ostream_from_buffer(sl->pending_payload, sizeof(sl->pending_payload));
     bool ok = pb_encode(&ostream, chrome_cloudcast_proto_api_common_WebRtcSdpAndIceCandidates_fields, out_bundle);
     if (ok) {
-        s_sig.pending_payload_len = ostream.bytes_written;
-        s_sig.gmsg_seq++;
-        s_sig.pending_gmsg_id = s_sig.gmsg_seq;
-        s_sig.has_pending_gmsg = true;
-        xEventGroupSetBits(s_sig.ev, EV_GMSG_QUEUED);
-        ESP_LOGI(TAG, ">>> Queued SDP Answer bundle for GMsg id=%lld (%zu bytes, %s:%u) <<<",
-                 (long long)s_sig.pending_gmsg_id, s_sig.pending_payload_len,
-                 s_sig.local_ip, s_sig.local_port);
+        sl->pending_payload_len = ostream.bytes_written;
+        sl->gmsg_seq++;
+        sl->pending_gmsg_id = sl->gmsg_seq;
+        sl->has_pending_gmsg = true;
+        xEventGroupSetBits(sl->ev, EV_GMSG_QUEUED);
+        ESP_LOGI(TAG, ">>> [P%u] Queued SDP Answer bundle for GMsg id=%lld (%zu bytes, %s:%u) <<<",
+                 (unsigned)(slot + 1), (long long)sl->pending_gmsg_id, sl->pending_payload_len,
+                 sl->local_ip, sl->local_port);
     } else {
-        ESP_LOGE(TAG, "Failed to encode answer bundle: %s", PB_GET_ERROR(&ostream));
+        ESP_LOGE(TAG, "[P%u] Failed to encode answer bundle: %s",
+                 (unsigned)(slot + 1), PB_GET_ERROR(&ostream));
     }
 
     xSemaphoreGive(s_sig.lock);
@@ -296,9 +376,10 @@ bool session_signaling_handle_firmware_check(const uint8_t *req, size_t req_len,
     return true;
 }
 
-bool session_signaling_handle_register(const uint8_t *req, size_t req_len,
+bool session_signaling_handle_register(uint8_t slot, const uint8_t *req, size_t req_len,
                                        uint8_t *resp, size_t resp_max, size_t *resp_len)
 {
+    if (slot >= STADIA_MAX_SLOTS) return false;
     char device_id[64] = {0};
     char attempt_id[64] = {0};
     uint8_t *offer_buf = malloc(1024);
@@ -319,20 +400,29 @@ bool session_signaling_handle_register(const uint8_t *req, size_t req_len,
     if (req && req_len > 0) {
         pb_istream_t istream = pb_istream_from_buffer(req, req_len);
         if (!pb_decode(&istream, gotham_discovery_RegisterControllerRequest_fields, &msg)) {
-            ESP_LOGW(TAG, "RegisterControllerRequest decode warning: %s", PB_GET_ERROR(&istream));
+            ESP_LOGW(TAG, "[P%u] RegisterControllerRequest decode warning: %s",
+                     (unsigned)(slot + 1), PB_GET_ERROR(&istream));
         }
     }
 
-    ESP_LOGI(TAG, "RegisterController: device_id='%s', attempt='%s', has_discovery=%d, offer_len=%zu",
-             device_id, attempt_id, msg.has_discovery, offer_ctx.len);
+    if (device_id[0] != '\0') {
+        xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+        snprintf(s_sig.slots[slot].device_id, sizeof(s_sig.slots[slot].device_id), "%s", device_id);
+        xSemaphoreGive(s_sig.lock);
+    }
+
+    ESP_LOGI(TAG, "[P%u] RegisterController: device_id='%s', attempt='%s', has_discovery=%d, offer_len=%zu",
+             (unsigned)(slot + 1), device_id, attempt_id, msg.has_discovery, offer_ctx.len);
 
     if (msg.has_discovery && offer_ctx.len > 0) {
-        process_offer_and_queue_answer(offer_buf, offer_ctx.len, "RegisterController");
+        process_offer_and_queue_answer(slot, offer_buf, offer_ctx.len, "RegisterController");
     }
     free(offer_buf);
 
     char reg_id[64];
     snprintf(reg_id, sizeof(reg_id), "local-%.40s", device_id[0] ? device_id : "controller");
+    char disp_id[48];
+    snprintf(disp_id, sizeof(disp_id), "local-stadia-display-%04u", (unsigned)(slot + 1));
 
     gotham_discovery_RegisterControllerResponse out = gotham_discovery_RegisterControllerResponse_init_zero;
     out.registration_id.funcs.encode = encode_string_cb;
@@ -344,23 +434,25 @@ bool session_signaling_handle_register(const uint8_t *req, size_t req_len,
     if (msg.has_discovery) {
         out.which_result = gotham_discovery_RegisterControllerResponse_display_tag;
         out.result.display.display_id.funcs.encode = encode_string_cb;
-        out.result.display.display_id.arg = (void *)DISPLAY_ID;
+        out.result.display.display_id.arg = disp_id;
         out.result.display.display_token.funcs.encode = encode_string_cb;
         out.result.display.display_token.arg = (void *)DISPLAY_TOKEN;
     }
 
     pb_ostream_t ostream = pb_ostream_from_buffer(resp, resp_max);
     if (!pb_encode(&ostream, gotham_discovery_RegisterControllerResponse_fields, &out)) {
-        ESP_LOGE(TAG, "RegisterControllerResponse encode failed: %s", PB_GET_ERROR(&ostream));
+        ESP_LOGE(TAG, "[P%u] RegisterControllerResponse encode failed: %s",
+                 (unsigned)(slot + 1), PB_GET_ERROR(&ostream));
         return false;
     }
     *resp_len = ostream.bytes_written;
     return true;
 }
 
-bool session_signaling_handle_discover(const uint8_t *req, size_t req_len,
+bool session_signaling_handle_discover(uint8_t slot, const uint8_t *req, size_t req_len,
                                        uint8_t *resp, size_t resp_max, size_t *resp_len)
 {
+    if (slot >= STADIA_MAX_SLOTS) return false;
     char device_id[64] = {0};
     uint8_t *offer_buf = malloc(1024);
     if (!offer_buf) return false;
@@ -377,35 +469,48 @@ bool session_signaling_handle_discover(const uint8_t *req, size_t req_len,
     if (req && req_len > 0) {
         pb_istream_t istream = pb_istream_from_buffer(req, req_len);
         if (!pb_decode(&istream, gotham_discovery_DiscoverDisplayRequest_fields, &msg)) {
-            ESP_LOGW(TAG, "DiscoverDisplayRequest decode warning: %s", PB_GET_ERROR(&istream));
+            ESP_LOGW(TAG, "[P%u] DiscoverDisplayRequest decode warning: %s",
+                     (unsigned)(slot + 1), PB_GET_ERROR(&istream));
         }
     }
 
-    ESP_LOGI(TAG, "DiscoverDisplay: device_id='%s', offer_len=%zu", device_id, offer_ctx.len);
+    if (device_id[0] != '\0') {
+        xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+        snprintf(s_sig.slots[slot].device_id, sizeof(s_sig.slots[slot].device_id), "%s", device_id);
+        xSemaphoreGive(s_sig.lock);
+    }
+
+    ESP_LOGI(TAG, "[P%u] DiscoverDisplay: device_id='%s', offer_len=%zu",
+             (unsigned)(slot + 1), device_id, offer_ctx.len);
     if (offer_ctx.len > 0) {
-        process_offer_and_queue_answer(offer_buf, offer_ctx.len, "DiscoverDisplay");
+        process_offer_and_queue_answer(slot, offer_buf, offer_ctx.len, "DiscoverDisplay");
     }
     free(offer_buf);
 
+    char disp_id[48];
+    snprintf(disp_id, sizeof(disp_id), "local-stadia-display-%04u", (unsigned)(slot + 1));
+
     gotham_discovery_DiscoverDisplayResponse out = gotham_discovery_DiscoverDisplayResponse_init_zero;
     out.display_id.funcs.encode = encode_string_cb;
-    out.display_id.arg = (void *)DISPLAY_ID;
+    out.display_id.arg = disp_id;
     out.display_token.funcs.encode = encode_string_cb;
     out.display_token.arg = (void *)DISPLAY_TOKEN;
 
     pb_ostream_t ostream = pb_ostream_from_buffer(resp, resp_max);
     if (!pb_encode(&ostream, gotham_discovery_DiscoverDisplayResponse_fields, &out)) {
-        ESP_LOGE(TAG, "DiscoverDisplayResponse encode failed: %s", PB_GET_ERROR(&ostream));
+        ESP_LOGE(TAG, "[P%u] DiscoverDisplayResponse encode failed: %s",
+                 (unsigned)(slot + 1), PB_GET_ERROR(&ostream));
         return false;
     }
     *resp_len = ostream.bytes_written;
     return true;
 }
 
-bool session_signaling_handle_gmsg(const uint8_t *req, size_t req_len,
+bool session_signaling_handle_gmsg(uint8_t slot, const uint8_t *req, size_t req_len,
                                    uint8_t *resp, size_t resp_max, size_t *resp_len,
                                    uint32_t hold_ms)
 {
+    if (slot >= STADIA_MAX_SLOTS) return false;
     char subscription[96] = {0};
     str_decode_ctx_t sub_ctx = {.buf = subscription, .cap = sizeof(subscription)};
 
@@ -416,42 +521,51 @@ bool session_signaling_handle_gmsg(const uint8_t *req, size_t req_len,
     if (req && req_len > 0) {
         pb_istream_t istream = pb_istream_from_buffer(req, req_len);
         if (!pb_decode(&istream, gotham_discovery_GmsgPollRequest_fields, &poll)) {
-            ESP_LOGW(TAG, "GmsgPollRequest decode warning: %s", PB_GET_ERROR(&istream));
+            ESP_LOGW(TAG, "[P%u] GmsgPollRequest decode warning: %s",
+                     (unsigned)(slot + 1), PB_GET_ERROR(&istream));
         }
     }
 
     bool is_ack = poll.has_last_message && poll.last_message.has_id;
 
     xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+    sig_slot_t *sl = &s_sig.slots[slot];
     if (is_ack) {
-        ESP_LOGI(TAG, "GMsg poll ACK received: id=%lld (ack=%d)",
-                 (long long)poll.last_message.id, poll.ack);
-        if (s_sig.has_pending_gmsg && s_sig.pending_gmsg_id == poll.last_message.id) {
-            s_sig.has_pending_gmsg = false;
-            ESP_LOGI(TAG, ">>> GMsg id=%lld ACKed by controller! <<<",
-                     (long long)poll.last_message.id);
+        ESP_LOGI(TAG, "[P%u] GMsg poll ACK received: id=%lld (ack=%d)",
+                 (unsigned)(slot + 1), (long long)poll.last_message.id, poll.ack);
+        if (sl->has_pending_gmsg && sl->pending_gmsg_id == poll.last_message.id) {
+            sl->has_pending_gmsg = false;
+            ESP_LOGI(TAG, ">>> [P%u] GMsg id=%lld ACKed by controller! <<<",
+                     (unsigned)(slot + 1), (long long)poll.last_message.id);
         }
     }
 
-    if (!s_sig.has_pending_gmsg && !is_ack && hold_ms > 0) {
-        xEventGroupClearBits(s_sig.ev, EV_GMSG_QUEUED);
+    if (!sl->has_pending_gmsg && !is_ack && hold_ms > 0) {
+        EventGroupHandle_t ev = sl->ev;
+        xEventGroupClearBits(ev, EV_GMSG_QUEUED);
         xSemaphoreGive(s_sig.lock);
-        xEventGroupWaitBits(s_sig.ev, EV_GMSG_QUEUED, pdTRUE, pdFALSE, pdMS_TO_TICKS(hold_ms));
+        xEventGroupWaitBits(ev, EV_GMSG_QUEUED, pdTRUE, pdFALSE, pdMS_TO_TICKS(hold_ms));
         xSemaphoreTake(s_sig.lock, portMAX_DELAY);
+        sl = &s_sig.slots[slot];
     }
 
-    if (!s_sig.has_pending_gmsg) {
+    if (!sl->has_pending_gmsg) {
         xSemaphoreGive(s_sig.lock);
         *resp_len = 0;
         return true;
     }
 
-    int64_t msg_id = s_sig.pending_gmsg_id;
-    bytes_encode_ctx_t payload_ctx = {
-        .data = s_sig.pending_payload,
-        .len = s_sig.pending_payload_len,
-    };
+    int64_t msg_id = sl->pending_gmsg_id;
+    uint8_t payload_copy[1024];
+    size_t payload_len = sl->pending_payload_len;
+    if (payload_len > sizeof(payload_copy)) payload_len = sizeof(payload_copy);
+    memcpy(payload_copy, sl->pending_payload, payload_len);
     xSemaphoreGive(s_sig.lock);
+
+    bytes_encode_ctx_t payload_ctx = {
+        .data = payload_copy,
+        .len = payload_len,
+    };
 
     gotham_discovery_ControllerCommand cmd = gotham_discovery_ControllerCommand_init_zero;
     cmd.payload.funcs.encode = encode_bytes_cb;
@@ -471,20 +585,22 @@ bool session_signaling_handle_gmsg(const uint8_t *req, size_t req_len,
 
     pb_ostream_t ostream = pb_ostream_from_buffer(resp, resp_max);
     if (!pb_encode(&ostream, gotham_discovery_GmsgEnvelope_fields, &env)) {
-        ESP_LOGE(TAG, "GmsgEnvelope encode failed: %s", PB_GET_ERROR(&ostream));
+        ESP_LOGE(TAG, "[P%u] GmsgEnvelope encode failed: %s",
+                 (unsigned)(slot + 1), PB_GET_ERROR(&ostream));
         return false;
     }
     *resp_len = ostream.bytes_written;
-    ESP_LOGI(TAG, ">>> Sent GmsgEnvelope id=%lld (%zu bytes) <<<",
-             (long long)msg_id, *resp_len);
+    ESP_LOGI(TAG, ">>> [P%u] Sent GmsgEnvelope id=%lld (%zu bytes) <<<",
+             (unsigned)(slot + 1), (long long)msg_id, *resp_len);
     return true;
 }
 
-bool session_signaling_handle_resolve(const uint8_t *req, size_t req_len,
+bool session_signaling_handle_resolve(uint8_t slot, const uint8_t *req, size_t req_len,
                                       uint8_t *resp, size_t resp_max, size_t *resp_len)
 {
     (void)resp;
     (void)resp_max;
+    if (slot >= STADIA_MAX_SLOTS) return false;
     char device_id[64] = {0};
     char display_id[64] = {0};
     str_decode_ctx_t dev_ctx = {.buf = device_id, .cap = sizeof(device_id)};
@@ -502,11 +618,11 @@ bool session_signaling_handle_resolve(const uint8_t *req, size_t req_len,
     }
 
     xSemaphoreTake(s_sig.lock, portMAX_DELAY);
-    s_sig.discovery_resolved = true;
+    s_sig.slots[slot].discovery_resolved = true;
     xSemaphoreGive(s_sig.lock);
 
-    ESP_LOGI(TAG, ">>> MILESTONE: ResolveDiscovery received (dev='%s', disp='%s')! <<<",
-             device_id, display_id);
+    ESP_LOGI(TAG, ">>> [P%u] MILESTONE: ResolveDiscovery received (dev='%s', disp='%s')! <<<",
+             (unsigned)(slot + 1), device_id, display_id);
     *resp_len = 0;
     return true;
 }

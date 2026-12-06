@@ -40,6 +40,10 @@ pub struct ViewState {
     pub charging: bool,
     pub fallback_xinput: bool,
     pub firmware_version: Option<String>,
+    pub dual_usb_active: bool,
+    pub slots_swapped: bool,
+    pub active_remote_slot: u8,
+    pub slots: [wave_adapter::SlotTelemetry; 2],
     pub recording: Option<String>,
     pub audio: Option<ReceivedRecording>,
     pub command_result: String,
@@ -64,6 +68,10 @@ impl Default for ViewState {
             charging: false,
             fallback_xinput: false,
             firmware_version: None,
+            dual_usb_active: false,
+            slots_swapped: false,
+            active_remote_slot: 0,
+            slots: [wave_adapter::SlotTelemetry::default(); 2],
             recording: None,
             audio: None,
             command_result: String::new(),
@@ -79,6 +87,14 @@ pub enum Command {
         left: u8,
         right: u8,
         duration_ms: u16,
+    },
+    PulseSlot {
+        slot: u8,
+        count: u8,
+    },
+    SwapSlots,
+    SetRemoteSlot {
+        slot: u8,
     },
     TriggerBleProv,
     EnterBootloader,
@@ -148,9 +164,39 @@ fn clear_remote_session(state: &Arc<Mutex<ViewState>>, mode: AdapterMode) {
     s.headset = false;
     s.mic_on = false;
     s.charging = false;
+    s.dual_usb_active = false;
+    s.slots_swapped = false;
+    s.active_remote_slot = 0;
+    s.slots = [wave_adapter::SlotTelemetry::default(); 2];
     s.recording = None;
     s.hardware = HardwareState::default();
     s.status = status_for_mode(mode, false);
+}
+
+fn build_controller_list(
+    slots: &[wave_adapter::SlotTelemetry; 2],
+    active_remote_slot: u8,
+    held: &[String],
+) -> Vec<ControllerState> {
+    let mut out = Vec::new();
+    for (idx, slot) in slots.iter().enumerate() {
+        if slot.ready {
+            out.push(ControllerState {
+                id: format!("stadia-{}", idx + 1),
+                ready: true,
+                battery_percent: slot.battery_percent,
+                rumble_ready: slot.rumble_ready,
+                held: if idx as u8 == active_remote_slot {
+                    held.to_vec()
+                } else {
+                    vec![]
+                },
+                device_id: Some(format!("Stadia P{}", idx + 1)),
+                ip: None,
+            });
+        }
+    }
+    out
 }
 
 fn run_usb_worker(
@@ -292,6 +338,64 @@ fn run_usb_worker(
                             ),
                         };
                         state.lock().unwrap().command_result = msg;
+                    }
+                }
+                Command::PulseSlot { slot, count } => {
+                    let res = if let Some(remote) = &conn {
+                        remote.pulse_slot(slot, count)
+                    } else if let Some(gp) = &gp_conn {
+                        gp.pulse_slot(slot, count)
+                    } else {
+                        let mode = wave_adapter::detect_mode(&mut api);
+                        match GamepadConnection::open(&mut api, mode) {
+                            Ok(Some(gp)) => {
+                                let r = gp.pulse_slot(slot, count);
+                                gp_conn = Some(gp);
+                                r
+                            }
+                            Ok(None) => {
+                                Err(anyhow::anyhow!("{}", crate::i18n::t("network.no_adapter")))
+                            }
+                            Err(err) => Err(err),
+                        }
+                    };
+                    if let Err(err) = res {
+                        state.lock().unwrap().command_result = format!("{err:#}");
+                    }
+                }
+                Command::SwapSlots => {
+                    let res = if let Some(remote) = &conn {
+                        remote.swap_slots()
+                    } else if let Some(gp) = &gp_conn {
+                        gp.swap_slots()
+                    } else {
+                        let mode = wave_adapter::detect_mode(&mut api);
+                        match GamepadConnection::open(&mut api, mode) {
+                            Ok(Some(gp)) => {
+                                let r = gp.swap_slots();
+                                gp_conn = Some(gp);
+                                r
+                            }
+                            Ok(None) => {
+                                Err(anyhow::anyhow!("{}", crate::i18n::t("network.no_adapter")))
+                            }
+                            Err(err) => Err(err),
+                        }
+                    };
+                    if let Err(err) = res {
+                        state.lock().unwrap().command_result = format!("{err:#}");
+                    }
+                }
+                Command::SetRemoteSlot { slot } => {
+                    let res = if let Some(remote) = &conn {
+                        remote.set_remote_slot(slot)
+                    } else if let Some(gp) = &gp_conn {
+                        gp.set_remote_slot(slot)
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(err) = res {
+                        state.lock().unwrap().command_result = format!("{err:#}");
                     }
                 }
                 Command::TriggerBleProv => {
@@ -687,32 +791,29 @@ fn run_usb_worker(
                         s.axes = tel.axes;
                         s.triggers = tel.triggers;
                         s.held = tel.held.clone();
-                        s.headset = tel.headset;
-                        s.mic_on = tel.mic_on;
+                        s.headset = tel.slots[0].headset;
+                        s.mic_on = tel.slots[0].mic_on;
                         s.charging = tel.charging;
                         s.fallback_xinput = tel.fallback_xinput;
-                        s.status = status_for_mode(AdapterMode::Remote, tel.ready);
+                        s.dual_usb_active = tel.dual_usb_active;
+                        s.slots_swapped = tel.slots_swapped;
+                        s.active_remote_slot = tel.active_remote_slot;
+                        s.slots = tel.slots;
+                        let any_ready = tel.ready || tel.slots[0].ready || tel.slots[1].ready;
+                        s.status = status_for_mode(AdapterMode::Remote, any_ready);
                         s.hardware = HardwareState {
                             running: true,
                             version: Some(format!("USB Remote v{}", tel.proto_ver)),
-                            message: if tel.ready {
+                            message: if any_ready {
                                 crate::i18n::t("network.ctrl_connected").into()
                             } else {
                                 crate::i18n::t("network.ctrl_waiting").into()
                             },
-                            controllers: if tel.ready {
-                                vec![ControllerState {
-                                    id: CONTROLLER_ID.into(),
-                                    ready: true,
-                                    battery_percent: tel.battery_percent,
-                                    rumble_ready: tel.rumble_ready,
-                                    held: tel.held.clone(),
-                                    device_id: Some("Stadia Wireless".into()),
-                                    ip: None,
-                                }]
-                            } else {
-                                vec![]
-                            },
+                            controllers: build_controller_list(
+                                &tel.slots,
+                                tel.active_remote_slot,
+                                &tel.held,
+                            ),
                             network_blocked: false,
                         };
                     }
@@ -821,6 +922,10 @@ fn run_usb_worker(
                     s.headset = false;
                     s.mic_on = false;
                     s.charging = false;
+                    s.dual_usb_active = false;
+                    s.slots_swapped = false;
+                    s.active_remote_slot = 0;
+                    s.slots = [wave_adapter::SlotTelemetry::default(); 2];
                 }
             }
             drop(s);
@@ -839,30 +944,27 @@ fn run_usb_worker(
                             s.headset = tel.headset;
                             s.mic_on = tel.mic_on;
                             s.charging = tel.charging;
+                            s.dual_usb_active = tel.dual_usb_active;
+                            s.slots_swapped = tel.slots_swapped;
+                            s.active_remote_slot = tel.active_remote_slot;
+                            s.slots = tel.slots;
                             if tel.firmware_version.is_some() {
                                 s.firmware_version = tel.firmware_version;
                             }
+                            let any_ready = tel.ready || tel.slots[0].ready || tel.slots[1].ready;
                             s.hardware = HardwareState {
                                 running: true,
                                 version: Some("USB Gamepad".into()),
-                                message: if tel.ready {
+                                message: if any_ready {
                                     "手柄已通过无线连接".into()
                                 } else {
                                     "等待手柄连接".into()
                                 },
-                                controllers: if tel.ready {
-                                    vec![ControllerState {
-                                        id: CONTROLLER_ID.into(),
-                                        ready: true,
-                                        battery_percent: tel.battery_percent,
-                                        rumble_ready: tel.rumble_ready,
-                                        held: vec![],
-                                        device_id: Some("Stadia Wireless".into()),
-                                        ip: None,
-                                    }]
-                                } else {
-                                    vec![]
-                                },
+                                controllers: build_controller_list(
+                                    &tel.slots,
+                                    tel.active_remote_slot,
+                                    &[],
+                                ),
                                 network_blocked: false,
                             };
                         }

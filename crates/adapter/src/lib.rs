@@ -28,6 +28,9 @@ const CMD_BLE_PROV: u8 = 0x05;
 const CMD_HID_KEYBOARD: u8 = 0x06;
 const CMD_HID_MOUSE: u8 = 0x07;
 const CMD_ENTER_BOOTLOADER: u8 = 0x08;
+const CMD_RUMBLE_SLOT: u8 = 0x09;
+const CMD_SWAP_SLOTS: u8 = 0x0A;
+const CMD_SET_REMOTE_SLOT: u8 = 0x0B;
 
 const USAGE_PAGE_VENDOR: u16 = 0xFF00;
 
@@ -85,6 +88,27 @@ impl AdapterMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlotTelemetry {
+    pub ready: bool,
+    pub headset: bool,
+    pub mic_on: bool,
+    pub rumble_ready: bool,
+    pub battery_percent: Option<u8>,
+}
+
+impl SlotTelemetry {
+    fn from_flags_and_batt(flags: u8, batt: u8) -> Self {
+        Self {
+            ready: (flags & 0x01) != 0,
+            headset: (flags & 0x02) != 0,
+            mic_on: (flags & 0x04) != 0,
+            rumble_ready: (flags & 0x10) != 0,
+            battery_percent: (batt <= 100).then_some(batt),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteTelemetry {
     pub proto_ver: u8,
@@ -100,6 +124,10 @@ pub struct RemoteTelemetry {
     pub held: Vec<String>,
     pub axes: [i32; 4],
     pub triggers: [u8; 2],
+    pub dual_usb_active: bool,
+    pub slots_swapped: bool,
+    pub active_remote_slot: u8,
+    pub slots: [SlotTelemetry; 2],
 }
 
 impl RemoteTelemetry {
@@ -107,6 +135,7 @@ impl RemoteTelemetry {
         if buf.len() < 20 || buf[0] != REPORT_ID_REMOTE_IN {
             return None;
         }
+        let proto_ver = buf[1];
         let flags = buf[3];
         let buttons_mask = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
         let lx = i16::from_le_bytes([buf[8], buf[9]]) as i32;
@@ -118,6 +147,29 @@ impl RemoteTelemetry {
         let battery_percent = (buf[18] <= 100).then_some(buf[18]);
         let fallback_xinput = buf[19] == 1;
 
+        let (dual_usb_active, slots_swapped, active_remote_slot, slots) =
+            if proto_ver >= 2 && buf.len() >= 25 {
+                let meta = buf[20];
+                let p1 = SlotTelemetry::from_flags_and_batt(buf[21], buf[22]);
+                let p2 = SlotTelemetry::from_flags_and_batt(buf[23], buf[24]);
+                (
+                    (meta & 0x04) != 0,
+                    (meta & 0x08) != 0,
+                    if (meta & 0x10) != 0 { 1 } else { 0 },
+                    [p1, p2],
+                )
+            } else {
+                (
+                    false,
+                    false,
+                    0,
+                    [
+                        SlotTelemetry::from_flags_and_batt(flags, buf[18]),
+                        SlotTelemetry::default(),
+                    ],
+                )
+            };
+
         let mut held = Vec::new();
         for &(bit, name) in &BUTTON_MAP {
             if (buttons_mask & (1u32 << bit)) != 0 {
@@ -126,7 +178,7 @@ impl RemoteTelemetry {
         }
 
         Some(Self {
-            proto_ver: buf[1],
+            proto_ver,
             seq: buf[2],
             ready: (flags & 0x01) != 0,
             headset: (flags & 0x02) != 0,
@@ -139,6 +191,10 @@ impl RemoteTelemetry {
             held,
             axes: [lx, ly, rx, ry],
             triggers: [l2, r2],
+            dual_usb_active,
+            slots_swapped,
+            active_remote_slot,
+            slots,
         })
     }
 }
@@ -220,34 +276,81 @@ pub struct GamepadTelemetry {
     pub rumble_ready: bool,
     pub battery_percent: Option<u8>,
     pub firmware_version: Option<String>,
+    pub dual_usb_active: bool,
+    pub slots_swapped: bool,
+    pub active_remote_slot: u8,
+    pub slots: [SlotTelemetry; 2],
 }
 
 fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
     // payload starts at "SWAV" magic:
-    // [0..4]="SWAV", [4]=ver, [5]=cur_mode, [6]=fallback, [7]=flags, [8]=battery_pct, [9..41]=firmware_version
+    // [0..4]="SWAV", [4]=ver, [5]=cur_mode, [6]=fallback, [7]=p1_flags, [8]=p1_battery_pct,
+    // [9..41]=firmware_version, [41]=dual_meta, [42]=p2_flags, [43]=p2_battery_pct (ver >= 2)
     if payload.len() < 9 || &payload[0..4] != SWAV_MAGIC {
         return None;
     }
+    let ver = payload[4];
     let flags = payload[7];
     let batt = payload[8];
     let firmware_version = if payload.len() > 9 {
         let end = payload.len().min(41);
         let slice = &payload[9..end];
         let nul = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-        let ver = std::str::from_utf8(&slice[..nul]).ok()?.trim();
-        (!ver.is_empty()).then(|| ver.to_string())
+        let ver_str = std::str::from_utf8(&slice[..nul]).ok()?.trim();
+        (!ver_str.is_empty()).then(|| ver_str.to_string())
     } else {
         None
     };
+
+    let p1 = SlotTelemetry::from_flags_and_batt(flags, batt);
+    let (dual_usb_active, slots_swapped, active_remote_slot, p2) =
+        if ver >= 2 && payload.len() >= 44 {
+            let meta = payload[41];
+            let p2 = SlotTelemetry::from_flags_and_batt(payload[42], payload[43]);
+            (
+                (meta & 0x04) != 0,
+                (meta & 0x08) != 0,
+                if (meta & 0x10) != 0 { 1 } else { 0 },
+                p2,
+            )
+        } else {
+            (false, false, 0, SlotTelemetry::default())
+        };
+
     Some(GamepadTelemetry {
-        ready: (flags & 0x01) != 0,
-        headset: (flags & 0x02) != 0,
-        mic_on: (flags & 0x04) != 0,
+        ready: p1.ready || p2.ready,
+        headset: p1.headset,
+        mic_on: p1.mic_on,
         charging: (flags & 0x08) != 0,
-        rumble_ready: (flags & 0x10) != 0,
-        battery_percent: (batt <= 100).then_some(batt),
+        rumble_ready: p1.rumble_ready || p2.rumble_ready,
+        battery_percent: p1.battery_percent,
         firmware_version,
+        dual_usb_active,
+        slots_swapped,
+        active_remote_slot,
+        slots: [p1, p2],
     })
+}
+
+fn find_winusb_ctrl_interface_num(dev: &nusb::Device) -> u8 {
+    if let Ok(cfg) = dev.active_configuration() {
+        for group in cfg.interfaces() {
+            if let Some(alt) = group.alt_settings().next() {
+                if alt.class() == 0xFF && alt.subclass() == 0x57 && alt.protocol() == 0x01 {
+                    return group.interface_number();
+                }
+            }
+        }
+    }
+    5
+}
+
+fn claim_xinput_winusb_interface(dev: &nusb::Device) -> Result<(nusb::Interface, u16)> {
+    let itf_num = find_winusb_ctrl_interface_num(dev);
+    let itf = dev
+        .claim_interface(itf_num)
+        .with_context(|| format!("声明 WinUSB 控制接口 (MI_{itf_num:02}) 失败"))?;
+    Ok((itf, itf_num as u16))
 }
 
 /// Handle to a StadiaWave adapter in Gamepad mode (DS4 or XInput).
@@ -261,7 +364,7 @@ pub enum GamepadConnection {
     Ds4,
     #[cfg(not(target_os = "macos"))]
     Ds4(HidDevice),
-    XInput(nusb::Interface),
+    XInput(nusb::Interface, u16),
 }
 
 impl GamepadConnection {
@@ -294,10 +397,8 @@ impl GamepadConnection {
                 for info in nusb::list_devices().context("枚举 USB 设备失败")? {
                     if info.vendor_id() == VID_STADIAWAVE && info.product_id() == PID_XINPUT {
                         let dev = info.open().context("打开 XInput 适配器失败")?;
-                        let itf = dev
-                            .claim_interface(5)
-                            .context("声明 WinUSB 控制接口 (MI_05) 失败")?;
-                        return Ok(Some(Self::XInput(itf)));
+                        let (itf, idx) = claim_xinput_winusb_interface(&dev)?;
+                        return Ok(Some(Self::XInput(itf, idx)));
                     }
                 }
                 Ok(None)
@@ -312,7 +413,7 @@ impl GamepadConnection {
             Self::Ds4 => AdapterMode::GamepadDs4,
             #[cfg(not(target_os = "macos"))]
             Self::Ds4(_) => AdapterMode::GamepadDs4,
-            Self::XInput(_) => AdapterMode::GamepadXInput,
+            Self::XInput(_, _) => AdapterMode::GamepadXInput,
         }
     }
 
@@ -348,13 +449,13 @@ impl GamepadConnection {
                 };
                 parse_status_payload(payload).context("解析 Feature 0xF0 遥测失败")
             }
-            Self::XInput(itf) => {
+            Self::XInput(itf, idx) => {
                 let ctrl = nusb::transfer::Control {
                     control_type: nusb::transfer::ControlType::Vendor,
                     recipient: nusb::transfer::Recipient::Interface,
                     request: 0x57,
                     value: 0x0002,
-                    index: 5,
+                    index: *idx,
                 };
                 let mut buf = [0u8; 63];
                 let n = itf
@@ -380,13 +481,13 @@ impl GamepadConnection {
                     .context("发送 DS4 Feature 0xF0 BLE 配网指令失败")?;
                 Ok(())
             }
-            Self::XInput(itf) => {
+            Self::XInput(itf, idx) => {
                 let ctrl = nusb::transfer::Control {
                     control_type: nusb::transfer::ControlType::Vendor,
                     recipient: nusb::transfer::Recipient::Interface,
                     request: 0x57,
                     value: 0x0003,
-                    index: 5,
+                    index: *idx,
                 };
                 itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
                     .context("发送 WinUSB BLE 配网控制传输 (0x57/0x03) 失败")?;
@@ -410,13 +511,13 @@ impl GamepadConnection {
                     .context("发送 DS4 Feature 0xF0 进入下载模式指令失败")?;
                 Ok(())
             }
-            Self::XInput(itf) => {
+            Self::XInput(itf, idx) => {
                 let ctrl = nusb::transfer::Control {
                     control_type: nusb::transfer::ControlType::Vendor,
                     recipient: nusb::transfer::Recipient::Interface,
                     request: 0x57,
                     value: 0x0004,
-                    index: 5,
+                    index: *idx,
                 };
                 itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
                     .context("发送 WinUSB 进入下载模式控制传输 (0x57/0x04) 失败")?;
@@ -440,16 +541,124 @@ impl GamepadConnection {
                     .context("发送 DS4 Feature 0xF0 唤切指令失败")?;
                 Ok(())
             }
-            Self::XInput(itf) => {
+            Self::XInput(itf, idx) => {
                 let ctrl = nusb::transfer::Control {
                     control_type: nusb::transfer::ControlType::Vendor,
                     recipient: nusb::transfer::Recipient::Interface,
                     request: 0x57,
                     value: 0x0001,
-                    index: 5,
+                    index: *idx,
                 };
                 itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
                     .context("发送 WinUSB 唤切控制传输 (0x57) 失败")?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn pulse_slot(&self, logical_slot: u8, count: u8) -> Result<()> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => {
+                let rep = build_cmd_report(
+                    REPORT_ID_FEATURE_CTRL,
+                    CMD_RUMBLE_SLOT,
+                    &[logical_slot, count],
+                );
+                macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
+                    .context("发送 DS4 槽位震动指令失败")
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Ds4(dev) => {
+                let rep = build_cmd_report(
+                    REPORT_ID_FEATURE_CTRL,
+                    CMD_RUMBLE_SLOT,
+                    &[logical_slot, count],
+                );
+                dev.send_feature_report(&rep)
+                    .context("发送 DS4 槽位震动指令失败")?;
+                Ok(())
+            }
+            Self::XInput(itf, idx) => {
+                let value = if logical_slot == 0 { 0x0006 } else { 0x0007 };
+                let ctrl = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Vendor,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0x57,
+                    value,
+                    index: *idx,
+                };
+                itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
+                    .context("发送 WinUSB 槽位震动指令失败")?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn swap_slots(&self) -> Result<()> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_SWAP_SLOTS, &[]);
+                macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
+                    .context("发送 DS4 交换 P1/P2 指令失败")
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Ds4(dev) => {
+                let rep = build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_SWAP_SLOTS, &[]);
+                dev.send_feature_report(&rep)
+                    .context("发送 DS4 交换 P1/P2 指令失败")?;
+                Ok(())
+            }
+            Self::XInput(itf, idx) => {
+                let ctrl = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Vendor,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0x57,
+                    value: 0x0005,
+                    index: *idx,
+                };
+                itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
+                    .context("发送 WinUSB 交换 P1/P2 指令失败")?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn set_remote_slot(&self, logical_slot: u8) -> Result<()> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => {
+                let rep = build_cmd_report(
+                    REPORT_ID_FEATURE_CTRL,
+                    CMD_SET_REMOTE_SLOT,
+                    &[logical_slot],
+                );
+                macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
+                    .context("发送 DS4 指定遥控手柄指令失败")
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Ds4(dev) => {
+                let rep = build_cmd_report(
+                    REPORT_ID_FEATURE_CTRL,
+                    CMD_SET_REMOTE_SLOT,
+                    &[logical_slot],
+                );
+                dev.send_feature_report(&rep)
+                    .context("发送 DS4 指定遥控手柄指令失败")?;
+                Ok(())
+            }
+            Self::XInput(itf, idx) => {
+                let value = if logical_slot == 0 { 0x0008 } else { 0x0009 };
+                let ctrl = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Vendor,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0x57,
+                    value,
+                    index: *idx,
+                };
+                itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
+                    .context("发送 WinUSB 指定遥控手柄指令失败")?;
                 Ok(())
             }
         }
@@ -499,15 +708,13 @@ pub fn enter_remote_mode(api: &mut HidApi) -> Result<()> {
                 .find(|d| d.vendor_id() == VID_STADIAWAVE && d.product_id() == PID_XINPUT)
                 .context("未找到 StadiaWave Xbox 360 适配器")?;
             let dev = info.open().context("打开 XInput 适配器失败")?;
-            let itf = dev
-                .claim_interface(5)
-                .context("声明 WinUSB 控制接口 (MI_05) 失败")?;
+            let (itf, idx) = claim_xinput_winusb_interface(&dev)?;
             let ctrl = nusb::transfer::Control {
                 control_type: nusb::transfer::ControlType::Vendor,
                 recipient: nusb::transfer::Recipient::Interface,
                 request: 0x57,
                 value: 0x0001,
-                index: 5,
+                index: idx,
             };
             itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
                 .context("发送 WinUSB 唤切控制传输 (0x57) 失败")?;
@@ -630,6 +837,24 @@ impl RemoteConnection {
         self.dev.write(&rep)?;
         Ok(())
     }
+
+    pub fn pulse_slot(&self, logical_slot: u8, count: u8) -> Result<()> {
+        let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_RUMBLE_SLOT, &[logical_slot, count]);
+        self.dev.write(&rep)?;
+        Ok(())
+    }
+
+    pub fn swap_slots(&self) -> Result<()> {
+        let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_SWAP_SLOTS, &[]);
+        self.dev.write(&rep)?;
+        Ok(())
+    }
+
+    pub fn set_remote_slot(&self, logical_slot: u8) -> Result<()> {
+        let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_SET_REMOTE_SLOT, &[logical_slot]);
+        self.dev.write(&rep)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -637,17 +862,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_status_payload_handles_legacy_and_versioned_frames() {
+    fn parse_status_payload_handles_legacy_and_v2_dual_frames() {
         let legacy = [b'S', b'W', b'A', b'V', 1, 0, 0, 0x1F, 85];
         let parsed = parse_status_payload(&legacy).expect("legacy payload");
         assert!(parsed.ready);
         assert_eq!(parsed.battery_percent, Some(85));
         assert_eq!(parsed.firmware_version, None);
+        assert!(parsed.slots[0].ready);
+        assert!(!parsed.slots[1].ready);
 
-        let mut versioned = [0u8; 63];
-        versioned[0..9].copy_from_slice(&legacy);
-        versioned[9..14].copy_from_slice(b"0.1.0");
-        let parsed = parse_status_payload(&versioned).expect("versioned payload");
-        assert_eq!(parsed.firmware_version.as_deref(), Some("0.1.0"));
+        let mut v2 = [0u8; 63];
+        v2[0..4].copy_from_slice(b"SWAV");
+        v2[4] = 2;
+        v2[7] = 0x13; // P1 ready + headset + rumble_ready
+        v2[8] = 90;
+        v2[9..14].copy_from_slice(b"0.2.0");
+        v2[41] = 0x01 | 0x02 | 0x04 | 0x10; // P1+P2 ready, usb_dual, active_remote=P2
+        v2[42] = 0x11; // P2 ready + rumble_ready
+        v2[43] = 72;
+        let parsed = parse_status_payload(&v2).expect("v2 dual payload");
+        assert_eq!(parsed.firmware_version.as_deref(), Some("0.2.0"));
+        assert!(parsed.dual_usb_active);
+        assert_eq!(parsed.active_remote_slot, 1);
+        assert!(parsed.slots[0].ready);
+        assert_eq!(parsed.slots[0].battery_percent, Some(90));
+        assert!(parsed.slots[1].ready);
+        assert_eq!(parsed.slots[1].battery_percent, Some(72));
+    }
+
+    #[test]
+    fn parse_remote_telemetry_v2_extracts_dual_slots() {
+        let mut buf = [0u8; 64];
+        buf[0] = REPORT_ID_REMOTE_IN;
+        buf[1] = 2; // proto_ver
+        buf[2] = 42; // seq
+        buf[3] = 0x11; // active slot ready + rumble
+        buf[18] = 66; // active slot battery
+        buf[20] = 0x01 | 0x02 | 0x08 | 0x10; // P1+P2, swapped, active_remote=P2
+        buf[21] = 0x13; // P1 flags
+        buf[22] = 88; // P1 battery
+        buf[23] = 0x11; // P2 flags
+        buf[24] = 66; // P2 battery
+        let tel = RemoteTelemetry::parse(&buf).expect("v2 remote report");
+        assert!(tel.slots_swapped);
+        assert_eq!(tel.active_remote_slot, 1);
+        assert_eq!(tel.slots[0].battery_percent, Some(88));
+        assert_eq!(tel.slots[1].battery_percent, Some(66));
     }
 }

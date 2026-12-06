@@ -2,6 +2,7 @@
 #include "session_signaling.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,11 +37,10 @@ extern const uint8_t gts_privkey_pem_end[]     asm("_binary_gts_privkey_pem_end"
 #define STUN_ATTR_FP        0x8028
 #define STUN_ATTR_ICE_CTLD  0x8029
 
-#define LOCAL_ICE_UFRAG     "stadia1"
 #define LOCAL_ICE_PWD       "stadiacast_ice_password_123456"
 #define HOST_CAND_PRIORITY  2130706431U
 
-#define DTLS_RX_Q_CAP       16
+#define DTLS_RX_Q_CAP       12
 #define WIRE_TX_Q_CAP       16
 #define MIC_OPUS_Q_CAP      16
 #define WIRE_MAX_PAYLOAD    1400
@@ -87,19 +87,31 @@ typedef struct {
     uint16_t tx_seq;
 } srtp_state_t;
 
-static int s_udp_fd = -1;
-static struct sockaddr_in s_peer_addr;
-static bool s_has_peer = false;
-static volatile bool s_dtls_connected = false;
-static rtc_wire_rx_cb_t s_wire_rx_cb = NULL;
-static QueueHandle_t s_wire_tx_q = NULL;
-static QueueHandle_t s_mic_opus_q = NULL;
-static srtp_state_t s_srtp = {0};
+typedef struct {
+    uint8_t idx;
+    uint16_t local_port;
+    char local_ufrag[16];
+    int udp_fd;
+    struct sockaddr_in peer_addr;
+    bool has_peer;
+    volatile bool dtls_connected;
+    volatile bool reset_req;
+    bool dtls_started;
+    int64_t last_stun_us;
 
-static dgram_pkt_t *s_dtls_rx_q = NULL;
-static int s_rx_head = 0;
-static int s_rx_tail = 0;
-static int s_rx_count = 0;
+    mbedtls_ssl_context ssl;
+    dtls_timer_t timer;
+    dgram_pkt_t *dtls_rx_q;
+    int rx_head;
+    int rx_tail;
+    int rx_count;
+    QueueHandle_t wire_tx_q;
+} rtc_slot_t;
+
+static rtc_slot_t s_slots[STADIA_MAX_SLOTS];
+static rtc_wire_rx_cb_t s_wire_rx_cb = NULL;
+static QueueHandle_t s_mic_opus_q = NULL;
+static srtp_state_t s_srtp = {0}; // Slot 0 (P1) audio only
 
 static void dtls_timer_set(void *ctx, uint32_t int_ms, uint32_t fin_ms)
 {
@@ -129,12 +141,13 @@ static int dtls_timer_get(void *ctx)
 
 static int dtls_bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
-    (void)ctx;
-    if (!s_has_peer || s_udp_fd < 0) {
+    rtc_slot_t *s = (rtc_slot_t *)ctx;
+    if (!s || !s->has_peer || s->udp_fd < 0) {
         return MBEDTLS_ERR_SSL_WANT_WRITE;
     }
-    int ret = sendto(s_udp_fd, buf, len, 0, (struct sockaddr *)&s_peer_addr, sizeof(s_peer_addr));
-    ESP_LOGD(TAG, "DTLS TX: %zuB -> ret=%d (errno=%d)", len, ret, ret < 0 ? errno : 0);
+    int ret = sendto(s->udp_fd, buf, len, 0, (struct sockaddr *)&s->peer_addr, sizeof(s->peer_addr));
+    ESP_LOGD(TAG, "[slot %u] DTLS TX: %zuB -> ret=%d (errno=%d)",
+             s->idx, len, ret, ret < 0 ? errno : 0);
     if (ret < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             return MBEDTLS_ERR_SSL_WANT_WRITE;
@@ -146,28 +159,28 @@ static int dtls_bio_send(void *ctx, const unsigned char *buf, size_t len)
 
 static int dtls_bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
-    (void)ctx;
-    if (s_rx_count == 0) {
+    rtc_slot_t *s = (rtc_slot_t *)ctx;
+    if (!s || s->rx_count == 0) {
         return MBEDTLS_ERR_SSL_WANT_READ;
     }
-    size_t plen = s_dtls_rx_q[s_rx_head].len;
+    size_t plen = s->dtls_rx_q[s->rx_head].len;
     size_t copy = plen < len ? plen : len;
-    memcpy(buf, s_dtls_rx_q[s_rx_head].data, copy);
-    s_rx_head = (s_rx_head + 1) % DTLS_RX_Q_CAP;
-    s_rx_count--;
+    memcpy(buf, s->dtls_rx_q[s->rx_head].data, copy);
+    s->rx_head = (s->rx_head + 1) % DTLS_RX_Q_CAP;
+    s->rx_count--;
     return (int)copy;
 }
 
-static void dtls_rx_push(const uint8_t *buf, size_t len)
+static void dtls_rx_push(rtc_slot_t *s, const uint8_t *buf, size_t len)
 {
-    if (s_rx_count >= DTLS_RX_Q_CAP || len > sizeof(s_dtls_rx_q[0].data)) {
-        ESP_LOGW(TAG, "DTLS RX queue full/oversize, dropping %zuB", len);
+    if (s->rx_count >= DTLS_RX_Q_CAP || len > sizeof(s->dtls_rx_q[0].data)) {
+        ESP_LOGW(TAG, "[slot %u] DTLS RX queue full/oversize, dropping %zuB", s->idx, len);
         return;
     }
-    memcpy(s_dtls_rx_q[s_rx_tail].data, buf, len);
-    s_dtls_rx_q[s_rx_tail].len = len;
-    s_rx_tail = (s_rx_tail + 1) % DTLS_RX_Q_CAP;
-    s_rx_count++;
+    memcpy(s->dtls_rx_q[s->rx_tail].data, buf, len);
+    s->dtls_rx_q[s->rx_tail].len = len;
+    s->rx_tail = (s->rx_tail + 1) % DTLS_RX_Q_CAP;
+    s->rx_count++;
 }
 
 static psa_key_id_t import_hmac_key(const uint8_t *key, size_t key_len)
@@ -271,14 +284,29 @@ static void srtp_cm_iv(const uint8_t salt[14], uint32_t ssrc, uint32_t roc, uint
     iv[13] ^= seq & 0xFF;
 }
 
+static void srtp_reset(void)
+{
+    s_srtp.ready = false;
+    if (s_srtp.rx_key_id) psa_destroy_key(s_srtp.rx_key_id);
+    if (s_srtp.rx_auth_id) psa_destroy_key(s_srtp.rx_auth_id);
+    if (s_srtp.tx_key_id) psa_destroy_key(s_srtp.tx_key_id);
+    if (s_srtp.tx_auth_id) psa_destroy_key(s_srtp.tx_auth_id);
+    memset(&s_srtp, 0, sizeof(s_srtp));
+}
+
 static void dtls_export_keys_cb(void *p_expkey, mbedtls_ssl_key_export_type type,
                                 const unsigned char *secret, size_t secret_len,
                                 const unsigned char client_random[32],
                                 const unsigned char server_random[32],
                                 mbedtls_tls_prf_types tls_prf_type)
 {
-    (void)p_expkey;
     (void)type;
+    rtc_slot_t *s = (rtc_slot_t *)p_expkey;
+    if (!s || s->idx != 0) {
+        // Audio / SRTP is exclusively allocated to P1 (slot 0)
+        return;
+    }
+
     uint8_t randbytes[64];
     memcpy(randbytes, client_random, 32);
     memcpy(randbytes + 32, server_random, 32);
@@ -288,7 +316,7 @@ static void dtls_export_keys_cb(void *p_expkey, mbedtls_ssl_key_export_type type
                                   "EXTRACTOR-dtls_srtp", randbytes, sizeof(randbytes),
                                   mat, sizeof(mat));
     if (ret != 0) {
-        ESP_LOGE(TAG, "SRTP PRF failed: -0x%04x", -ret);
+        ESP_LOGE(TAG, "[slot 0] SRTP PRF failed: -0x%04x", -ret);
         return;
     }
 
@@ -297,12 +325,7 @@ static void dtls_export_keys_cb(void *p_expkey, mbedtls_ssl_key_export_type type
     const uint8_t *cli_salt = mat + 32;
     const uint8_t *srv_salt = mat + 46;
 
-    if (s_srtp.rx_key_id) psa_destroy_key(s_srtp.rx_key_id);
-    if (s_srtp.rx_auth_id) psa_destroy_key(s_srtp.rx_auth_id);
-    if (s_srtp.tx_key_id) psa_destroy_key(s_srtp.tx_key_id);
-    if (s_srtp.tx_auth_id) psa_destroy_key(s_srtp.tx_auth_id);
-
-    memset(&s_srtp, 0, sizeof(s_srtp));
+    srtp_reset();
     srtp_kdf(cli_key, cli_salt, 0x00, s_srtp.rx_key, 16);
     srtp_kdf(cli_key, cli_salt, 0x01, s_srtp.rx_auth, 20);
     srtp_kdf(cli_key, cli_salt, 0x02, s_srtp.rx_salt, 14);
@@ -314,12 +337,12 @@ static void dtls_export_keys_cb(void *p_expkey, mbedtls_ssl_key_export_type type
     s_srtp.tx_key_id  = import_aes_ctr_key(s_srtp.tx_key);
     s_srtp.tx_auth_id = import_hmac_key(s_srtp.tx_auth, 20);
     s_srtp.ready = (s_srtp.rx_key_id && s_srtp.rx_auth_id && s_srtp.tx_key_id && s_srtp.tx_auth_id);
-    ESP_LOGI(TAG, ">>> SRTP Keys Derived (cached PSA handles, ready=%d)! <<<", s_srtp.ready);
+    ESP_LOGI(TAG, ">>> [slot 0] SRTP Keys Derived (cached PSA handles, ready=%d)! <<<", s_srtp.ready);
 }
 
-static void handle_srtp_rx(uint8_t *pkt, size_t len)
+static void handle_srtp_rx(rtc_slot_t *s, uint8_t *pkt, size_t len)
 {
-    if (!s_srtp.ready || len < 12 + 10) return;
+    if (s->idx != 0 || !s_srtp.ready || len < 12 + 10) return;
     uint8_t pt = pkt[1] & 0x7F;
     if (pkt[1] >= 192 && pkt[1] <= 223) return; // RTCP
 
@@ -355,7 +378,7 @@ static void handle_srtp_rx(uint8_t *pkt, size_t len)
                   memcmp(mac, pkt + body_len, 10) == 0;
     free(auth_input);
     if (!mac_ok) {
-        ESP_LOGW(TAG, "SRTP auth failed (pt=%u, seq=%u)", pt, seq);
+        ESP_LOGW(TAG, "[slot 0] SRTP auth failed (pt=%u, seq=%u)", pt, seq);
         return;
     }
 
@@ -408,10 +431,10 @@ static size_t stun_append_attr(uint8_t *buf, size_t off, uint16_t type, const vo
     return off + 4 + vlen + pad;
 }
 
-static void send_stun_binding_request(const struct sockaddr_in *to)
+static void send_stun_binding_request(rtc_slot_t *s, const struct sockaddr_in *to)
 {
     stadia_remote_rtc_info_t remote;
-    if (!session_signaling_get_remote_rtc(&remote) || !remote.valid || !remote.ice_password[0]) {
+    if (!session_signaling_get_remote_rtc(s->idx, &remote) || !remote.valid || !remote.ice_password[0]) {
         return;
     }
 
@@ -427,7 +450,7 @@ static void send_stun_binding_request(const struct sockaddr_in *to)
 
     size_t off = 20;
     char uname[32];
-    int ulen = snprintf(uname, sizeof(uname), "%s:%s", remote.ice_ufrag, LOCAL_ICE_UFRAG);
+    int ulen = snprintf(uname, sizeof(uname), "%s:%s", remote.ice_ufrag, s->local_ufrag);
     off = stun_append_attr(req, off, STUN_ATTR_USERNAME, uname, (uint16_t)ulen);
 
     uint8_t prio[4] = {
@@ -438,7 +461,7 @@ static void send_stun_binding_request(const struct sockaddr_in *to)
     };
     off = stun_append_attr(req, off, STUN_ATTR_PRIORITY, prio, 4);
 
-    uint8_t tie[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    uint8_t tie[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, (uint8_t)(0x88 + s->idx)};
     off = stun_append_attr(req, off, STUN_ATTR_ICE_CTLD, tie, 8);
 
     uint16_t len_mi = (uint16_t)(off - 20 + 24);
@@ -462,12 +485,12 @@ static void send_stun_binding_request(const struct sockaddr_in *to)
     };
     off = stun_append_attr(req, off, STUN_ATTR_FP, fp_bytes, 4);
 
-    sendto(s_udp_fd, req, off, 0, (const struct sockaddr *)to, sizeof(*to));
-    ESP_LOGI(TAG, "Sent STUN Binding Request (%zuB) to %s:%u",
-             off, inet_ntoa(to->sin_addr), ntohs(to->sin_port));
+    sendto(s->udp_fd, req, off, 0, (const struct sockaddr *)to, sizeof(*to));
+    ESP_LOGI(TAG, "[slot %u] Sent STUN Binding Request (%zuB) to %s:%u",
+             s->idx, off, inet_ntoa(to->sin_addr), ntohs(to->sin_port));
 }
 
-static void handle_stun_packet(const uint8_t *pkt, size_t len, const struct sockaddr_in *from)
+static void handle_stun_packet(rtc_slot_t *s, const uint8_t *pkt, size_t len, const struct sockaddr_in *from)
 {
     if (len < 20) return;
     uint16_t msg_type = (uint16_t)((pkt[0] << 8) | pkt[1]);
@@ -475,8 +498,8 @@ static void handle_stun_packet(const uint8_t *pkt, size_t len, const struct sock
     if (magic != STUN_MAGIC) return;
 
     if (msg_type == STUN_BINDING_OK) {
-        ESP_LOGI(TAG, ">>> STUN Binding Success RX from %s:%u <<<",
-                 inet_ntoa(from->sin_addr), ntohs(from->sin_port));
+        ESP_LOGI(TAG, ">>> [slot %u] STUN Binding Success RX from %s:%u <<<",
+                 s->idx, inet_ntoa(from->sin_addr), ntohs(from->sin_port));
         return;
     }
     if (msg_type != STUN_BINDING_REQ) {
@@ -484,35 +507,30 @@ static void handle_stun_packet(const uint8_t *pkt, size_t len, const struct sock
     }
 
     bool first_peer = false;
-    if (!s_has_peer ||
-        s_peer_addr.sin_addr.s_addr != from->sin_addr.s_addr ||
-        s_peer_addr.sin_port != from->sin_port) {
-        s_peer_addr = *from;
-        s_has_peer = true;
+    if (!s->has_peer ||
+        s->peer_addr.sin_addr.s_addr != from->sin_addr.s_addr ||
+        s->peer_addr.sin_port != from->sin_port) {
+        s->peer_addr = *from;
+        s->has_peer = true;
         first_peer = true;
-        ESP_LOGI(TAG, ">>> ICE peer bound: %s:%u <<<",
-                 inet_ntoa(from->sin_addr), ntohs(from->sin_port));
+        ESP_LOGI(TAG, ">>> [slot %u] ICE peer bound: %s:%u <<<",
+                 s->idx, inet_ntoa(from->sin_addr), ntohs(from->sin_port));
     }
 
-    // Build STUN Binding Success:
-    // 20B header + 12B XOR-MAPPED-ADDRESS (4+8) + 24B MESSAGE-INTEGRITY (4+20) + 8B FINGERPRINT (4+4)
     uint8_t resp[64];
     memset(resp, 0, sizeof(resp));
 
-    // Header
     resp[0] = (STUN_BINDING_OK >> 8) & 0xFF;
     resp[1] = STUN_BINDING_OK & 0xFF;
-    // Length up to and including MESSAGE-INTEGRITY = 12 + 24 = 36
     uint16_t len_mi = 36;
     resp[2] = (len_mi >> 8) & 0xFF;
     resp[3] = len_mi & 0xFF;
-    memcpy(resp + 4, pkt + 4, 16); // Magic + TxID
+    memcpy(resp + 4, pkt + 4, 16);
 
-    // XOR-MAPPED-ADDRESS (0x0020, len=8)
     size_t off = 20;
     uint8_t xaddr[8];
     xaddr[0] = 0;
-    xaddr[1] = 0x01; // IPv4
+    xaddr[1] = 0x01;
     uint16_t xport = ntohs(from->sin_port) ^ (uint16_t)(STUN_MAGIC >> 16);
     xaddr[2] = (xport >> 8) & 0xFF;
     xaddr[3] = xport & 0xFF;
@@ -524,12 +542,10 @@ static void handle_stun_packet(const uint8_t *pkt, size_t len, const struct sock
     xaddr[7] = xip & 0xFF;
     off = stun_append_attr(resp, off, STUN_ATTR_XORMAPPED, xaddr, 8);
 
-    // MESSAGE-INTEGRITY (0x0008, len=20)
     uint8_t mac[20] = {0};
     compute_hmac_sha1((const uint8_t *)LOCAL_ICE_PWD, strlen(LOCAL_ICE_PWD), resp, off, mac);
     off = stun_append_attr(resp, off, STUN_ATTR_MI, mac, 20);
 
-    // Update header length to include FINGERPRINT (+8 = 44)
     uint16_t len_total = 44;
     resp[2] = (len_total >> 8) & 0xFF;
     resp[3] = len_total & 0xFF;
@@ -543,36 +559,36 @@ static void handle_stun_packet(const uint8_t *pkt, size_t len, const struct sock
     };
     off = stun_append_attr(resp, off, STUN_ATTR_FP, fp_bytes, 4);
 
-    sendto(s_udp_fd, resp, off, 0, (const struct sockaddr *)from, sizeof(*from));
+    sendto(s->udp_fd, resp, off, 0, (const struct sockaddr *)from, sizeof(*from));
 
     if (first_peer) {
-        send_stun_binding_request(from);
+        send_stun_binding_request(s, from);
     }
 }
 
-static void handle_wire_record(const uint8_t *rec, size_t len)
+static void handle_wire_record(uint8_t slot, const uint8_t *rec, size_t len)
 {
     if (len < 8) {
-        ESP_LOGW(TAG, "WireHeader2 too short: %zuB", len);
+        ESP_LOGW(TAG, "[slot %u] WireHeader2 too short: %zuB", slot, len);
         return;
     }
     uint8_t ver = rec[0] >> 4;
     if (ver != 0) {
-        ESP_LOGW(TAG, "WireHeader2 invalid version: %u", ver);
+        ESP_LOGW(TAG, "[slot %u] WireHeader2 invalid version: %u", slot, ver);
         return;
     }
     uint16_t msg_id = (uint16_t)(rec[2] | (rec[3] << 8));
     uint32_t total = (uint32_t)(rec[4] | (rec[5] << 8) | (rec[6] << 16));
     if (total != len) {
-        ESP_LOGW(TAG, "WireHeader2 length mismatch: hdr=%lu, rec=%zu",
-                 (unsigned long)total, len);
+        ESP_LOGW(TAG, "[slot %u] WireHeader2 length mismatch: hdr=%lu, rec=%zu",
+                 slot, (unsigned long)total, len);
         return;
     }
 
     if (s_wire_rx_cb) {
-        s_wire_rx_cb(msg_id, rec + 8, len - 8);
+        s_wire_rx_cb(slot, msg_id, rec + 8, len - 8);
     } else {
-        ESP_LOGI(TAG, "WireHeader2 RX: id=0x%04x, payload=%zuB", msg_id, len - 8);
+        ESP_LOGI(TAG, "[slot %u] WireHeader2 RX: id=0x%04x, payload=%zuB", slot, msg_id, len - 8);
     }
 }
 
@@ -591,6 +607,25 @@ static void compute_cert_sha256_fp(const mbedtls_x509_crt *crt, char *out, size_
     }
 }
 
+static void reset_slot_internal(rtc_slot_t *s, wire_tx_item_t *scratch_item)
+{
+    s->reset_req = false;
+    s->dtls_connected = false;
+    s->has_peer = false;
+    s->dtls_started = false;
+    s->rx_head = s->rx_tail = s->rx_count = 0;
+    s->last_stun_us = 0;
+    mbedtls_ssl_session_reset(&s->ssl);
+    if (s->wire_tx_q && scratch_item) {
+        while (xQueueReceive(s->wire_tx_q, scratch_item, 0) == pdTRUE) {
+        }
+    }
+    if (s->idx == 0) {
+        srtp_reset();
+    }
+    ESP_LOGI(TAG, "[slot %u] RTC endpoint state reset", s->idx);
+}
+
 static void rtc_endpoint_task(void *arg)
 {
     (void)arg;
@@ -603,12 +638,10 @@ static void rtc_endpoint_task(void *arg)
     mbedtls_x509_crt srvcert;
     mbedtls_pk_context pkey;
     mbedtls_ssl_config conf;
-    mbedtls_ssl_context ssl;
 
     mbedtls_x509_crt_init(&srvcert);
     mbedtls_pk_init(&pkey);
     mbedtls_ssl_config_init(&conf);
-    mbedtls_ssl_init(&ssl);
 
     int ret = mbedtls_x509_crt_parse(&srvcert, gts_fullchain_pem_start,
                                      (size_t)(gts_fullchain_pem_end - gts_fullchain_pem_start));
@@ -640,119 +673,150 @@ static void rtc_endpoint_task(void *arg)
     mbedtls_ssl_conf_dtls_cookies(&conf, NULL, NULL, NULL);
     mbedtls_ssl_conf_dtls_srtp_protection_profiles(&conf, srtp_profiles);
 
-    ESP_ERROR_CHECK(mbedtls_ssl_setup(&ssl, &conf));
-    mbedtls_ssl_set_export_keys_cb(&ssl, dtls_export_keys_cb, NULL);
-    mbedtls_ssl_set_mtu(&ssl, 1200);
+    int max_fd = -1;
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        rtc_slot_t *s = &s_slots[i];
+        mbedtls_ssl_init(&s->ssl);
+        ESP_ERROR_CHECK(mbedtls_ssl_setup(&s->ssl, &conf));
+        mbedtls_ssl_set_export_keys_cb(&s->ssl, dtls_export_keys_cb, s);
+        mbedtls_ssl_set_mtu(&s->ssl, 1200);
+        mbedtls_ssl_set_bio(&s->ssl, s, dtls_bio_send, dtls_bio_recv, NULL);
+        mbedtls_ssl_set_timer_cb(&s->ssl, &s->timer, dtls_timer_set, dtls_timer_get);
 
-    dtls_timer_t timer = {0};
-    mbedtls_ssl_set_bio(&ssl, NULL, dtls_bio_send, dtls_bio_recv, NULL);
-    mbedtls_ssl_set_timer_cb(&ssl, &timer, dtls_timer_set, dtls_timer_get);
+        s->udp_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        int flags = fcntl(s->udp_fd, F_GETFL, 0);
+        fcntl(s->udp_fd, F_SETFL, flags | O_NONBLOCK);
+        int tos = 0xB8; // DSCP EF -> Wi-Fi WMM AC_VO
+        setsockopt(s->udp_fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 
-    s_udp_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    struct timeval tv = {.tv_sec = 0, .tv_usec = 20000};
-    setsockopt(s_udp_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    int tos = 0xB8; // DSCP EF -> Wi-Fi WMM AC_VO (Voice highest priority)
-    setsockopt(s_udp_fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
-
-    struct sockaddr_in bind_addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(RTC_LOCAL_PORT),
-        .sin_addr.s_addr = htonl(INADDR_ANY),
-    };
-    if (bind(s_udp_fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
-        ESP_LOGE(TAG, "UDP bind :%d failed", RTC_LOCAL_PORT);
-        close(s_udp_fd);
-        vTaskDelete(NULL);
-        return;
+        struct sockaddr_in bind_addr = {
+            .sin_family = AF_INET,
+            .sin_port = htons(s->local_port),
+            .sin_addr.s_addr = htonl(INADDR_ANY),
+        };
+        if (bind(s->udp_fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
+            ESP_LOGE(TAG, "[slot %d] UDP bind :%u failed", i, s->local_port);
+            close(s->udp_fd);
+            s->udp_fd = -1;
+            continue;
+        }
+        if (s->udp_fd > max_fd) max_fd = s->udp_fd;
+        ESP_LOGI(TAG, "[slot %d] RTC Endpoint listening on UDP :%u (ICE-lite + DTLS 1.2 raw_dtls)",
+                 i, s->local_port);
     }
-    ESP_LOGI(TAG, "RTC Endpoint listening on UDP :%d (ICE-lite + DTLS 1.2 raw_dtls)", RTC_LOCAL_PORT);
 
     uint8_t *rx_buf = malloc(1600);
     uint8_t *tx_buf = malloc(WIRE_MAX_PAYLOAD + 8);
     wire_tx_item_t *tx_item = malloc(sizeof(wire_tx_item_t));
-    int64_t last_stun_us = 0;
-    bool dtls_started = false;
 
     while (1) {
-        struct sockaddr_in from;
-        socklen_t from_len = sizeof(from);
-        int n = recvfrom(s_udp_fd, rx_buf, 1600, 0, (struct sockaddr *)&from, &from_len);
-        if (n > 0) {
-            uint8_t b0 = rx_buf[0];
-            if (b0 < 2) {
-                handle_stun_packet(rx_buf, (size_t)n, &from);
-            } else if (b0 >= 20 && b0 <= 63) {
-                if (!s_has_peer) {
-                    s_peer_addr = from;
-                    s_has_peer = true;
-                }
-                ESP_LOGD(TAG, "DTLS RX: %dB (ct=%u)", n, b0);
-                if (s_dtls_connected && n > 13 && rx_buf[0] == 22 && rx_buf[13] == 1) {
-                    ESP_LOGW(TAG, "New DTLS ClientHello -> resetting DTLS session");
-                    s_dtls_connected = false;
-                    s_rx_head = s_rx_tail = s_rx_count = 0;
-                    mbedtls_ssl_session_reset(&ssl);
-                }
-                dtls_started = true;
-                dtls_rx_push(rx_buf, (size_t)n);
-            } else if (b0 >= 128 && b0 <= 191) {
-                handle_srtp_rx(rx_buf, (size_t)n);
-            } else {
-                ESP_LOGD(TAG, "UDP packet b0=%u, len=%d", b0, n);
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+            if (s_slots[i].udp_fd >= 0) {
+                FD_SET(s_slots[i].udp_fd, &rfds);
             }
+        }
+        struct timeval tv = {.tv_sec = 0, .tv_usec = 15000};
+        if (max_fd >= 0) {
+            select(max_fd + 1, &rfds, NULL, NULL, &tv);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(15));
         }
 
         int64_t now_us = esp_timer_get_time();
-        if (s_has_peer && !s_dtls_connected && (now_us - last_stun_us >= 1000000)) {
-            last_stun_us = now_us;
-            send_stun_binding_request(&s_peer_addr);
-        }
 
-        if (s_has_peer && !s_dtls_connected && dtls_started) {
-            int hs = mbedtls_ssl_handshake(&ssl);
-            if (hs == 0) {
-                s_dtls_connected = true;
-                ESP_LOGI(TAG, ">>> MILESTONE: DTLS 1.2 Handshake Complete (raw_dtls ready)! <<<");
-            } else if (hs != MBEDTLS_ERR_SSL_WANT_READ && hs != MBEDTLS_ERR_SSL_WANT_WRITE) {
-                ESP_LOGW(TAG, "DTLS handshake error: -0x%04x -> resetting session", -hs);
-                s_rx_head = s_rx_tail = s_rx_count = 0;
-                dtls_started = false;
-                mbedtls_ssl_session_reset(&ssl);
+        for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+            rtc_slot_t *s = &s_slots[i];
+            if (s->udp_fd < 0) continue;
+
+            if (s->reset_req) {
+                reset_slot_internal(s, tx_item);
             }
-        }
 
-        if (s_dtls_connected) {
-            while (1) {
-                int r = mbedtls_ssl_read(&ssl, rx_buf, 1600);
-                if (r > 0) {
-                    handle_wire_record(rx_buf, (size_t)r);
-                } else if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
-                    break;
-                } else {
-                    ESP_LOGW(TAG, "DTLS read closed/error: -0x%04x", -r);
-                    s_dtls_connected = false;
-                    s_rx_head = s_rx_tail = s_rx_count = 0;
-                    mbedtls_ssl_session_reset(&ssl);
-                    break;
+            if (FD_ISSET(s->udp_fd, &rfds)) {
+                for (int burst = 0; burst < 16; burst++) {
+                    struct sockaddr_in from;
+                    socklen_t from_len = sizeof(from);
+                    int n = recvfrom(s->udp_fd, rx_buf, 1600, 0, (struct sockaddr *)&from, &from_len);
+                    if (n <= 0) break;
+
+                    uint8_t b0 = rx_buf[0];
+                    if (b0 < 2) {
+                        handle_stun_packet(s, rx_buf, (size_t)n, &from);
+                    } else if (b0 >= 20 && b0 <= 63) {
+                        if (!s->has_peer) {
+                            s->peer_addr = from;
+                            s->has_peer = true;
+                        }
+                        ESP_LOGD(TAG, "[slot %d] DTLS RX: %dB (ct=%u)", i, n, b0);
+                        if (s->dtls_connected && n > 13 && rx_buf[0] == 22 && rx_buf[13] == 1) {
+                            ESP_LOGW(TAG, "[slot %d] New DTLS ClientHello -> resetting DTLS session", i);
+                            s->dtls_connected = false;
+                            s->rx_head = s->rx_tail = s->rx_count = 0;
+                            mbedtls_ssl_session_reset(&s->ssl);
+                        }
+                        s->dtls_started = true;
+                        dtls_rx_push(s, rx_buf, (size_t)n);
+                    } else if (b0 >= 128 && b0 <= 191) {
+                        handle_srtp_rx(s, rx_buf, (size_t)n);
+                    } else {
+                        ESP_LOGD(TAG, "[slot %d] UDP packet b0=%u, len=%d", i, b0, n);
+                    }
                 }
             }
 
-            while (s_dtls_connected && xQueueReceive(s_wire_tx_q, tx_item, 0) == pdTRUE) {
-                uint32_t total = 8 + tx_item->len;
-                tx_buf[0] = 0;
-                tx_buf[1] = 0;
-                tx_buf[2] = tx_item->msg_id & 0xFF;
-                tx_buf[3] = (tx_item->msg_id >> 8) & 0xFF;
-                tx_buf[4] = total & 0xFF;
-                tx_buf[5] = (total >> 8) & 0xFF;
-                tx_buf[6] = (total >> 16) & 0xFF;
-                tx_buf[7] = 0;
-                if (tx_item->len > 0) {
-                    memcpy(tx_buf + 8, tx_item->payload, tx_item->len);
+            if (s->has_peer && !s->dtls_connected && (now_us - s->last_stun_us >= 1000000)) {
+                s->last_stun_us = now_us;
+                send_stun_binding_request(s, &s->peer_addr);
+            }
+
+            if (s->has_peer && !s->dtls_connected && s->dtls_started) {
+                int hs = mbedtls_ssl_handshake(&s->ssl);
+                if (hs == 0) {
+                    s->dtls_connected = true;
+                    ESP_LOGI(TAG, ">>> [slot %d] MILESTONE: DTLS 1.2 Handshake Complete (raw_dtls ready)! <<<", i);
+                } else if (hs != MBEDTLS_ERR_SSL_WANT_READ && hs != MBEDTLS_ERR_SSL_WANT_WRITE) {
+                    ESP_LOGW(TAG, "[slot %d] DTLS handshake error: -0x%04x -> resetting session", i, -hs);
+                    s->rx_head = s->rx_tail = s->rx_count = 0;
+                    s->dtls_started = false;
+                    mbedtls_ssl_session_reset(&s->ssl);
                 }
-                int w = mbedtls_ssl_write(&ssl, tx_buf, total);
-                if (w < 0 && w != MBEDTLS_ERR_SSL_WANT_READ && w != MBEDTLS_ERR_SSL_WANT_WRITE) {
-                    ESP_LOGW(TAG, "DTLS write error: -0x%04x", -w);
+            }
+
+            if (s->dtls_connected) {
+                while (1) {
+                    int r = mbedtls_ssl_read(&s->ssl, rx_buf, 1600);
+                    if (r > 0) {
+                        handle_wire_record((uint8_t)i, rx_buf, (size_t)r);
+                    } else if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                        break;
+                    } else {
+                        ESP_LOGW(TAG, "[slot %d] DTLS read closed/error: -0x%04x", i, -r);
+                        s->dtls_connected = false;
+                        s->rx_head = s->rx_tail = s->rx_count = 0;
+                        mbedtls_ssl_session_reset(&s->ssl);
+                        break;
+                    }
+                }
+
+                while (s->dtls_connected && xQueueReceive(s->wire_tx_q, tx_item, 0) == pdTRUE) {
+                    uint32_t total = 8 + tx_item->len;
+                    tx_buf[0] = 0;
+                    tx_buf[1] = 0;
+                    tx_buf[2] = tx_item->msg_id & 0xFF;
+                    tx_buf[3] = (tx_item->msg_id >> 8) & 0xFF;
+                    tx_buf[4] = total & 0xFF;
+                    tx_buf[5] = (total >> 8) & 0xFF;
+                    tx_buf[6] = (total >> 16) & 0xFF;
+                    tx_buf[7] = 0;
+                    if (tx_item->len > 0) {
+                        memcpy(tx_buf + 8, tx_item->payload, tx_item->len);
+                    }
+                    int w = mbedtls_ssl_write(&s->ssl, tx_buf, total);
+                    if (w < 0 && w != MBEDTLS_ERR_SSL_WANT_READ && w != MBEDTLS_ERR_SSL_WANT_WRITE) {
+                        ESP_LOGW(TAG, "[slot %d] DTLS write error: -0x%04x", i, -w);
+                    }
                 }
             }
         }
@@ -761,19 +825,38 @@ static void rtc_endpoint_task(void *arg)
 
 esp_err_t rtc_endpoint_start(void)
 {
-    s_dtls_rx_q = calloc(DTLS_RX_Q_CAP, sizeof(dgram_pkt_t));
-    s_wire_tx_q = xQueueCreate(WIRE_TX_Q_CAP, sizeof(wire_tx_item_t));
+    memset(s_slots, 0, sizeof(s_slots));
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        s_slots[i].idx = (uint8_t)i;
+        s_slots[i].udp_fd = -1;
+        s_slots[i].local_port = STADIA_RTC_PORT_FOR_SLOT(i);
+        snprintf(s_slots[i].local_ufrag, sizeof(s_slots[i].local_ufrag), "stadia%d", i + 1);
+        s_slots[i].dtls_rx_q = calloc(DTLS_RX_Q_CAP, sizeof(dgram_pkt_t));
+        s_slots[i].wire_tx_q = xQueueCreate(WIRE_TX_Q_CAP, sizeof(wire_tx_item_t));
+        if (!s_slots[i].dtls_rx_q || !s_slots[i].wire_tx_q) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
     s_mic_opus_q = xQueueCreate(MIC_OPUS_Q_CAP, sizeof(mic_opus_item_t));
-    if (!s_dtls_rx_q || !s_wire_tx_q || !s_mic_opus_q) {
+    if (!s_mic_opus_q) {
         return ESP_ERR_NO_MEM;
     }
-    xTaskCreatePinnedToCore(rtc_endpoint_task, "rtc_ep", 8192, NULL, 6, NULL, 0);
+    xTaskCreatePinnedToCore(rtc_endpoint_task, "rtc_ep", 10240, NULL, 6, NULL, 0);
     return ESP_OK;
+}
+
+bool rtc_endpoint_is_dtls_connected_slot(uint8_t slot)
+{
+    if (slot >= STADIA_MAX_SLOTS) return false;
+    return s_slots[slot].dtls_connected;
 }
 
 bool rtc_endpoint_is_dtls_connected(void)
 {
-    return s_dtls_connected;
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        if (s_slots[i].dtls_connected) return true;
+    }
+    return false;
 }
 
 bool rtc_endpoint_is_srtp_ready(void)
@@ -781,9 +864,16 @@ bool rtc_endpoint_is_srtp_ready(void)
     return s_srtp.ready;
 }
 
+void rtc_endpoint_reset_slot(uint8_t slot)
+{
+    if (slot >= STADIA_MAX_SLOTS) return;
+    s_slots[slot].reset_req = true;
+}
+
 esp_err_t rtc_endpoint_send_audio_opus(const uint8_t *opus, size_t len, uint32_t timestamp)
 {
-    if (!s_srtp.ready || !s_has_peer || s_udp_fd < 0 || !opus || len == 0 || len > 1200) {
+    rtc_slot_t *s0 = &s_slots[0];
+    if (!s_srtp.ready || !s0->has_peer || s0->udp_fd < 0 || !opus || len == 0 || len > 1200) {
         return ESP_ERR_INVALID_STATE;
     }
     uint8_t pkt[12 + 1200 + 14];
@@ -824,7 +914,7 @@ esp_err_t rtc_endpoint_send_audio_opus(const uint8_t *opus, size_t len, uint32_t
     }
     memcpy(pkt + body_len, mac, 10);
 
-    sendto(s_udp_fd, pkt, body_len + 10, 0, (struct sockaddr *)&s_peer_addr, sizeof(s_peer_addr));
+    sendto(s0->udp_fd, pkt, body_len + 10, 0, (struct sockaddr *)&s0->peer_addr, sizeof(s0->peer_addr));
     return ESP_OK;
 }
 
@@ -850,9 +940,9 @@ void rtc_endpoint_set_wire_rx_cb(rtc_wire_rx_cb_t cb)
     s_wire_rx_cb = cb;
 }
 
-esp_err_t rtc_endpoint_send_wire(uint16_t msg_id, const uint8_t *payload, size_t len)
+esp_err_t rtc_endpoint_send_wire(uint8_t slot, uint16_t msg_id, const uint8_t *payload, size_t len)
 {
-    if (!s_wire_tx_q || len > WIRE_MAX_PAYLOAD) {
+    if (slot >= STADIA_MAX_SLOTS || !s_slots[slot].wire_tx_q || len > WIRE_MAX_PAYLOAD) {
         return ESP_ERR_INVALID_ARG;
     }
     wire_tx_item_t *item = malloc(sizeof(wire_tx_item_t));
@@ -864,7 +954,7 @@ esp_err_t rtc_endpoint_send_wire(uint16_t msg_id, const uint8_t *payload, size_t
     if (payload && len > 0) {
         memcpy(item->payload, payload, len);
     }
-    BaseType_t ok = xQueueSend(s_wire_tx_q, item, 0);
+    BaseType_t ok = xQueueSend(s_slots[slot].wire_tx_q, item, 0);
     free(item);
     return ok == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
 }

@@ -36,17 +36,20 @@ typedef struct {
 } bytes_enc_t;
 
 typedef struct {
-    const char *str;
-} str_enc_t;
+    volatile bool ready;
+    uint32_t next_ticket;
+    uint32_t get_state_ticket;
+    stadia_controller_input_t last_input;
+    bool mic_enabled;
+    uint32_t prev_buttons;
+    bool was_dtls;
+    int64_t dtls_up_us;
+    int64_t last_probe_us;
+} disp_slot_t;
 
-static volatile bool s_ready = false;
-static volatile uint8_t s_mic_ctrl_mode = 2; // 0=off, 1=on, 2=auto PTT
-static uint32_t s_next_ticket = 1;
-static uint32_t s_get_state_ticket = 0;
+static disp_slot_t s_slots[STADIA_MAX_SLOTS];
+static volatile uint8_t s_mic_ctrl_mode = 2; // 0=off, 1=on, 2=auto PTT (P1 only)
 static display_rpc_input_cb_t s_input_cb = NULL;
-static stadia_controller_input_t s_last_input = {0};
-static bool s_mic_enabled = false;
-static uint32_t s_prev_buttons = 0;
 
 static bool dec_str_cb(pb_istream_t *stream, const pb_field_t *field, void **arg)
 {
@@ -98,8 +101,11 @@ static bool enc_str_cb(pb_ostream_t *stream, const pb_field_t *field, void *cons
            pb_encode_string(stream, (const pb_byte_t *)s, strlen(s));
 }
 
-static esp_err_t send_rpc_request(const gotham_display_DisplayToController *dtc, uint32_t *out_ticket)
+static esp_err_t send_rpc_request(uint8_t slot, const gotham_display_DisplayToController *dtc, uint32_t *out_ticket)
 {
+    if (slot >= STADIA_MAX_SLOTS) return ESP_ERR_INVALID_ARG;
+    disp_slot_t *s = &s_slots[slot];
+
     uint8_t *inner = malloc(256);
     uint8_t *outer = malloc(320);
     if (!inner || !outer) {
@@ -110,13 +116,13 @@ static esp_err_t send_rpc_request(const gotham_display_DisplayToController *dtc,
 
     pb_ostream_t is = pb_ostream_from_buffer(inner, 256);
     if (!pb_encode(&is, gotham_display_DisplayToController_fields, dtc)) {
-        ESP_LOGE(TAG, "DisplayToController encode failed: %s", PB_GET_ERROR(&is));
+        ESP_LOGE(TAG, "[slot %u] DisplayToController encode failed: %s", slot, PB_GET_ERROR(&is));
         free(inner);
         free(outer);
         return ESP_FAIL;
     }
 
-    uint32_t ticket = s_next_ticket++;
+    uint32_t ticket = ++s->next_ticket;
     bytes_enc_t pay_ctx = {.data = inner, .len = is.bytes_written};
 
     gotham_rpc_RpcMessage rpc = gotham_rpc_RpcMessage_init_zero;
@@ -129,10 +135,10 @@ static esp_err_t send_rpc_request(const gotham_display_DisplayToController *dtc,
     pb_ostream_t os = pb_ostream_from_buffer(outer, 320);
     esp_err_t ret = ESP_FAIL;
     if (pb_encode(&os, gotham_rpc_RpcMessage_fields, &rpc)) {
-        ret = rtc_endpoint_send_wire(WIRE_ID_DC_RPC_DISPLAY, outer, os.bytes_written);
+        ret = rtc_endpoint_send_wire(slot, WIRE_ID_DC_RPC_DISPLAY, outer, os.bytes_written);
         if (out_ticket) *out_ticket = ticket;
     } else {
-        ESP_LOGE(TAG, "RpcMessage encode failed: %s", PB_GET_ERROR(&os));
+        ESP_LOGE(TAG, "[slot %u] RpcMessage encode failed: %s", slot, PB_GET_ERROR(&os));
     }
 
     free(inner);
@@ -140,9 +146,10 @@ static esp_err_t send_rpc_request(const gotham_display_DisplayToController *dtc,
     return ret;
 }
 
-static esp_err_t send_raw_rpc_response(uint32_t ticket, gotham_rpc_StatusCode code,
+static esp_err_t send_raw_rpc_response(uint8_t slot, uint32_t ticket, gotham_rpc_StatusCode code,
                                        const uint8_t *dtc_bytes, size_t dtc_len)
 {
+    if (slot >= STADIA_MAX_SLOTS) return ESP_ERR_INVALID_ARG;
     uint8_t *outer = malloc(dtc_len + 96);
     if (!outer) return ESP_ERR_NO_MEM;
 
@@ -163,24 +170,24 @@ static esp_err_t send_raw_rpc_response(uint32_t ticket, gotham_rpc_StatusCode co
     pb_ostream_t os = pb_ostream_from_buffer(outer, dtc_len + 96);
     esp_err_t ret = ESP_FAIL;
     if (pb_encode(&os, gotham_rpc_RpcMessage_fields, &rpc)) {
-        ret = rtc_endpoint_send_wire(WIRE_ID_DC_RPC_DISPLAY, outer, os.bytes_written);
+        ret = rtc_endpoint_send_wire(slot, WIRE_ID_DC_RPC_DISPLAY, outer, os.bytes_written);
     }
     free(outer);
     return ret;
 }
 
-static esp_err_t send_rpc_response(uint32_t ticket, gotham_rpc_StatusCode code,
+static esp_err_t send_rpc_response(uint8_t slot, uint32_t ticket, gotham_rpc_StatusCode code,
                                    const gotham_display_DisplayToController *dtc)
 {
     if (!dtc) {
-        return send_raw_rpc_response(ticket, code, NULL, 0);
+        return send_raw_rpc_response(slot, ticket, code, NULL, 0);
     }
     uint8_t *inner = malloc(256);
     if (!inner) return ESP_ERR_NO_MEM;
     pb_ostream_t is = pb_ostream_from_buffer(inner, 256);
     esp_err_t ret = ESP_FAIL;
     if (pb_encode(&is, gotham_display_DisplayToController_fields, dtc)) {
-        ret = send_raw_rpc_response(ticket, code, inner, is.bytes_written);
+        ret = send_raw_rpc_response(slot, ticket, code, inner, is.bytes_written);
     }
     free(inner);
     return ret;
@@ -215,13 +222,14 @@ static bool extract_oneof_submsg(const uint8_t *buf, size_t len,
     return true;
 }
 
-static void handle_controller_to_display_req(uint32_t ticket, const uint8_t *buf, size_t len)
+static void handle_controller_to_display_req(uint8_t slot, uint32_t ticket, const uint8_t *buf, size_t len)
 {
+    disp_slot_t *s = &s_slots[slot];
     uint32_t variant = 0;
     const uint8_t *sub = NULL;
     size_t sub_len = 0;
     if (!extract_oneof_submsg(buf, len, &variant, &sub, &sub_len)) {
-        ESP_LOGW(TAG, "CTD req extract failed (len=%zu)", len);
+        ESP_LOGW(TAG, "[slot %u] CTD req extract failed (len=%zu)", slot, len);
         return;
     }
 
@@ -235,17 +243,17 @@ static void handle_controller_to_display_req(uint32_t ticket, const uint8_t *buf
             dtc.current_time.controller_time_us = req.controller_time_us;
             dtc.current_time.has_display_time_us = true;
             dtc.current_time.display_time_us = 1764300000000000LL + esp_timer_get_time();
-            send_rpc_response(ticket, gotham_rpc_StatusCode_OK, &dtc);
+            send_rpc_response(slot, ticket, gotham_rpc_StatusCode_OK, &dtc);
         }
     } else if (variant == gotham_display_ControllerToDisplay_keepalive_tag) {
-        send_rpc_response(ticket, gotham_rpc_StatusCode_OK, NULL);
+        send_rpc_response(slot, ticket, gotham_rpc_StatusCode_OK, NULL);
     } else if (variant == gotham_display_ControllerToDisplay_disconnect_tag) {
         gotham_display_DisconnectRequest dreq = gotham_display_DisconnectRequest_init_zero;
         pb_istream_t is = pb_istream_from_buffer(sub, sub_len);
         pb_decode(&is, gotham_display_DisconnectRequest_fields, &dreq);
-        ESP_LOGW(TAG, "Controller DisconnectRequest (reason=%lu)", (unsigned long)dreq.reason);
-        send_rpc_response(ticket, gotham_rpc_StatusCode_OK, NULL);
-        s_ready = false;
+        ESP_LOGW(TAG, "[slot %u] Controller DisconnectRequest (reason=%lu)", slot, (unsigned long)dreq.reason);
+        send_rpc_response(slot, ticket, gotham_rpc_StatusCode_OK, NULL);
+        s->ready = false;
     } else if (variant == gotham_display_ControllerToDisplay_proxy_request_tag) {
         uint8_t *body = malloc(1024);
         uint8_t *dtc_out = malloc(640);
@@ -257,29 +265,30 @@ static void handle_controller_to_display_req(uint32_t ticket, const uint8_t *buf
             pb_istream_t is = pb_istream_from_buffer(sub, sub_len);
             size_t dtc_len = 0;
             if (pb_decode(&is, gotham_display_ProxyRequest_fields, &preq) &&
-                game_session_handle_proxy_request(body, bctx.len, dtc_out, 640, &dtc_len)) {
-                send_raw_rpc_response(ticket, gotham_rpc_StatusCode_OK, dtc_out, dtc_len);
+                game_session_handle_proxy_request(slot, body, bctx.len, dtc_out, 640, &dtc_len)) {
+                send_raw_rpc_response(slot, ticket, gotham_rpc_StatusCode_OK, dtc_out, dtc_len);
             } else {
-                send_rpc_response(ticket, gotham_rpc_StatusCode_INTERNAL, NULL);
+                send_rpc_response(slot, ticket, gotham_rpc_StatusCode_INTERNAL, NULL);
             }
         } else {
-            send_rpc_response(ticket, gotham_rpc_StatusCode_RESOURCE_EXHAUSTED, NULL);
+            send_rpc_response(slot, ticket, gotham_rpc_StatusCode_RESOURCE_EXHAUSTED, NULL);
         }
         free(body);
         free(dtc_out);
     } else {
-        ESP_LOGD(TAG, "Unhandled CTD request variant=%lu (ticket=%lu)",
-                 (unsigned long)variant, (unsigned long)ticket);
-        send_rpc_response(ticket, gotham_rpc_StatusCode_UNIMPLEMENTED, NULL);
+        ESP_LOGD(TAG, "[slot %u] Unhandled CTD request variant=%lu (ticket=%lu)",
+                 slot, (unsigned long)variant, (unsigned long)ticket);
+        send_rpc_response(slot, ticket, gotham_rpc_StatusCode_UNIMPLEMENTED, NULL);
     }
 }
 
-static void handle_controller_to_display_resp(uint32_t ticket, gotham_rpc_StatusCode code,
+static void handle_controller_to_display_resp(uint8_t slot, uint32_t ticket, gotham_rpc_StatusCode code,
                                               const uint8_t *buf, size_t len)
 {
-    if (ticket == s_get_state_ticket) {
+    disp_slot_t *s = &s_slots[slot];
+    if (ticket == s->get_state_ticket) {
         if (code != gotham_rpc_StatusCode_OK) {
-            ESP_LOGW(TAG, "GetControllerStateResponse err=%d (retrying)", (int)code);
+            ESP_LOGW(TAG, "[slot %u] GetControllerStateResponse err=%d (retrying)", slot, (int)code);
             return;
         }
         uint32_t variant = 0;
@@ -287,7 +296,7 @@ static void handle_controller_to_display_resp(uint32_t ticket, gotham_rpc_Status
         size_t sub_len = 0;
         if (!extract_oneof_submsg(buf, len, &variant, &sub, &sub_len) ||
             variant != gotham_display_ControllerToDisplay_controller_state_tag) {
-            ESP_LOGW(TAG, "GetControllerStateResponse unexpected variant=%lu", (unsigned long)variant);
+            ESP_LOGW(TAG, "[slot %u] GetControllerStateResponse unexpected variant=%lu", slot, (unsigned long)variant);
             return;
         }
 
@@ -323,24 +332,34 @@ static void handle_controller_to_display_resp(uint32_t ticket, gotham_rpc_Status
 
         pb_istream_t is = pb_istream_from_buffer(sub, sub_len);
         if (pb_decode(&is, gotham_display_GetControllerStateResponse_fields, st)) {
-            s_last_input.headset_plugged = st->f4;
-            s_ready = true;
-            ESP_LOGI(TAG, ">>> MILESTONE: Display Link READY! <<<");
-            ESP_LOGI(TAG, "  HW: mfg='%s', prod='%s', hw='%s', fw='%s', serial='%s', headset=%d",
-                     mfg, prod, hw, fw, serial, s_last_input.headset_plugged);
-            ESP_LOGI(TAG, "Sending StartGame + AudioMode(2) [PTT Mic ready, LED solid]...");
-            display_rpc_send_start_game("stadia-wave-01");
-            display_rpc_send_set_audio_mode(2, true);
+            s->last_input.headset_plugged = st->f4;
+            s->ready = true;
+            ESP_LOGI(TAG, ">>> [slot %u] MILESTONE: Display Link READY! <<<", slot);
+            ESP_LOGI(TAG, "  [slot %u] HW: mfg='%s', prod='%s', hw='%s', fw='%s', serial='%s', headset=%d",
+                     slot, mfg, prod, hw, fw, serial, s->last_input.headset_plugged);
+            if (slot == 0) {
+                ESP_LOGI(TAG, "[slot 0] Sending StartGame + AudioMode(2) [P1 Audio + PTT Mic ready]");
+                display_rpc_send_start_game(0, "stadia-wave-01");
+                display_rpc_send_set_audio_mode(0, 2, true);
+            } else {
+                ESP_LOGI(TAG, "[slot %u] Sending StartGame + AudioMode(0) [P2 muted, P1-only audio policy]", slot);
+                display_rpc_send_start_game(slot, "stadia-wave-02");
+                display_rpc_send_set_audio_mode(slot, 0, false);
+            }
+            if (s_input_cb) {
+                s_input_cb(slot, &s->last_input);
+            }
         }
         free(st);
     } else {
-        ESP_LOGI(TAG, "RPC Response ticket=%lu, code=%d, len=%zu",
-                 (unsigned long)ticket, (int)code, len);
+        ESP_LOGI(TAG, "[slot %u] RPC Response ticket=%lu, code=%d, len=%zu",
+                 slot, (unsigned long)ticket, (int)code, len);
     }
 }
 
-static void handle_controller_to_display_notif(const uint8_t *buf, size_t len)
+static void handle_controller_to_display_notif(uint8_t slot, const uint8_t *buf, size_t len)
 {
+    disp_slot_t *s = &s_slots[slot];
     uint32_t variant = 0;
     const uint8_t *sub = NULL;
     size_t sub_len = 0;
@@ -352,62 +371,65 @@ static void handle_controller_to_display_notif(const uint8_t *buf, size_t len)
     if (variant == gotham_display_ControllerToDisplay_message3_tag) {
         gotham_display_Message3 m = gotham_display_Message3_init_zero;
         if (pb_decode(&is, gotham_display_Message3_fields, &m)) {
-            s_last_input.buttons = m.f1;
-            s_last_input.lx = (int16_t)m.f2;
-            s_last_input.ly = (int16_t)m.f3;
-            s_last_input.rx = (int16_t)m.f4;
-            s_last_input.ry = (int16_t)m.f5;
-            s_last_input.l2 = (uint8_t)m.f6;
-            s_last_input.r2 = (uint8_t)m.f7;
+            s->last_input.buttons = m.f1;
+            s->last_input.lx = (int16_t)m.f2;
+            s->last_input.ly = (int16_t)m.f3;
+            s->last_input.rx = (int16_t)m.f4;
+            s->last_input.ry = (int16_t)m.f5;
+            s->last_input.l2 = (uint8_t)m.f6;
+            s->last_input.r2 = (uint8_t)m.f7;
 
-            // Standard PTT: hold Assistant (bit 10) to talk, release to mute (solid white LED)
-            bool asst_now = (m.f1 & (1U << 10)) != 0;
-            bool asst_prev = (s_prev_buttons & (1U << 10)) != 0;
-            s_prev_buttons = m.f1;
-            if (s_mic_ctrl_mode == 2 && asst_now != asst_prev && s_ready) {
-                s_mic_enabled = asst_now;
-                if (s_mic_enabled) {
-                    usb_bridge_notify_mic_start();
+            // Standard PTT on P1 (slot 0) only: hold Assistant (bit 10) to talk
+            if (slot == 0) {
+                bool asst_now = (m.f1 & (1U << 10)) != 0;
+                bool asst_prev = (s->prev_buttons & (1U << 10)) != 0;
+                if (s_mic_ctrl_mode == 2 && asst_now != asst_prev && s->ready) {
+                    s->mic_enabled = asst_now;
+                    if (s->mic_enabled) {
+                        usb_bridge_notify_mic_start();
+                    }
+                    ESP_LOGI(TAG, "[slot 0] PTT Assistant %s -> Controller Mic %s",
+                             asst_now ? "PRESSED" : "RELEASED",
+                             s->mic_enabled ? "ON" : "OFF");
+                    display_rpc_send_set_microphone(0, s->mic_enabled);
                 }
-                ESP_LOGI(TAG, "PTT Assistant %s -> Controller Mic %s",
-                         asst_now ? "PRESSED" : "RELEASED",
-                         s_mic_enabled ? "ON" : "OFF");
-                display_rpc_send_set_microphone(s_mic_enabled);
             }
+            s->prev_buttons = m.f1;
 
             if (s_input_cb) {
-                s_input_cb(&s_last_input);
+                s_input_cb(slot, &s->last_input);
             } else {
-                ESP_LOGI(TAG, "Input: btn=0x%05lx L=(%d,%d) R=(%d,%d) trig=(%u,%u)",
-                         (unsigned long)s_last_input.buttons,
-                         s_last_input.lx, s_last_input.ly,
-                         s_last_input.rx, s_last_input.ry,
-                         s_last_input.l2, s_last_input.r2);
+                ESP_LOGI(TAG, "[slot %u] Input: btn=0x%05lx L=(%d,%d) R=(%d,%d) trig=(%u,%u)",
+                         slot, (unsigned long)s->last_input.buttons,
+                         s->last_input.lx, s->last_input.ly,
+                         s->last_input.rx, s->last_input.ry,
+                         s->last_input.l2, s->last_input.r2);
             }
         }
     } else if (variant == gotham_display_ControllerToDisplay_audio_configuration_changed_tag) {
         gotham_display_AudioConfigurationChanged ac = gotham_display_AudioConfigurationChanged_init_zero;
         if (pb_decode(&is, gotham_display_AudioConfigurationChanged_fields, &ac)) {
-            s_last_input.headset_plugged = (ac.mode != 0);
-            ESP_LOGI(TAG, "Headset jack: %s (mode=%lu)",
-                     s_last_input.headset_plugged ? "PLUGGED" : "UNPLUGGED",
+            s->last_input.headset_plugged = (ac.mode != 0);
+            ESP_LOGI(TAG, "[slot %u] Headset jack: %s (mode=%lu)",
+                     slot, s->last_input.headset_plugged ? "PLUGGED" : "UNPLUGGED",
                      (unsigned long)ac.mode);
-            if (s_input_cb) s_input_cb(&s_last_input);
+            if (s_input_cb) s_input_cb(slot, &s->last_input);
         }
     } else if (variant == gotham_display_ControllerToDisplay_notification10_tag) {
         gotham_display_FloatValue fv = gotham_display_FloatValue_init_zero;
         if (pb_decode(&is, gotham_display_FloatValue_fields, &fv)) {
-            s_last_input.battery_level = fv.value;
-            ESP_LOGI(TAG, "Battery: %.0f%%", s_last_input.battery_level * 100.0f);
-            if (s_input_cb) s_input_cb(&s_last_input);
+            s->last_input.battery_level = fv.value;
+            ESP_LOGI(TAG, "[slot %u] Battery: %.0f%%", slot, s->last_input.battery_level * 100.0f);
+            if (s_input_cb) s_input_cb(slot, &s->last_input);
         }
     }
 }
 
-static void on_wire_rx(uint16_t msg_id, const uint8_t *payload, size_t len)
+static void on_wire_rx(uint8_t slot, uint16_t msg_id, const uint8_t *payload, size_t len)
 {
+    if (slot >= STADIA_MAX_SLOTS) return;
     if (msg_id != WIRE_ID_DC_RPC_CTRL && msg_id != WIRE_ID_DC_RPC_DISPLAY) {
-        ESP_LOGD(TAG, "Non-display WireHeader2 id=0x%04x, len=%zu", msg_id, len);
+        ESP_LOGD(TAG, "[slot %u] Non-display WireHeader2 id=0x%04x, len=%zu", slot, msg_id, len);
         return;
     }
 
@@ -415,7 +437,7 @@ static void on_wire_rx(uint16_t msg_id, const uint8_t *payload, size_t len)
     const uint8_t *sub = NULL;
     size_t sub_len = 0;
     if (!extract_oneof_submsg(payload, len, &rpc_tag, &sub, &sub_len)) {
-        ESP_LOGW(TAG, "RpcMessage extract failed (len=%zu)", len);
+        ESP_LOGW(TAG, "[slot %u] RpcMessage extract failed (len=%zu)", slot, len);
         return;
     }
 
@@ -429,21 +451,21 @@ static void on_wire_rx(uint16_t msg_id, const uint8_t *payload, size_t len)
         req.payload.funcs.decode = dec_bytes_cb;
         req.payload.arg = &pay_ctx;
         if (pb_decode(&is, gotham_rpc_RpcRequest_fields, &req)) {
-            handle_controller_to_display_req(req.ticket, inner, pay_ctx.len);
+            handle_controller_to_display_req(slot, req.ticket, inner, pay_ctx.len);
         }
     } else if (rpc_tag == gotham_rpc_RpcMessage_response_tag) {
         gotham_rpc_RpcResponse resp = gotham_rpc_RpcResponse_init_zero;
         resp.payload.funcs.decode = dec_bytes_cb;
         resp.payload.arg = &pay_ctx;
         if (pb_decode(&is, gotham_rpc_RpcResponse_fields, &resp)) {
-            handle_controller_to_display_resp(resp.ticket, resp.code, inner, pay_ctx.len);
+            handle_controller_to_display_resp(slot, resp.ticket, resp.code, inner, pay_ctx.len);
         }
     } else if (rpc_tag == gotham_rpc_RpcMessage_notification_tag) {
         gotham_rpc_RpcNotification notif = gotham_rpc_RpcNotification_init_zero;
         notif.payload.funcs.decode = dec_bytes_cb;
         notif.payload.arg = &pay_ctx;
         if (pb_decode(&is, gotham_rpc_RpcNotification_fields, &notif)) {
-            handle_controller_to_display_notif(inner, pay_ctx.len);
+            handle_controller_to_display_notif(slot, inner, pay_ctx.len);
         }
     }
 
@@ -453,37 +475,35 @@ static void on_wire_rx(uint16_t msg_id, const uint8_t *payload, size_t len)
 static void display_rpc_task(void *arg)
 {
     (void)arg;
-    bool was_dtls = false;
-    int64_t dtls_up_us = 0;
-    int64_t last_probe_us = 0;
-
     while (1) {
-        bool dtls = rtc_endpoint_is_dtls_connected();
         int64_t now = esp_timer_get_time();
 
-        if (!dtls) {
-            was_dtls = false;
-            s_ready = false;
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
-        }
+        for (uint8_t slot = 0; slot < STADIA_MAX_SLOTS; slot++) {
+            disp_slot_t *s = &s_slots[slot];
+            bool dtls = rtc_endpoint_is_dtls_connected_slot(slot);
 
-        if (!was_dtls) {
-            was_dtls = true;
-            dtls_up_us = now;
-            last_probe_us = 0;
-        }
+            if (!dtls) {
+                s->was_dtls = false;
+                s->ready = false;
+                continue;
+            }
 
-        // Wait for ResolveDiscovery (or 1.5s fallback after DTLS) before sending GetControllerState
-        bool can_start = session_signaling_is_discovery_resolved() || (now - dtls_up_us >= 1500000);
-        if (can_start && !s_ready && (last_probe_us == 0 || now - last_probe_us >= 1500000)) {
-            last_probe_us = now;
-            gotham_display_DisplayToController dtc = gotham_display_DisplayToController_init_zero;
-            dtc.has_get_controller_state = true;
-            dtc.get_controller_state.has_display_supports_send_log_report = true;
-            dtc.get_controller_state.display_supports_send_log_report = false;
-            ESP_LOGI(TAG, "Sending GetControllerStateRequest...");
-            send_rpc_request(&dtc, &s_get_state_ticket);
+            if (!s->was_dtls) {
+                s->was_dtls = true;
+                s->dtls_up_us = now;
+                s->last_probe_us = 0;
+            }
+
+            bool can_start = session_signaling_is_discovery_resolved(slot) || (now - s->dtls_up_us >= 1500000);
+            if (can_start && !s->ready && (s->last_probe_us == 0 || now - s->last_probe_us >= 1500000)) {
+                s->last_probe_us = now;
+                gotham_display_DisplayToController dtc = gotham_display_DisplayToController_init_zero;
+                dtc.has_get_controller_state = true;
+                dtc.get_controller_state.has_display_supports_send_log_report = true;
+                dtc.get_controller_state.display_supports_send_log_report = false;
+                ESP_LOGI(TAG, "[slot %u] Sending GetControllerStateRequest...", slot);
+                send_rpc_request(slot, &dtc, &s->get_state_ticket);
+            }
         }
 
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -492,36 +512,58 @@ static void display_rpc_task(void *arg)
 
 esp_err_t display_rpc_start(void)
 {
+    memset(s_slots, 0, sizeof(s_slots));
     rtc_endpoint_set_wire_rx_cb(on_wire_rx);
     xTaskCreatePinnedToCore(display_rpc_task, "disp_rpc", 6144, NULL, 5, NULL, 0);
     return ESP_OK;
 }
 
+bool display_rpc_is_ready_slot(uint8_t slot)
+{
+    if (slot >= STADIA_MAX_SLOTS) return false;
+    return s_slots[slot].ready;
+}
+
 bool display_rpc_is_ready(void)
 {
-    return s_ready;
+    for (int i = 0; i < STADIA_MAX_SLOTS; i++) {
+        if (s_slots[i].ready) return true;
+    }
+    return false;
+}
+
+void display_rpc_reset_slot(uint8_t slot)
+{
+    if (slot >= STADIA_MAX_SLOTS) return;
+    disp_slot_t *s = &s_slots[slot];
+    s->ready = false;
+    s->was_dtls = false;
+    s->mic_enabled = false;
+    s->prev_buttons = 0;
+    memset(&s->last_input, 0, sizeof(s->last_input));
+    ESP_LOGI(TAG, "[slot %u] Display RPC state reset", slot);
 }
 
 bool display_rpc_is_mic_active(void)
 {
-    return s_mic_enabled;
+    return s_slots[0].mic_enabled;
 }
 
 void display_rpc_set_mic_control_mode(uint8_t mode)
 {
     s_mic_ctrl_mode = (mode <= 2) ? mode : 2;
-    if (!s_ready) return;
+    disp_slot_t *s0 = &s_slots[0];
+    if (!s0->ready) return;
     if (s_mic_ctrl_mode == 0) {
-        s_mic_enabled = false;
-        display_rpc_send_set_microphone(false);
+        s0->mic_enabled = false;
+        display_rpc_send_set_microphone(0, false);
     } else if (s_mic_ctrl_mode == 1) {
-        s_mic_enabled = true;
+        s0->mic_enabled = true;
         usb_bridge_notify_mic_start();
-        display_rpc_send_set_microphone(true);
-    } else if (s_mic_enabled && ((s_last_input.buttons & (1U << 10)) == 0)) {
-        // Returning to auto-PTT while Assistant is not held -> turn controller mic off cleanly
-        s_mic_enabled = false;
-        display_rpc_send_set_microphone(false);
+        display_rpc_send_set_microphone(0, true);
+    } else if (s0->mic_enabled && ((s0->last_input.buttons & (1U << 10)) == 0)) {
+        s0->mic_enabled = false;
+        display_rpc_send_set_microphone(0, false);
     }
 }
 
@@ -530,7 +572,7 @@ void display_rpc_set_input_cb(display_rpc_input_cb_t cb)
     s_input_cb = cb;
 }
 
-esp_err_t display_rpc_send_set_audio_mode(uint32_t mode, bool f3)
+esp_err_t display_rpc_send_set_audio_mode(uint8_t slot, uint32_t mode, bool f3)
 {
     gotham_display_DisplayToController dtc = gotham_display_DisplayToController_init_zero;
     dtc.has_set_audio_mode = true;
@@ -538,25 +580,25 @@ esp_err_t display_rpc_send_set_audio_mode(uint32_t mode, bool f3)
     dtc.set_audio_mode.mode = mode;
     dtc.set_audio_mode.has_f3 = true;
     dtc.set_audio_mode.f3 = f3;
-    return send_rpc_request(&dtc, NULL);
+    return send_rpc_request(slot, &dtc, NULL);
 }
 
-esp_err_t display_rpc_send_set_microphone(bool enabled)
+esp_err_t display_rpc_send_set_microphone(uint8_t slot, bool enabled)
 {
     gotham_display_DisplayToController dtc = gotham_display_DisplayToController_init_zero;
     dtc.has_set_microphone = true;
     dtc.set_microphone.has_value = true;
     dtc.set_microphone.value = enabled;
-    return send_rpc_request(&dtc, NULL);
+    return send_rpc_request(slot, &dtc, NULL);
 }
 
-esp_err_t display_rpc_send_start_game(const char *game_key)
+esp_err_t display_rpc_send_start_game(uint8_t slot, const char *game_key)
 {
     gotham_display_DisplayToController dtc = gotham_display_DisplayToController_init_zero;
     dtc.has_start_game = true;
     dtc.start_game.value.funcs.encode = enc_str_cb;
     dtc.start_game.value.arg = (void *)(game_key ? game_key : "stadia-wave-01");
     dtc.start_game.has_number = true;
-    dtc.start_game.number = 1;
-    return send_rpc_request(&dtc, NULL);
+    dtc.start_game.number = (uint32_t)(slot + 1);
+    return send_rpc_request(slot, &dtc, NULL);
 }

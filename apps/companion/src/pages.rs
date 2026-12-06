@@ -687,6 +687,9 @@ pub fn overview(
     let adapter_present = move || model.get().adapter_mode.is_connected();
     let is_remote = move || model.get().adapter_mode.is_remote();
     let cmd_rumble = commands.clone();
+    let cmd_pulse = commands.clone();
+    let cmd_swap = commands.clone();
+    let cmd_remote_slot = commands.clone();
     let cmd_to_gamepad = commands.clone();
     let cmd_to_remote = commands.clone();
     let cmd_fw_flash = commands.clone();
@@ -811,7 +814,11 @@ pub fn overview(
                         .child(connection(
                             move || {
                                 let s = model.get();
-                                if let Some(c) = s.hardware.controllers.iter().find(|c| c.ready) {
+                                let ready_count =
+                                    s.slots.iter().filter(|slot| slot.ready).count();
+                                if ready_count >= 2 {
+                                    "Wi-Fi · 2P".into()
+                                } else if let Some(c) = s.hardware.controllers.iter().find(|c| c.ready) {
                                     if let Some(pct) = c.battery_percent {
                                         format!("Wi-Fi · {pct}%")
                                     } else {
@@ -1069,11 +1076,18 @@ pub fn overview(
                                 view()
                                     .gap_1()
                                     .child(dynamic(move || {
-                                        let kind = match model.get().adapter_mode {
-                                            wave_adapter::AdapterMode::GamepadDs4 => {
+                                        let m = model.get();
+                                        let kind = match (m.adapter_mode, m.dual_usb_active) {
+                                            (wave_adapter::AdapterMode::GamepadDs4, true) => {
+                                                "DualShock 4 ×2"
+                                            }
+                                            (wave_adapter::AdapterMode::GamepadDs4, false) => {
                                                 "DualShock 4 Controller"
                                             }
-                                            wave_adapter::AdapterMode::GamepadXInput => {
+                                            (wave_adapter::AdapterMode::GamepadXInput, true) => {
+                                                "Xbox 360 ×2"
+                                            }
+                                            (wave_adapter::AdapterMode::GamepadXInput, false) => {
                                                 "Xbox 360 Controller"
                                             }
                                             _ => "—",
@@ -1144,73 +1158,342 @@ pub fn overview(
                                 .child(heading_tr(locale, "overview.controller_title", 13.5))
                                 .child(info_hint(locale, "overview.controller_hint")),
                         )
-                        .child(dynamic(move || {
-                            let _ = locale.get();
-                            let state = model.get();
-                            let ctrl = state.hardware.controllers.into_iter().find(|c| c.ready);
-                            let Some(device) = ctrl else {
-                                return view().gap_2().child(
-                                    text(if state.adapter_mode.is_connected() {
-                                        i18n::tr(locale, "overview.waiting_wireless")
-                                    } else {
-                                        i18n::tr(locale, "overview.insert_adapter")
-                                    })
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(MUTED)),
-                                );
-                            };
-                            let batt = match device.battery_percent {
-                                Some(v) if state.charging => i18n::tfr(locale, "overview.charging", &[("pct", &v.to_string())]),
-                                Some(v) => format!("{v}%"),
-                                None => "—".into(),
-                            };
-                            let out_name = default_output.get();
-                            let out_is_stadia = out_name
-                                .as_deref()
-                                .is_some_and(|n| n.to_ascii_lowercase().contains("stadiawave"));
-                            let out_label = out_name.unwrap_or_else(|| i18n::tr(locale, "overview.no_default_output"));
-                            view()
-                                .child(compact_row(locale, "overview.battery", batt))
-                                .child(compact_row_tr(
-                                    locale,
-                                    "overview.headset_35mm",
-                                    if state.headset { "overview.inserted" } else { "overview.not_inserted" },
-                                ))
-                                .child(when(
-                                    move || state.headset,
-                                    move || {
-                                        let label = out_label.clone();
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_1()
-                                            .py_1()
+                        .child(dynamic({
+                            let cmd_pulse = cmd_pulse.clone();
+                            let cmd_swap = cmd_swap.clone();
+                            let cmd_remote_slot = cmd_remote_slot.clone();
+                            move || {
+                                let _ = locale.get();
+                                let state = model.get();
+                                let p1 = state.slots[0];
+                                let p2 = state.slots[1];
+                                let any_ready = p1.ready
+                                    || p2.ready
+                                    || state.hardware.controllers.iter().any(|c| c.ready);
+                                if !any_ready {
+                                    return view().gap_2().child(
+                                        text(if state.adapter_mode.is_connected() {
+                                            i18n::tr(locale, "overview.waiting_wireless")
+                                        } else {
+                                            i18n::tr(locale, "overview.insert_adapter")
+                                        })
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED)),
+                                    );
+                                }
+
+                                let fmt_batt = |slot: wave_adapter::SlotTelemetry, is_p1: bool| {
+                                    match slot.battery_percent {
+                                        Some(v) if is_p1 && state.charging => i18n::tfr(
+                                            locale,
+                                            "overview.charging",
+                                            &[("pct", &v.to_string())],
+                                        ),
+                                        Some(v) => format!("{v}%"),
+                                        None => "—".into(),
+                                    }
+                                };
+
+                                let out_name = default_output.get();
+                                let out_is_stadia = out_name
+                                    .as_deref()
+                                    .is_some_and(|n| n.to_ascii_lowercase().contains("stadiawave"));
+                                let out_label = out_name.unwrap_or_else(|| {
+                                    i18n::tr(locale, "overview.no_default_output")
+                                });
+
+                                let both_ready = p1.ready && p2.ready;
+                                let cmd_p1 = cmd_pulse.clone();
+                                let cmd_p2 = cmd_pulse.clone();
+                                let cmd_sw = cmd_swap.clone();
+                                let cmd_rs1 = cmd_remote_slot.clone();
+                                let cmd_rs2 = cmd_remote_slot.clone();
+
+                                let slot_pill = |tag: &'static str,
+                                                 slot_idx: u8,
+                                                 slot: wave_adapter::SlotTelemetry,
+                                                 is_p1: bool,
+                                                 cmd_btn: tokio::sync::mpsc::UnboundedSender<Command>| {
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(rgb(0xf2f7f5))
+                                        .border_1()
+                                        .border_color(rgb(0xd7e6e1))
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    text(tag)
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(MINT)),
+                                                )
+                                                .child(
+                                                    text(fmt_batt(slot, is_p1))
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(INK)),
+                                                )
+                                                .child(when(
+                                                    move || !is_p1 && slot.headset,
+                                                    move || {
+                                                        text(i18n::tr(
+                                                            locale,
+                                                            "overview.dual_p2_audio_note",
+                                                        ))
+                                                        .text_size(px(10.5))
+                                                        .text_color(rgb(MUTED))
+                                                    },
+                                                )),
+                                        )
+                                        .child(when(
+                                            move || slot.rumble_ready,
+                                            move || {
+                                                let c = cmd_btn.clone();
+                                                button()
+                                                    .on_press(move || {
+                                                        let _ = c.send(Command::PulseSlot {
+                                                            slot: slot_idx,
+                                                            count: slot_idx + 1,
+                                                        });
+                                                    })
+                                                    .child(
+                                                        text(i18n::tr(
+                                                            locale,
+                                                            "overview.dual_find_btn",
+                                                        ))
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(MINT)),
+                                                    )
+                                            },
+                                        ))
+                                };
+
+                                let mut col = view().gap_1();
+                                if both_ready {
+                                    col = col
+                                        .child(slot_pill("P1", 0, p1, true, cmd_p1))
+                                        .child(slot_pill("P2", 1, p2, false, cmd_p2))
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .pt_1()
+                                                .child(
+                                                    button()
+                                                        .on_press(move || {
+                                                            let _ = cmd_sw.send(Command::SwapSlots);
+                                                        })
+                                                        .child(
+                                                            text(i18n::tr(
+                                                                locale,
+                                                                "overview.dual_swap_btn",
+                                                            ))
+                                                            .text_size(px(11.0))
+                                                            .text_color(rgb(MINT)),
+                                                        ),
+                                                ),
+                                        );
+                                    if state.adapter_mode.is_remote() {
+                                        let active_slot = state.active_remote_slot;
+                                        col = col
                                             .child(
-                                                text(move || i18n::tr(locale, "overview.default_output"))
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .pt_1()
+                                                    .child(
+                                                        text(i18n::tr(
+                                                            locale,
+                                                            "overview.dual_remote_active",
+                                                        ))
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(MUTED)),
+                                                    )
+                                                    .child(
+                                                        view()
+                                                            .flex_row()
+                                                            .gap_1()
+                                                            .child(
+                                                                button()
+                                                                    .on_press(move || {
+                                                                        let _ = cmd_rs1.send(
+                                                                            Command::SetRemoteSlot {
+                                                                                slot: 0,
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .px_2()
+                                                                            .py_1()
+                                                                            .rounded_md()
+                                                                            .bg(rgb(
+                                                                                if active_slot == 0 {
+                                                                                    MINT
+                                                                                } else {
+                                                                                    0xedf4f2
+                                                                                },
+                                                                            ))
+                                                                            .child(
+                                                                                text("P1")
+                                                                                    .text_size(px(
+                                                                                        11.0,
+                                                                                    ))
+                                                                                    .text_color(rgb(
+                                                                                        if active_slot
+                                                                                            == 0
+                                                                                        {
+                                                                                            0xffffff
+                                                                                        } else {
+                                                                                            INK
+                                                                                        },
+                                                                                    )),
+                                                                            ),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                button()
+                                                                    .on_press(move || {
+                                                                        let _ = cmd_rs2.send(
+                                                                            Command::SetRemoteSlot {
+                                                                                slot: 1,
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .px_2()
+                                                                            .py_1()
+                                                                            .rounded_md()
+                                                                            .bg(rgb(
+                                                                                if active_slot == 1 {
+                                                                                    MINT
+                                                                                } else {
+                                                                                    0xedf4f2
+                                                                                },
+                                                                            ))
+                                                                            .child(
+                                                                                text("P2")
+                                                                                    .text_size(px(
+                                                                                        11.0,
+                                                                                    ))
+                                                                                    .text_color(rgb(
+                                                                                        if active_slot
+                                                                                            == 1
+                                                                                        {
+                                                                                            0xffffff
+                                                                                        } else {
+                                                                                            INK
+                                                                                        },
+                                                                                    )),
+                                                                            ),
+                                                                    ),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                text(i18n::tr(
+                                                    locale,
+                                                    "overview.dual_remote_hint",
+                                                ))
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(MUTED)),
+                                            );
+                                    }
+                                } else {
+                                    let active = if p1.ready { p1 } else { p2 };
+                                    col = col.child(compact_row(
+                                        locale,
+                                        "overview.battery",
+                                        fmt_batt(active, p1.ready),
+                                    ));
+                                }
+
+                                col = col
+                                    .child(compact_row_tr(
+                                        locale,
+                                        "overview.headset_35mm",
+                                        if state.headset {
+                                            "overview.inserted"
+                                        } else {
+                                            "overview.not_inserted"
+                                        },
+                                    ))
+                                    .child(when(
+                                        move || state.headset,
+                                        move || {
+                                            let label = out_label.clone();
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_1()
+                                                .py_1()
+                                                .child(
+                                                    text(move || {
+                                                        i18n::tr(locale, "overview.default_output")
+                                                    })
                                                     .text_size(px(11.0))
                                                     .text_color(rgb(MUTED)),
-                                            )
-                                            .child(
-                                                text(if out_is_stadia {
-                                                    format!("✓ {label}")
-                                                } else {
-                                                    label
+                                                )
+                                                .child(
+                                                    text(if out_is_stadia {
+                                                        format!("✓ {label}")
+                                                    } else {
+                                                        label
+                                                    })
+                                                    .text_size(px(11.0))
+                                                    .text_color(rgb(if out_is_stadia {
+                                                        MINT
+                                                    } else {
+                                                        MUTED
+                                                    })),
+                                                )
+                                        },
+                                    ))
+                                    .child(compact_row_tr(
+                                        locale,
+                                        "overview.mic",
+                                        if state.mic_on {
+                                            "overview.mic_capturing"
+                                        } else {
+                                            "overview.mic_standby"
+                                        },
+                                    ));
+
+                                if !both_ready {
+                                    col = col.child(
+                                        view().pt_1().child(
+                                            button()
+                                                .on_press(move || {
+                                                    ble_countdown.set(None);
+                                                    ble_wizard.set(true);
                                                 })
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(if out_is_stadia {
-                                                    MINT
-                                                } else {
-                                                    MUTED
-                                                })),
-                                            )
-                                    },
-                                ))
-                                .child(compact_row_tr(
-                                    locale,
-                                    "overview.mic",
-                                    if state.mic_on { "overview.mic_capturing" } else { "overview.mic_standby" },
-                                ))
+                                                .child(
+                                                    text(i18n::tr(
+                                                        locale,
+                                                        "overview.dual_add_second",
+                                                    ))
+                                                    .text_size(px(11.5))
+                                                    .text_color(rgb(MINT)),
+                                                ),
+                                        ),
+                                    );
+                                }
+
+                                col
+                            }
                         }))
                         .child(when(
                             move || {

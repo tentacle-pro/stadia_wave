@@ -8,7 +8,8 @@
 #define DS4_PID    0x09CC
 
 // Mode 1: Composite XInput + 0-EP WinUSB Control + UAC 2.0
-// (Windows usbccgp.sys splits MI_00 -> xusb22.sys, MI_01/MI_03 -> usbaudio2.sys, MI_05 -> winusb.sys)
+// Single: MI_00 -> xusb22.sys, MI_01/MI_03 -> usbaudio2.sys, MI_05 -> winusb.sys (bcdDevice 0x0115)
+// Dual:   MI_00 -> xusb22.sys (P1), MI_01/MI_03 -> usbaudio2.sys, MI_05 -> xusb22.sys (P2), MI_06 -> winusb.sys (bcdDevice 0x0116)
 #define XINPUT_VID 0x1209
 #define XINPUT_PID 0x57A1
 
@@ -17,6 +18,7 @@
 #define REMOTE_PID 0x57A2
 
 static volatile usb_gamepad_mode_t s_gamepad_mode = USB_GAMEPAD_MODE_DS4;
+static volatile bool s_dual_mode = false;
 
 void usb_descriptors_set_mode(usb_gamepad_mode_t mode)
 {
@@ -26,6 +28,16 @@ void usb_descriptors_set_mode(usb_gamepad_mode_t mode)
 usb_gamepad_mode_t usb_descriptors_get_mode(void)
 {
     return s_gamepad_mode;
+}
+
+void usb_descriptors_set_dual(bool dual)
+{
+    s_dual_mode = dual;
+}
+
+bool usb_descriptors_is_dual(void)
+{
+    return s_dual_mode;
 }
 
 //--------------------------------------------------------------------+
@@ -48,6 +60,23 @@ static tusb_desc_device_t const desc_device_ds4 = {
     .bNumConfigurations = 0x01
 };
 
+static tusb_desc_device_t const desc_device_ds4_dual = {
+    .bLength            = sizeof(tusb_desc_device_t),
+    .bDescriptorType    = TUSB_DESC_DEVICE,
+    .bcdUSB             = 0x0200,
+    .bDeviceClass       = TUSB_CLASS_MISC,
+    .bDeviceSubClass    = MISC_SUBCLASS_COMMON,
+    .bDeviceProtocol    = MISC_PROTOCOL_IAD,
+    .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
+    .idVendor           = DS4_VID,
+    .idProduct          = DS4_PID,
+    .bcdDevice          = 0x0101,
+    .iManufacturer      = 0x01,
+    .iProduct           = 0x02,
+    .iSerialNumber      = 0x03,
+    .bNumConfigurations = 0x01
+};
+
 static tusb_desc_device_t const desc_device_xinput = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
@@ -59,6 +88,23 @@ static tusb_desc_device_t const desc_device_xinput = {
     .idVendor           = XINPUT_VID,
     .idProduct          = XINPUT_PID,
     .bcdDevice          = 0x0115,
+    .iManufacturer      = 0x01,
+    .iProduct           = 0x02,
+    .iSerialNumber      = 0x03,
+    .bNumConfigurations = 0x01
+};
+
+static tusb_desc_device_t const desc_device_xinput_dual = {
+    .bLength            = sizeof(tusb_desc_device_t),
+    .bDescriptorType    = TUSB_DESC_DEVICE,
+    .bcdUSB             = 0x0200,
+    .bDeviceClass       = TUSB_CLASS_MISC,
+    .bDeviceSubClass    = MISC_SUBCLASS_COMMON,
+    .bDeviceProtocol    = MISC_PROTOCOL_IAD,
+    .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
+    .idVendor           = XINPUT_VID,
+    .idProduct          = XINPUT_PID,
+    .bcdDevice          = 0x0116,
     .iManufacturer      = 0x01,
     .iProduct           = 0x02,
     .iSerialNumber      = 0x03,
@@ -85,12 +131,14 @@ static tusb_desc_device_t const desc_device_remote = {
 uint8_t const *tud_descriptor_device_cb(void)
 {
     if (s_gamepad_mode == USB_GAMEPAD_MODE_XINPUT) {
-        return (uint8_t const *)&desc_device_xinput;
+        return s_dual_mode ? (uint8_t const *)&desc_device_xinput_dual
+                           : (uint8_t const *)&desc_device_xinput;
     }
     if (s_gamepad_mode == USB_GAMEPAD_MODE_REMOTE) {
         return (uint8_t const *)&desc_device_remote;
     }
-    return (uint8_t const *)&desc_device_ds4;
+    return s_dual_mode ? (uint8_t const *)&desc_device_ds4_dual
+                       : (uint8_t const *)&desc_device_ds4;
 }
 
 //--------------------------------------------------------------------+
@@ -172,7 +220,7 @@ static uint8_t const desc_hid_report[] = {
     0x95, 0x30,        //   Report Count (48)
     0xB1, 0x02,        //   Feature (Data,Var,Abs)
 
-    // Feature Report 0xF0 (StadiaWave Companion Control: switch to Remote mode)
+    // Feature Report 0xF0 (StadiaWave Companion Control)
     0x85, 0xF0,        //   Report ID (0xF0)
     0x09, 0xF0,        //   Usage (0xF0)
     0x95, 0x3F,        //   Report Count (63)
@@ -182,7 +230,6 @@ static uint8_t const desc_hid_report[] = {
 
 //--------------------------------------------------------------------+
 // StadiaWave Remote Vendor HID Report Descriptor (Usage Page 0xFF00)
-// Not recognized as a gamepad by OS/browsers; exclusively for Companion
 //--------------------------------------------------------------------+
 static uint8_t const desc_hid_report_remote[] = {
     0x06, 0x00, 0xFF,  // Usage Page (Vendor Defined 0xFF00)
@@ -212,9 +259,6 @@ static uint8_t const desc_hid_report_remote[] = {
     0xC0               // End Collection
 };
 
-// Stage-2_PoC-2: Separate HID Interface (Instance 1, EP 0x84) for Standard Keyboard + Mouse.
-// Kept isolated from Interface 0 (Vendor 0xFF00) so macOS TCC never taints the Vendor device
-// with Keyboard Input Monitoring restrictions (0xE00002E2).
 static uint8_t const desc_hid_report_remote_kbm[] = {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(0x02)),
     TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(0x03))
@@ -225,25 +269,30 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
     if (s_gamepad_mode == USB_GAMEPAD_MODE_REMOTE) {
         return (instance == 1) ? desc_hid_report_remote_kbm : desc_hid_report_remote;
     }
+    // Both P1 (instance 0) and P2 (instance 1) use the DS4 report descriptor in DS4 mode
     return desc_hid_report;
 }
 
 //--------------------------------------------------------------------+
-// Configuration Descriptor (UAC 2.0 Stereo Spk + Mono Mic + DS4 HID)
+// Configuration Descriptors (Single & Dual Gamepad + 1x UAC 2.0 P1 Audio)
 //--------------------------------------------------------------------+
 // Endpoint Budget on ESP32-S3 (Limit: EP0 + 6 EPs, max 5 IN EPs):
-//   EP0: Control (1 IN, 1 OUT)
-//   0x01: DS4 HID OUT (Rumble / LED)
-//   0x81: DS4 HID IN  (Buttons / Sticks)
-//   0x02: UAC Speaker OUT
-//   0x82: UAC Microphone IN
-//   0x83: UAC Speaker Feedback IN
-// Total active IN = 4 (<= 5), Total active OUT = 3.
+//   EP0:  Control (1 IN, 1 OUT)
+//   0x01: P1 Gamepad OUT (Rumble / LED)
+//   0x81: P1 Gamepad IN  (Buttons / Sticks)
+//   0x02: UAC Speaker OUT (P1)
+//   0x82: UAC Microphone IN (P1)
+//   0x83: UAC Speaker Feedback IN (P1)
+//   0x04: P2 Gamepad OUT (Dual mode only)
+//   0x84: P2 Gamepad IN (Dual mode) / Remote KBM IN (Remote mode)
+// Total active IN = 5 (<= 5 exact fit!), Total active OUT = 4.
 #define EPNUM_HID_OUT         0x01
 #define EPNUM_HID_IN          0x81
 #define EPNUM_AUDIO_OUT       0x02
 #define EPNUM_AUDIO_IN        0x82
 #define EPNUM_AUDIO_FB        0x83
+#define EPNUM_HID2_OUT        0x04
+#define EPNUM_HID2_IN         0x84
 #define EPNUM_REMOTE_KBM_IN   0x84
 
 #define TUD_AUDIO_SPK_FUNC_DESCRIPTOR(_itfnum, _stridx, _epout, _epfb) \
@@ -290,14 +339,16 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 #define TUD_WINUSB_CTRL_DESCRIPTOR(_itfnum, _stridx) \
     9, TUSB_DESC_INTERFACE, _itfnum, 0x00, 0x00, 0xFF, 0x57, 0x01, _stridx
 
-#define CONFIG_TOTAL_LEN_DS4    (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
-#define CONFIG_TOTAL_LEN_XINPUT (TUD_CONFIG_DESC_LEN + TUD_XINPUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_WINUSB_CTRL_DESC_LEN)
-#define CONFIG_TOTAL_LEN_REMOTE (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_HID_DESC_LEN)
+#define CONFIG_TOTAL_LEN_DS4          (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
+#define CONFIG_TOTAL_LEN_DS4_DUAL     (CONFIG_TOTAL_LEN_DS4 + TUD_HID_INOUT_DESC_LEN)
+#define CONFIG_TOTAL_LEN_XINPUT       (TUD_CONFIG_DESC_LEN + TUD_XINPUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_WINUSB_CTRL_DESC_LEN)
+#define CONFIG_TOTAL_LEN_XINPUT_DUAL  (CONFIG_TOTAL_LEN_XINPUT + TUD_XINPUT_DESC_LEN)
+#define CONFIG_TOTAL_LEN_REMOTE       (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_HID_DESC_LEN)
 
 static uint8_t const desc_configuration_ds4[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN_DS4, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
 
-    // DS4 HID Interface (0)
+    // DS4 HID Interface (0) - P1
     TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_HID, 7, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report),
                              EPNUM_HID_OUT, EPNUM_HID_IN, CFG_TUD_HID_EP_BUFSIZE, 5),
 
@@ -307,13 +358,31 @@ static uint8_t const desc_configuration_ds4[] = {
     // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
 };
-
 _Static_assert(sizeof(desc_configuration_ds4) == CONFIG_TOTAL_LEN_DS4, "DS4 config desc length mismatch");
+
+static uint8_t const desc_configuration_ds4_dual[] = {
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_DS4_DUAL, 0, CONFIG_TOTAL_LEN_DS4_DUAL, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
+
+    // DS4 HID Interface (0) - P1
+    TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_HID, 7, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report),
+                             EPNUM_HID_OUT, EPNUM_HID_IN, CFG_TUD_HID_EP_BUFSIZE, 5),
+
+    // UAC 2.0 Function 1: StadiaWave Headphone (Interfaces 1, 2)
+    TUD_AUDIO_SPK_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_SPK_CONTROL, 5, EPNUM_AUDIO_OUT, EPNUM_AUDIO_FB),
+
+    // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
+    TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
+
+    // DS4 HID Interface (5) - P2
+    TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_HID_P2, 11, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report),
+                             EPNUM_HID2_OUT, EPNUM_HID2_IN, CFG_TUD_HID_EP_BUFSIZE, 5),
+};
+_Static_assert(sizeof(desc_configuration_ds4_dual) == CONFIG_TOTAL_LEN_DS4_DUAL, "Dual DS4 config desc length mismatch");
 
 static uint8_t const desc_configuration_xinput[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_XINPUT, 0, CONFIG_TOTAL_LEN_XINPUT, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
 
-    // Xbox 360 XInput Interface (0)
+    // Xbox 360 XInput Interface (0) - P1
     TUD_XINPUT_DESCRIPTOR(ITF_NUM_GAMEPAD, 7, EPNUM_HID_IN, EPNUM_HID_OUT),
 
     // UAC 2.0 Function 1: StadiaWave Headphone (Interfaces 1, 2)
@@ -322,11 +391,30 @@ static uint8_t const desc_configuration_xinput[] = {
     // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
 
-    // WinUSB 0-EP Control Interface (5) for Companion XInput telemetry & Remote switch
+    // WinUSB 0-EP Control Interface (5)
     TUD_WINUSB_CTRL_DESCRIPTOR(ITF_NUM_XINPUT_WINUSB, 10),
 };
-
 _Static_assert(sizeof(desc_configuration_xinput) == CONFIG_TOTAL_LEN_XINPUT, "XInput config desc length mismatch");
+
+static uint8_t const desc_configuration_xinput_dual[] = {
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_XINPUT_DUAL, 0, CONFIG_TOTAL_LEN_XINPUT_DUAL, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
+
+    // Xbox 360 XInput Interface (0) - P1
+    TUD_XINPUT_DESCRIPTOR(ITF_NUM_GAMEPAD, 7, EPNUM_HID_IN, EPNUM_HID_OUT),
+
+    // UAC 2.0 Function 1: StadiaWave Headphone (Interfaces 1, 2)
+    TUD_AUDIO_SPK_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_SPK_CONTROL, 5, EPNUM_AUDIO_OUT, EPNUM_AUDIO_FB),
+
+    // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
+    TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
+
+    // Xbox 360 XInput Interface (5) - P2
+    TUD_XINPUT_DESCRIPTOR(ITF_NUM_XINPUT_P2, 11, EPNUM_HID2_IN, EPNUM_HID2_OUT),
+
+    // WinUSB 0-EP Control Interface (6)
+    TUD_WINUSB_CTRL_DESCRIPTOR(ITF_NUM_XINPUT_DUAL_WINUSB, 10),
+};
+_Static_assert(sizeof(desc_configuration_xinput_dual) == CONFIG_TOTAL_LEN_XINPUT_DUAL, "Dual XInput config desc length mismatch");
 
 static uint8_t const desc_configuration_remote[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_REMOTE, 0, CONFIG_TOTAL_LEN_REMOTE, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
@@ -341,23 +429,22 @@ static uint8_t const desc_configuration_remote[] = {
     // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
 
-    // Standard HID Keyboard + Mouse Interface (5, EP 0x84 IN-only) for zero-permission OS input
+    // Standard HID Keyboard + Mouse Interface (5, EP 0x84 IN-only)
     TUD_HID_DESCRIPTOR(ITF_NUM_REMOTE_KBM, 9, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report_remote_kbm),
                        EPNUM_REMOTE_KBM_IN, 16, 5),
 };
-
 _Static_assert(sizeof(desc_configuration_remote) == CONFIG_TOTAL_LEN_REMOTE, "Remote config desc length mismatch");
 
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
 {
     (void)index;
     if (s_gamepad_mode == USB_GAMEPAD_MODE_XINPUT) {
-        return desc_configuration_xinput;
+        return s_dual_mode ? desc_configuration_xinput_dual : desc_configuration_xinput;
     }
     if (s_gamepad_mode == USB_GAMEPAD_MODE_REMOTE) {
         return desc_configuration_remote;
     }
-    return desc_configuration_ds4;
+    return s_dual_mode ? desc_configuration_ds4_dual : desc_configuration_ds4;
 }
 
 //--------------------------------------------------------------------+
@@ -371,10 +458,11 @@ static char const *string_desc_arr[] = {
     "StadiaWave Audio",               // 4: UAC Control
     "StadiaWave Headphone",           // 5: UAC Speaker
     "StadiaWave Mic",                 // 6: UAC Mic
-    "StadiaWave Gamepad",             // 7: DS4 / XInput
+    "StadiaWave Gamepad",             // 7: P1 DS4 / XInput
     "StadiaWave Remote",              // 8: Companion Remote HID
     "StadiaWave Input",               // 9: Hardware Keyboard + Mouse HID
-    "StadiaWave Control",             // 10: XInput WinUSB Control Interface (MI_05)
+    "StadiaWave Control",             // 10: XInput WinUSB Control Interface
+    "StadiaWave Gamepad P2",          // 11: P2 DS4 / XInput
 };
 
 static uint16_t _desc_str[32];
@@ -385,9 +473,7 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
     uint8_t chr_count;
 
     if (index == 0xEE) {
-        // Microsoft OS 1.0 String Descriptor probe — uniquely sent by Windows hosts
         if (s_gamepad_mode == USB_GAMEPAD_MODE_XINPUT) {
-            // Return "MSFT100" + vendor code 0x01 so Windows fetches XUSB10 Extended Compat ID
             static uint16_t const ms_os_str_desc[] = {
                 (uint16_t)((TUSB_DESC_STRING << 8) | 18),
                 'M', 'S', 'F', 'T', '1', '0', '0',

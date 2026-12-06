@@ -115,7 +115,7 @@ static void send_http_response(mbedtls_ssl_context *ssl, int status, const char 
     }
 }
 
-static void handle_http_requests(mbedtls_ssl_context *ssl, const char *sni)
+static void handle_http_requests(mbedtls_ssl_context *ssl, const char *sni, uint32_t peer_ip)
 {
     const size_t req_buf_sz = 16384;
     const size_t resp_buf_sz = 2048;
@@ -231,21 +231,41 @@ static void handle_http_requests(mbedtls_ssl_context *ssl, const char *sni)
                                                     resp_buf, resp_buf_sz, &resp_len);
             send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
         } else if (strncmp(path, "/v1:RegisterController", 22) == 0) {
-            session_signaling_handle_register(body_ptr, (size_t)content_len,
-                                              resp_buf, resp_buf_sz, &resp_len);
-            send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
+            int slot = session_signaling_resolve_slot(peer_ip);
+            if (slot < 0) {
+                send_http_response(ssl, 503, "Service Unavailable", "text/plain", NULL, 0, true);
+            } else {
+                session_signaling_handle_register((uint8_t)slot, body_ptr, (size_t)content_len,
+                                                  resp_buf, resp_buf_sz, &resp_len);
+                send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
+            }
         } else if (strncmp(path, "/v1:DiscoverDisplay", 19) == 0) {
-            session_signaling_handle_discover(body_ptr, (size_t)content_len,
-                                              resp_buf, resp_buf_sz, &resp_len);
-            send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
+            int slot = session_signaling_resolve_slot(peer_ip);
+            if (slot < 0) {
+                send_http_response(ssl, 503, "Service Unavailable", "text/plain", NULL, 0, true);
+            } else {
+                session_signaling_handle_discover((uint8_t)slot, body_ptr, (size_t)content_len,
+                                                  resp_buf, resp_buf_sz, &resp_len);
+                send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
+            }
         } else if (strncmp(path, "/gmsg", 5) == 0 || strncmp(sni, "cloudcast-gmsg", 14) == 0) {
-            session_signaling_handle_gmsg(body_ptr, (size_t)content_len,
-                                          resp_buf, resp_buf_sz, &resp_len, 10000);
-            send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
+            int slot = session_signaling_resolve_slot(peer_ip);
+            if (slot < 0) {
+                send_http_response(ssl, 503, "Service Unavailable", "text/plain", NULL, 0, true);
+            } else {
+                session_signaling_handle_gmsg((uint8_t)slot, body_ptr, (size_t)content_len,
+                                              resp_buf, resp_buf_sz, &resp_len, 10000);
+                send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
+            }
         } else if (strncmp(path, "/v1:ResolveDiscovery", 20) == 0) {
-            session_signaling_handle_resolve(body_ptr, (size_t)content_len,
-                                             resp_buf, resp_buf_sz, &resp_len);
-            send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
+            int slot = session_signaling_resolve_slot(peer_ip);
+            if (slot < 0) {
+                send_http_response(ssl, 503, "Service Unavailable", "text/plain", NULL, 0, true);
+            } else {
+                session_signaling_handle_resolve((uint8_t)slot, body_ptr, (size_t)content_len,
+                                                 resp_buf, resp_buf_sz, &resp_len);
+                send_http_response(ssl, 200, "OK", "application/x-protobuf", resp_buf, resp_len, false);
+            }
         } else {
             send_http_response(ssl, 200, "OK", "application/x-protobuf", NULL, 0, false);
         }
@@ -282,8 +302,15 @@ static void https_conn_task(void *arg)
         }
     }
 
+    uint32_t peer_ip = 0;
+    struct sockaddr_in peer_addr;
+    socklen_t peer_len = sizeof(peer_addr);
+    if (getpeername(client_fd, (struct sockaddr *)&peer_addr, &peer_len) == 0) {
+        peer_ip = peer_addr.sin_addr.s_addr;
+    }
+
     if (ret == 0) {
-        handle_http_requests(&ssl, sni_ctx.sni);
+        handle_http_requests(&ssl, sni_ctx.sni, peer_ip);
         mbedtls_ssl_close_notify(&ssl);
     }
 
