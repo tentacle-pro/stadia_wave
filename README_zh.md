@@ -11,6 +11,14 @@
 [![Desktop](https://img.shields.io/badge/Companion-Rust%201.97%20%7C%20NSH%200.6-orange.svg)](docs/stage-2/plan.md)
 [![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2010%2F11%20%7C%20Linux-lightgrey.svg)](#三态全景架构)
 
+<p>
+  <a href="https://github.com/tentacle-pro/stadia_wave/releases/latest"><strong>⬇️ 下载 Wave Companion 桌面端（最新版）</strong></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://tentacle-pro.github.io/stadia_wave/"><strong>⚡ ESP32-S3 在线刷机页（固件）</strong></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://github.com/tentacle-pro/stadia_wave/releases"><strong>📦 所有历史版本</strong></a>
+</p>
+
 </div>
 
 ![StadiaWave 封面概念图](docs/assets/hero-banner.webp)
@@ -152,7 +160,8 @@ flowchart LR
 
 ### 路线 B：启用 Companion 桌面端、语音 Vibe Coding 与刷机向导（Stage 2 + 2.5）
 
-需要 **Rust 1.97**（仓库根目录已通过 `rust-toolchain.toml` 自动锁定版本）。
+- **直接下载安装包（推荐）**：前往 [**Wave Companion 最新版发布页**](https://github.com/tentacle-pro/stadia_wave/releases/latest) 获取 macOS / Windows 安装包。
+- **或从源码编译运行**：需要 **Rust 1.97**（仓库根目录已通过 `rust-toolchain.toml` 自动锁定版本）。
 
 - **macOS 开发运行（签名 `.app` 包，避免反复授予辅助功能权限）**：
   ```bash

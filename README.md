@@ -11,6 +11,14 @@
 [![Desktop](https://img.shields.io/badge/Companion-Rust%201.97%20%7C%20NSH%200.6-orange.svg)](docs/stage-2/plan.md)
 [![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2010%2F11%20%7C%20Linux-lightgrey.svg)](#three-mode-architecture)
 
+<p>
+  <a href="https://github.com/tentacle-pro/stadia_wave/releases/latest"><strong>⬇️ Download Wave Companion (Latest App)</strong></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://tentacle-pro.github.io/stadia_wave/"><strong>⚡ ESP32-S3 Web Flasher (Firmware)</strong></a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://github.com/tentacle-pro/stadia_wave/releases"><strong>📦 All Releases</strong></a>
+</p>
+
 </div>
 
 ![StadiaWave Hero Banner](docs/assets/hero-banner.webp)
@@ -152,7 +160,8 @@ Already flashed your Stadia Controller to Google's official Bluetooth mode and w
 
 ### Path B: Desktop Companion, Voice Vibe Coding & Firmware Flasher (Stage 2 + 2.5)
 
-Requires **Rust 1.97** (automatically picked up via `rust-toolchain.toml`), plus the **Xcode / Command Line Tools macOS SDK with `libclang`** (`xcode-select --install`) because `cpal` → `coreaudio-sys` generates CoreAudio bindings with bindgen. Both macOS scripts below self-check the toolchain, the SDK and the signing identity first, and stop with an actionable message instead of a `coreaudio-sys` build-script panic.
+- **Download prebuilt app (Recommended)**: Grab the latest macOS / Windows installer from [**Wave Companion Latest Release**](https://github.com/tentacle-pro/stadia_wave/releases/latest).
+- **Or build from source**: Requires **Rust 1.97** (automatically picked up via `rust-toolchain.toml`), plus the **Xcode / Command Line Tools macOS SDK with `libclang`** (`xcode-select --install`) because `cpal` → `coreaudio-sys` generates CoreAudio bindings with bindgen. Both macOS scripts below self-check the toolchain, the SDK and the signing identity first, and stop with an actionable message instead of a `coreaudio-sys` build-script panic.
 
 - **Run on macOS (signed `.app` bundle for persistent Accessibility permissions)**:
   ```bash

@@ -71,8 +71,8 @@ if [ "$DRY_RUN" -eq 0 ]; then
     exit 1
   fi
 
-  if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-    echo "Error: tag '${TAG}' already exists." >&2
+  if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || [ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+    echo "Error: tag '${TAG}' already exists locally or on origin." >&2
     exit 1
   fi
 
@@ -369,7 +369,8 @@ PY
   gh release create "$TAG" "${RELEASE_FILES[@]}" \
     --target "$(git rev-parse HEAD)" \
     --title "Wave Companion ${TAG}" \
-    --notes-file "$NOTES_FILE"
+    --notes-file "$NOTES_FILE" \
+    --latest
 
   echo "Done! Wave Companion ${TAG} published directly from local machine."
 else
@@ -460,8 +461,8 @@ PY
     "$STAGE_DIR/manifest.json" \
     --target "$(git rev-parse HEAD)" \
     --title "Firmware v${VERSION}" \
-    --notes-file "$NOTES_FILE"
+    --notes-file "$NOTES_FILE" \
+    --latest=false
 
-  git push origin "$TAG"
   echo "Done! Firmware ${TAG} published; GitHub Actions is deploying the Web Flasher page."
 fi
