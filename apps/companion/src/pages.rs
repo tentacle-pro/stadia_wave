@@ -3053,7 +3053,6 @@ fn remote_provider_card(
         )
 }
 
-#[cfg(target_os = "macos")]
 fn obsidian_section(locale: Signal<Locale>) -> impl IntoElement {
     let cfg = crate::obsidian::load_config();
     let enabled = signal(cfg.enabled);
@@ -3297,6 +3296,7 @@ fn obsidian_section(locale: Signal<Locale>) -> impl IntoElement {
         )
 }
 
+#[cfg(target_os = "macos")]
 fn voxtmini_section(
     locale: Signal<Locale>,
     provider: Signal<String>,

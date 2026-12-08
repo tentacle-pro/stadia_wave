@@ -18,7 +18,6 @@ mod obsidian;
 mod orchestrator;
 mod pages;
 mod statistics;
-#[cfg(target_os = "macos")]
 mod voxtmini;
 
 use base64::Engine;
