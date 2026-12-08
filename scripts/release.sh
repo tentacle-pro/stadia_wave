@@ -394,8 +394,10 @@ PY
   (
     cd esp32s3/stage-1_firmware
     if [ -f ../prepare_runtime.sh ]; then
+      set +u
       # shellcheck disable=SC1091
       source ../prepare_runtime.sh >/dev/null
+      set -u
     fi
     WAVE_FIRMWARE_VERSION="$VERSION" idf.py build
   )
