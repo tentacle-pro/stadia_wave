@@ -5,7 +5,7 @@ use crate::{
     network::{Command, ViewState},
 };
 use base64::Engine;
-use nsh_base::{button, dialog, tooltip};
+use nsh_base::{SelectEntry, SelectItem, button, dialog, select, tooltip};
 use nsh_core::element::{ImageSrc, Painter, canvas, image, input};
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
@@ -640,6 +640,21 @@ fn connection(
         )
 }
 
+fn input_device_options(selected: &str) -> Vec<String> {
+    let mut names = wave_adapter::audio::list_input_device_names();
+    if !names
+        .iter()
+        .any(|n| n.to_ascii_lowercase().contains("stadiawave"))
+    {
+        names.insert(0, crate::voxtmini::DEFAULT_MIC_QUERY.to_owned());
+    }
+    let trimmed = selected.trim();
+    if !trimmed.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(trimmed)) {
+        names.push(trimmed.to_owned());
+    }
+    names
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn overview(
     locale: Signal<Locale>,
@@ -654,6 +669,8 @@ pub fn overview(
 ) -> impl IntoElement {
     let stats = signal(crate::statistics::read());
     let default_output = signal(wave_adapter::audio::default_output_device_name());
+    let selected_mic = signal(crate::voxtmini::selected_mic());
+    let input_devices = signal(input_device_options(&selected_mic.get()));
     let ble_wizard = signal(false);
     let ble_countdown = signal(Option::<u8>::None);
     let adapter_update_open = signal(false);
@@ -675,6 +692,10 @@ pub fn overview(
         if next_out != default_output.get() {
             default_output.set(next_out);
         }
+        let next_inputs = input_device_options(&selected_mic.get());
+        if next_inputs != input_devices.get() {
+            input_devices.set(next_inputs);
+        }
     });
     let controller_ready = move || {
         model
@@ -690,6 +711,7 @@ pub fn overview(
     let cmd_pulse = commands.clone();
     let cmd_swap = commands.clone();
     let cmd_remote_slot = commands.clone();
+    let cmd_tandem = commands.clone();
     let cmd_to_gamepad = commands.clone();
     let cmd_to_remote = commands.clone();
     let cmd_fw_flash = commands.clone();
@@ -832,18 +854,27 @@ pub fn overview(
                             },
                             controller_ready,
                         ))
-                        .child(
-                            button()
-                                .on_press(move || {
-                                    ble_countdown.set(None);
-                                    ble_wizard.set(true);
-                                })
-                                .child(
-                                    text(move || i18n::tr(locale, "overview.new_controller_pair"))
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(MINT)),
-                                ),
-                        ),
+                        .child(dynamic(move || {
+                            let s = model.get();
+                            if s.slots[0].ready && s.slots[1].ready {
+                                text(i18n::tr(locale, "overview.max_two_controllers"))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MUTED))
+                                    .into_element()
+                            } else {
+                                button()
+                                    .on_press(move || {
+                                        ble_countdown.set(None);
+                                        ble_wizard.set(true);
+                                    })
+                                    .child(
+                                        text(move || i18n::tr(locale, "overview.new_controller_pair"))
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(MINT)),
+                                    )
+                                    .into_element()
+                            }
+                        })),
                 )
                 .child(controller(110.0)),
         )
@@ -1077,17 +1108,23 @@ pub fn overview(
                                     .gap_1()
                                     .child(dynamic(move || {
                                         let m = model.get();
-                                        let kind = match (m.adapter_mode, m.dual_usb_active) {
-                                            (wave_adapter::AdapterMode::GamepadDs4, true) => {
+                                        let kind = match (m.adapter_mode, m.tandem_mode, m.dual_usb_active) {
+                                            (wave_adapter::AdapterMode::GamepadDs4, true, _) => {
+                                                "DualShock 4 (Tandem)"
+                                            }
+                                            (wave_adapter::AdapterMode::GamepadDs4, false, true) => {
                                                 "DualShock 4 ×2"
                                             }
-                                            (wave_adapter::AdapterMode::GamepadDs4, false) => {
+                                            (wave_adapter::AdapterMode::GamepadDs4, false, false) => {
                                                 "DualShock 4 Controller"
                                             }
-                                            (wave_adapter::AdapterMode::GamepadXInput, true) => {
+                                            (wave_adapter::AdapterMode::GamepadXInput, true, _) => {
+                                                "Xbox 360 (Tandem)"
+                                            }
+                                            (wave_adapter::AdapterMode::GamepadXInput, false, true) => {
                                                 "Xbox 360 ×2"
                                             }
-                                            (wave_adapter::AdapterMode::GamepadXInput, false) => {
+                                            (wave_adapter::AdapterMode::GamepadXInput, false, false) => {
                                                 "Xbox 360 Controller"
                                             }
                                             _ => "—",
@@ -1128,7 +1165,105 @@ pub fn overview(
                         .child(when(is_remote, move || {
                             view()
                                 .gap_1()
-                                .child(compact_row(locale, "overview.mic", "StadiaWave Mic".into()))
+                                .child(
+                                    view()
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .py_1()
+                                                .child(
+                                                    text(move || i18n::tr(locale, "overview.mic"))
+                                                        .text_size(px(12.0))
+                                                        .text_color(rgb(MUTED)),
+                                                )
+                                                .child(
+                                                    select()
+                                                        .items(move || {
+                                                            input_devices
+                                                                .get()
+                                                                .into_iter()
+                                                                .map(|name| {
+                                                                    SelectItem::new(
+                                                                        name.clone(),
+                                                                        name,
+                                                                    )
+                                                                })
+                                                                .collect::<Vec<_>>()
+                                                        })
+                                                        .value(move || {
+                                                            Some(SharedString::from(
+                                                                selected_mic.get(),
+                                                            ))
+                                                        })
+                                                        .on_change(
+                                                            move |next: &Option<SharedString>| {
+                                                                if let Some(name) = next {
+                                                                    let val = name.to_string();
+                                                                    selected_mic.set(val.clone());
+                                                                    crate::voxtmini::set_selected_mic(
+                                                                        &val,
+                                                                    );
+                                                                }
+                                                            },
+                                                        )
+                                                        .accessibility_label(move || {
+                                                            Some(SharedString::from(i18n::tr(
+                                                                locale,
+                                                                "overview.mic",
+                                                            )))
+                                                        })
+                                                        .offset(px(4.0))
+                                                        .popup_style(|s| {
+                                                            s.p_1()
+                                                                .min_w(px(180.0))
+                                                                .max_w(px(260.0))
+                                                                .rounded_lg()
+                                                                .border_1()
+                                                                .border_color(rgb(0xd7e6e1))
+                                                                .bg(rgb(0xffffff))
+                                                                .shadow_md()
+                                                        })
+                                                        .item_class(
+                                                            "rounded-md hover:bg-[#edf4f2] focus:bg-[#edf4f2] selected:font-medium",
+                                                        )
+                                                        .render_item(|item: &SelectEntry| {
+                                                            view().px_2().py_1().child(
+                                                                text(item.title.clone())
+                                                                    .text_size(px(12.0))
+                                                                    .text_color(rgb(INK)),
+                                                            )
+                                                        })
+                                                        .trigger(
+                                                            view()
+                                                                .h(px(24.0))
+                                                                .px_2()
+                                                                .max_w(px(185.0))
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .rounded_md()
+                                                                .border_1()
+                                                                .border_color(rgb(0xd7e6e1))
+                                                                .bg(rgb(0xffffff))
+                                                                .child(
+                                                                    text(move || selected_mic.get())
+                                                                        .text_size(px(12.0))
+                                                                        .text_color(rgb(INK))
+                                                                        .truncate(),
+                                                                )
+                                                                .child(
+                                                                    text("▾")
+                                                                        .text_size(px(10.0))
+                                                                        .text_color(rgb(MUTED)),
+                                                                ),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(rule()),
+                                )
                                 .child(compact_row(locale, "overview.headphone", "StadiaWave Headphone".into()))
                                 .child(
                                     view().pt_1().child(
@@ -1162,6 +1297,7 @@ pub fn overview(
                             let cmd_pulse = cmd_pulse.clone();
                             let cmd_swap = cmd_swap.clone();
                             let cmd_remote_slot = cmd_remote_slot.clone();
+                            let cmd_tandem = cmd_tandem.clone();
                             move || {
                                 let _ = locale.get();
                                 let state = model.get();
@@ -1208,6 +1344,7 @@ pub fn overview(
                                 let cmd_sw = cmd_swap.clone();
                                 let cmd_rs1 = cmd_remote_slot.clone();
                                 let cmd_rs2 = cmd_remote_slot.clone();
+                                let cmd_td = cmd_tandem.clone();
 
                                 let slot_pill = |tag: &'static str,
                                                  slot_idx: u8,
@@ -1278,9 +1415,78 @@ pub fn overview(
 
                                 let mut col = view().gap_1();
                                 if both_ready {
+                                    let tandem_on = state.tandem_mode;
                                     col = col
                                         .child(slot_pill("P1", 0, p1, true, cmd_p1))
                                         .child(slot_pill("P2", 1, p2, false, cmd_p2))
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .pt_1()
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            text(i18n::tr(
+                                                                locale,
+                                                                "overview.tandem_label",
+                                                            ))
+                                                            .text_size(px(11.5))
+                                                            .text_color(rgb(MUTED)),
+                                                        )
+                                                        .child(info_hint(
+                                                            locale,
+                                                            "overview.tandem_hint",
+                                                        )),
+                                                )
+                                                .child(
+                                                    button()
+                                                        .on_press(move || {
+                                                            let _ = cmd_td.send(
+                                                                Command::SetTandemMode(!tandem_on),
+                                                            );
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .px_2()
+                                                                .py_1()
+                                                                .rounded_full()
+                                                                .border_1()
+                                                                .border_color(rgb(if tandem_on {
+                                                                    MINT
+                                                                } else {
+                                                                    0xb9cbc5
+                                                                }))
+                                                                .bg(rgb(if tandem_on {
+                                                                    MINT
+                                                                } else {
+                                                                    0xedf4f2
+                                                                }))
+                                                                .child(
+                                                                    text(i18n::tr(
+                                                                        locale,
+                                                                        if tandem_on {
+                                                                            "overview.tandem_on"
+                                                                        } else {
+                                                                            "overview.tandem_off"
+                                                                        },
+                                                                    ))
+                                                                    .text_size(px(10.5))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(rgb(if tandem_on {
+                                                                        0xffffff
+                                                                    } else {
+                                                                        INK
+                                                                    })),
+                                                                ),
+                                                        ),
+                                                ),
+                                        )
                                         .child(
                                             view()
                                                 .flex_row()
@@ -2044,6 +2250,7 @@ pub(crate) fn asr_settings(
             app_id,
             voxt_dict,
         ))
+        .child(obsidian_section(locale))
         .child(
             // Remote Services section (2-column card grid, VoxtMini style)
             view()
@@ -2847,6 +3054,249 @@ fn remote_provider_card(
 }
 
 #[cfg(target_os = "macos")]
+fn obsidian_section(locale: Signal<Locale>) -> impl IntoElement {
+    let cfg = crate::obsidian::load_config();
+    let enabled = signal(cfg.enabled);
+    let vault = signal(cfg.vault);
+    let heading = signal(cfg.heading);
+    let ts_prefix = signal(cfg.timestamp_prefix);
+    let vaults = signal(Vec::<String>::new());
+    let status_msg = signal(String::new());
+    let pending_vaults = Arc::new(Mutex::new(None::<Result<Vec<String>, String>>));
+    let pending_test = Arc::new(Mutex::new(None::<String>));
+
+    let pv_poll = pending_vaults.clone();
+    let pt_poll = pending_test.clone();
+    set_interval(std::time::Duration::from_millis(120), move || {
+        if let Some(res) = pv_poll.lock().unwrap().take() {
+            match res {
+                Ok(list) => {
+                    if vault.get().trim().is_empty()
+                        && let Some(first) = list.first()
+                    {
+                        vault.set(first.clone());
+                        let mut c = crate::obsidian::load_config();
+                        c.vault = first.clone();
+                        crate::obsidian::save_config(&c);
+                    }
+                    let count = list.len();
+                    vaults.set(list);
+                    status_msg.set(i18n::tfr(
+                        locale,
+                        "settings.obsidian_vaults_loaded",
+                        &[("count", &count.to_string())],
+                    ));
+                }
+                Err(err) => {
+                    status_msg.set(i18n::tfr(
+                        locale,
+                        "settings.obsidian_vaults_failed",
+                        &[("err", &err)],
+                    ));
+                }
+            }
+        }
+        if let Some(msg) = pt_poll.lock().unwrap().take() {
+            status_msg.set(msg);
+        }
+    });
+
+    let persist = move || {
+        crate::obsidian::save_config(&crate::obsidian::ObsidianConfig {
+            enabled: enabled.get(),
+            vault: vault.get(),
+            heading: heading.get(),
+            timestamp_prefix: ts_prefix.get(),
+        });
+    };
+
+    view()
+        .gap_2()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(heading_tr(locale, "settings.obsidian_title", 14.0))
+                .child(info_hint(locale, "settings.obsidian_hint")),
+        )
+        .child(
+            view()
+                .p_4()
+                .gap_3()
+                .rounded_lg()
+                .bg(rgb(0xffffff))
+                .border_1()
+                .border_color(rgb(0xdde8e4))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            text(move || i18n::tr(locale, "settings.obsidian_enable_label"))
+                                .text_size(px(13.0))
+                                .text_color(rgb(INK)),
+                        )
+                        .child(
+                            button()
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .bg(move || rgb(if enabled.get() { MINT } else { 0xe5e9e7 }))
+                                .text_color(move || rgb(if enabled.get() { 0xffffff } else { INK }))
+                                .on_press(move || {
+                                    enabled.set(!enabled.get());
+                                    persist();
+                                })
+                                .child(text(move || {
+                                    if enabled.get() {
+                                        i18n::tr(locale, "settings.enabled_on")
+                                    } else {
+                                        i18n::tr(locale, "settings.enabled_off")
+                                    }
+                                })),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text(move || i18n::tr(locale, "settings.obsidian_vault_label"))
+                                .w(px(110.0))
+                                .text_size(px(12.5))
+                                .text_color(rgb(MUTED)),
+                        )
+                        .child(
+                            input()
+                                .value(move || vault.get())
+                                .placeholder(move || {
+                                    i18n::tr(locale, "settings.obsidian_vault_placeholder")
+                                })
+                                .on_change(move |val: &str| {
+                                    vault.set(val.to_owned());
+                                    persist();
+                                })
+                                .flex_1()
+                                .h(px(32.0))
+                                .px_2()
+                                .rounded_md()
+                                .border(px(1.0))
+                                .border_color(rgb(RULE)),
+                        )
+                        .child({
+                            let pv = pending_vaults.clone();
+                            button()
+                                .px_3()
+                                .py_1()
+                                .on_press(move || {
+                                    status_msg.set(i18n::tr(locale, "settings.obsidian_loading"));
+                                    let pv = pv.clone();
+                                    std::thread::spawn(move || {
+                                        let res = crate::obsidian::list_vaults()
+                                            .map_err(|e| format!("{e:#}"));
+                                        *pv.lock().unwrap() = Some(res);
+                                    });
+                                })
+                                .child(text(move || {
+                                    i18n::tr(locale, "settings.obsidian_detect_vaults")
+                                }))
+                        }),
+                )
+                .child(when(
+                    move || !vaults.get().is_empty(),
+                    move || {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .children(vaults.get().into_iter().map(move |name| {
+                                let name_select = name.clone();
+                                let name_active = name.clone();
+                                button()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(move || {
+                                        rgb(if vault.get().trim() == name_active {
+                                            0xd7efe8
+                                        } else {
+                                            0xf1f5f4
+                                        })
+                                    })
+                                    .on_press(move || {
+                                        vault.set(name_select.clone());
+                                        persist();
+                                    })
+                                    .child(text(name).text_size(px(11.5)).text_color(rgb(INK)))
+                            }))
+                    },
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text(move || i18n::tr(locale, "settings.obsidian_heading_label"))
+                                .w(px(110.0))
+                                .text_size(px(12.5))
+                                .text_color(rgb(MUTED)),
+                        )
+                        .child(
+                            input()
+                                .value(move || heading.get())
+                                .placeholder(move || {
+                                    i18n::tr(locale, "settings.obsidian_heading_placeholder")
+                                })
+                                .on_change(move |val: &str| {
+                                    heading.set(val.to_owned());
+                                    persist();
+                                })
+                                .flex_1()
+                                .h(px(32.0))
+                                .px_2()
+                                .rounded_md()
+                                .border(px(1.0))
+                                .border_color(rgb(RULE)),
+                        )
+                        .child(
+                            button()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(move || rgb(if ts_prefix.get() { 0xd7efe8 } else { 0xf1f5f4 }))
+                                .on_press(move || {
+                                    ts_prefix.set(!ts_prefix.get());
+                                    persist();
+                                })
+                                .child(
+                                    text(move || {
+                                        if ts_prefix.get() {
+                                            i18n::tr(locale, "settings.obsidian_ts_on")
+                                        } else {
+                                            i18n::tr(locale, "settings.obsidian_ts_off")
+                                        }
+                                    })
+                                    .text_size(px(11.5)),
+                                ),
+                        ),
+                )
+                .child(when(
+                    move || !status_msg.get().is_empty(),
+                    move || {
+                        text(move || status_msg.get())
+                            .text_size(px(11.5))
+                            .text_color(rgb(MUTED))
+                    },
+                )),
+        )
+}
+
 fn voxtmini_section(
     locale: Signal<Locale>,
     provider: Signal<String>,

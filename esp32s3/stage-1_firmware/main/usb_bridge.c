@@ -175,6 +175,7 @@ _Static_assert(sizeof(swav_remote_report_t) == 63, "Remote report payload must b
 #define SWAV_CMD_RUMBLE_SLOT      0x09
 #define SWAV_CMD_SWAP_SLOTS       0x0A
 #define SWAV_CMD_SET_REMOTE_SLOT  0x0B
+#define SWAV_CMD_SET_TANDEM       0x0C
 
 #define REPORT_ID_REMOTE_KBD    0x02
 #define REPORT_ID_REMOTE_MOUSE  0x03
@@ -198,11 +199,13 @@ static volatile uint8_t s_hid_out_tail = 0;
 #define MODE_COMBO_MASK ((1U << 8) | (1U << 9) | (1U << 5) | (1U << 4))
 
 typedef struct {
+    stadia_controller_input_t raw_input;
     ds4_input_report_t ds4;
     xinput_report_t xinput;
     swav_remote_report_t remote;
     uint32_t raw_buttons;
     uint32_t prev_buttons;
+    int64_t stadia_press_us;
     volatile uint8_t rumble_left;
     volatile uint8_t rumble_right;
     volatile bool rumble_dirty;
@@ -223,6 +226,7 @@ static usb_slot_state_t s_slots[STADIA_MAX_SLOTS] = {
     },
 };
 static volatile bool s_slots_swapped = false;
+static volatile bool s_tandem_mode = false;
 static volatile uint8_t s_active_remote_slot = 0; // physical slot index (0 or 1)
 static usb_rumble_cb_t s_rumble_cb = NULL;
 
@@ -334,11 +338,18 @@ void usb_bridge_reset_slot(uint8_t slot)
     }
 }
 
-void usb_bridge_update_input(uint8_t slot, const stadia_controller_input_t *in)
+static inline int16_t clamp_i16_sum(int32_t a, int32_t b)
 {
-    if (slot >= STADIA_MAX_SLOTS || !in) return;
-    s_hid_in_updates++;
+    int32_t s = a + b;
+    if (s > 32767) return 32767;
+    if (s < -32768) return -32768;
+    return (int16_t)s;
+}
 
+static void build_ds4_and_xinput(const stadia_controller_input_t *in,
+                                 ds4_input_report_t *out_ds4,
+                                 xinput_report_t *out_xinput)
+{
     ds4_input_report_t next = {0};
     next.lx = (uint8_t)(((int32_t)in->lx + 32768) >> 8);
     next.ly = (uint8_t)(255 - (((int32_t)in->ly + 32768) >> 8));
@@ -372,7 +383,6 @@ void usb_bridge_update_input(uint8_t slot, const stadia_controller_input_t *in)
     next.l2_trigger = in->l2;
     next.r2_trigger = in->r2;
 
-    // Build Xbox 360 XInput 20-byte report in parallel
     xinput_report_t xnext = {.msg_type = 0x00, .length = 0x14};
     uint8_t xb0 = 0;
     if (b & (1U << 0))  xb0 |= (1U << 0); // D-pad Up
@@ -401,6 +411,20 @@ void usb_bridge_update_input(uint8_t slot, const stadia_controller_input_t *in)
     xnext.rx = in->rx;
     xnext.ry = in->ry;
 
+    if (out_ds4) *out_ds4 = next;
+    if (out_xinput) *out_xinput = xnext;
+}
+
+void usb_bridge_update_input(uint8_t slot, const stadia_controller_input_t *in)
+{
+    if (slot >= STADIA_MAX_SLOTS || !in) return;
+    s_hid_in_updates++;
+
+    ds4_input_report_t next = {0};
+    xinput_report_t xnext = {0};
+    build_ds4_and_xinput(in, &next, &xnext);
+    uint32_t b = in->buttons;
+
     // Build StadiaWave Remote 63B payload
     swav_remote_report_t rnext = {0};
     rnext.proto_ver = 0x02;
@@ -420,18 +444,28 @@ void usb_bridge_update_input(uint8_t slot, const stadia_controller_input_t *in)
         rnext.battery_pct = 0xFF;
     }
 
-    // In Remote mode, pressing Stadia button on the inactive controller claims Remote focus
-    bool stadia_rising = ((b & (1U << 16)) != 0) && ((s_slots[slot].prev_buttons & (1U << 16)) == 0);
+    // In Remote mode, a SHORT press-and-release (< 800ms) of Stadia on the inactive controller
+    // claims Remote focus. Using release < 800ms ensures holding Stadia for 4s to power off
+    // the inactive controller NEVER steals focus away from the active controller.
+    bool stadia_now = (b & (1U << 16)) != 0;
+    bool stadia_prev = (s_slots[slot].prev_buttons & (1U << 16)) != 0;
     s_slots[slot].prev_buttons = b;
-    if (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_REMOTE &&
-        stadia_rising && s_active_remote_slot != slot) {
-        s_active_remote_slot = slot;
-        game_session_trigger_pulse(slot, 1);
-        ESP_LOGI(TAG, "Remote focus transferred to physical slot %u (logical P%u)",
-                 slot, (unsigned)(phys_to_logical(slot) + 1));
+    if (stadia_now && !stadia_prev) {
+        s_slots[slot].stadia_press_us = esp_timer_get_time();
+    } else if (!stadia_now && stadia_prev && s_slots[slot].stadia_press_us > 0) {
+        int64_t held_us = esp_timer_get_time() - s_slots[slot].stadia_press_us;
+        s_slots[slot].stadia_press_us = 0;
+        if (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_REMOTE &&
+            held_us < 800000 && s_active_remote_slot != slot) {
+            s_active_remote_slot = slot;
+            game_session_trigger_pulse(slot, 1);
+            ESP_LOGI(TAG, "Remote focus transferred to physical slot %u (logical P%u)",
+                     slot, (unsigned)(phys_to_logical(slot) + 1));
+        }
     }
 
     portENTER_CRITICAL(&s_lock);
+    s_slots[slot].raw_input = *in;
     s_slots[slot].ds4 = next;
     s_slots[slot].xinput = xnext;
     s_slots[slot].remote = rnext;
@@ -531,11 +565,22 @@ static bool xinput_drv_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t re
         if (ep_addr == s_xinput_ep_out[idx] && s_xinput_ep_out[idx] != 0) {
             if (result == XFER_RESULT_SUCCESS && xferred_bytes >= 5 &&
                 s_xinput_out_buf[idx][0] == 0x00 && s_xinput_out_buf[idx][1] == 0x08) {
-                uint8_t phys = logical_to_phys(idx);
-                s_slots[phys].rumble_left = s_xinput_out_buf[idx][3];
-                s_slots[phys].rumble_right = s_xinput_out_buf[idx][4];
-                s_slots[phys].rumble_stop_us = 0;
-                s_slots[phys].rumble_dirty = true;
+                uint8_t left = s_xinput_out_buf[idx][3];
+                uint8_t right = s_xinput_out_buf[idx][4];
+                if (s_tandem_mode && idx == 0) {
+                    for (uint8_t p = 0; p < STADIA_MAX_SLOTS; p++) {
+                        s_slots[p].rumble_left = left;
+                        s_slots[p].rumble_right = right;
+                        s_slots[p].rumble_stop_us = 0;
+                        s_slots[p].rumble_dirty = true;
+                    }
+                } else {
+                    uint8_t phys = logical_to_phys(idx);
+                    s_slots[phys].rumble_left = left;
+                    s_slots[phys].rumble_right = right;
+                    s_slots[phys].rumble_stop_us = 0;
+                    s_slots[phys].rumble_dirty = true;
+                }
             }
             usbd_edpt_xfer(rhport, s_xinput_ep_out[idx], s_xinput_out_buf[idx], sizeof(s_xinput_out_buf[idx]));
             return true;
@@ -662,7 +707,31 @@ static uint8_t build_dual_meta(void)
     if (usb_descriptors_is_dual()) meta |= (1U << 2);
     if (s_slots_swapped) meta |= (1U << 3);
     if (phys_to_logical(s_active_remote_slot) == 1) meta |= (1U << 4);
+    if (s_tandem_mode) meta |= (1U << 5);
     return meta;
+}
+
+static void set_tandem_mode(bool enabled)
+{
+    if (s_tandem_mode == enabled) return;
+    s_tandem_mode = enabled;
+    ESP_LOGI(TAG, "Wireless Tandem mode -> %s", enabled ? "ON (2-in-1 Co-Pilot)" : "OFF (Independent 2P)");
+    for (uint8_t p = 0; p < STADIA_MAX_SLOTS; p++) {
+        if (game_session_is_connected_slot(p)) {
+            game_session_trigger_pulse(p, 1);
+        }
+    }
+    usb_gamepad_mode_t cur = usb_descriptors_get_mode();
+    if (cur != USB_GAMEPAD_MODE_REMOTE && !s_mode_switch_pending) {
+        bool want_dual = (!enabled) && display_rpc_is_ready_slot(1);
+        if (usb_descriptors_is_dual() != want_dual) {
+            s_mode_switch_target = cur;
+            s_mode_switch_dual = want_dual;
+            s_mode_switch_save_nvs = false;
+            s_mode_switch_rumble = false;
+            s_mode_switch_pending = true;
+        }
+    }
 }
 
 static void swap_player_slots(void)
@@ -692,7 +761,7 @@ static void trigger_remote_switch(bool enter_remote)
         s_mode_switch_pending = true;
     } else if (!enter_remote && cur == USB_GAMEPAD_MODE_REMOTE) {
         s_mode_switch_target = s_last_gamepad_mode;
-        s_mode_switch_dual = display_rpc_is_ready_slot(0) && display_rpc_is_ready_slot(1);
+        s_mode_switch_dual = (!s_tandem_mode) && display_rpc_is_ready_slot(0) && display_rpc_is_ready_slot(1);
         s_mode_switch_save_nvs = false;
         s_mode_switch_rumble = false;
         s_mode_switch_pending = true;
@@ -795,6 +864,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
                     s_active_remote_slot = logical_to_phys(1);
                     game_session_trigger_pulse(s_active_remote_slot, 1);
                     return tud_control_status(rhport, request);
+                case 0x000A: // Disable Wireless Tandem mode
+                    set_tandem_mode(false);
+                    return tud_control_status(rhport, request);
+                case 0x000B: // Enable Wireless Tandem mode
+                    set_tandem_mode(true);
+                    return tud_control_status(rhport, request);
                 default:
                     break;
             }
@@ -877,6 +952,7 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
             0x11, 0x22, 0x33, 0x44, 0x55, 0x66
         };
         memcpy(buffer, mac_info, 15);
+        buffer[5] = (uint8_t)(0x01 + instance); // Distinct DS4 MAC per HID instance (P1=..:01, P2=..:02)
         return 15;
     }
     if (report_id == 0xA3 && reqlen >= 48) {
@@ -1043,6 +1119,11 @@ static void handle_swav_cmd(const uint8_t *payload, uint16_t len)
                 game_session_trigger_pulse(s_active_remote_slot, 1);
             }
             break;
+        case SWAV_CMD_SET_TANDEM:
+            if (len >= 6) {
+                set_tandem_mode(payload[5] != 0);
+            }
+            break;
         default:
             break;
     }
@@ -1064,12 +1145,23 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     }
 
     if (effective_id == 0x05 && len >= 5) {
-        uint8_t logical = (instance < STADIA_MAX_SLOTS) ? instance : 0;
-        uint8_t phys = logical_to_phys(logical);
-        s_slots[phys].rumble_right = payload[3];
-        s_slots[phys].rumble_left = payload[4];
-        s_slots[phys].rumble_stop_us = 0;
-        s_slots[phys].rumble_dirty = true;
+        uint8_t right = payload[3];
+        uint8_t left = payload[4];
+        if (s_tandem_mode && instance == 0) {
+            for (uint8_t p = 0; p < STADIA_MAX_SLOTS; p++) {
+                s_slots[p].rumble_right = right;
+                s_slots[p].rumble_left = left;
+                s_slots[p].rumble_stop_us = 0;
+                s_slots[p].rumble_dirty = true;
+            }
+        } else {
+            uint8_t logical = (instance < STADIA_MAX_SLOTS) ? instance : 0;
+            uint8_t phys = logical_to_phys(logical);
+            s_slots[phys].rumble_right = right;
+            s_slots[phys].rumble_left = left;
+            s_slots[phys].rumble_stop_us = 0;
+            s_slots[phys].rumble_dirty = true;
+        }
     } else if (effective_id == 0xF0 || effective_id == 0x20) {
         handle_swav_cmd(payload, len);
     }
@@ -1423,8 +1515,9 @@ static void usb_hid_task(void *arg)
         }
 
         // Dynamic Dual-Gamepad Auto-Enumeration:
-        // When P2 finishes Display RPC handshake while in single-gamepad mode, soft-reenumerate to dual descriptor.
+        // When P2 finishes Display RPC handshake while in single-gamepad mode (and not Tandem), soft-reenumerate to dual.
         if (cur_mode != USB_GAMEPAD_MODE_REMOTE &&
+            !s_tandem_mode &&
             !usb_descriptors_is_dual() &&
             !s_mode_switch_pending &&
             display_rpc_is_ready_slot(1)) {
@@ -1488,15 +1581,37 @@ static void usb_hid_task(void *arg)
                         (esp_timer_get_time() - s_usb_mounted_us >= 1500000);
         if (allow_gp) {
             if (cur_mode == USB_GAMEPAD_MODE_XINPUT) {
-                uint8_t n_logical = is_dual ? STADIA_MAX_SLOTS : 1;
-                for (uint8_t l = 0; l < n_logical; l++) {
-                    uint8_t phys = logical_to_phys(l);
-                    xinput_report_t xout;
+                if (s_tandem_mode) {
+                    stadia_controller_input_t in0, in1;
                     portENTER_CRITICAL(&s_lock);
-                    xout = s_slots[phys].xinput;
+                    in0 = s_slots[0].raw_input;
+                    in1 = s_slots[1].raw_input;
                     portEXIT_CRITICAL(&s_lock);
-                    if (xinput_send_report(l, &xout)) {
+                    stadia_controller_input_t merged = {
+                        .buttons = in0.buttons | in1.buttons,
+                        .lx = clamp_i16_sum(in0.lx, in1.lx),
+                        .ly = clamp_i16_sum(in0.ly, in1.ly),
+                        .rx = clamp_i16_sum(in0.rx, in1.rx),
+                        .ry = clamp_i16_sum(in0.ry, in1.ry),
+                        .l2 = (in0.l2 > in1.l2) ? in0.l2 : in1.l2,
+                        .r2 = (in0.r2 > in1.r2) ? in0.r2 : in1.r2,
+                    };
+                    xinput_report_t xout;
+                    build_ds4_and_xinput(&merged, NULL, &xout);
+                    if (xinput_send_report(0, &xout)) {
                         sent_5s++;
+                    }
+                } else {
+                    uint8_t n_logical = is_dual ? STADIA_MAX_SLOTS : 1;
+                    for (uint8_t l = 0; l < n_logical; l++) {
+                        uint8_t phys = logical_to_phys(l);
+                        xinput_report_t xout;
+                        portENTER_CRITICAL(&s_lock);
+                        xout = s_slots[phys].xinput;
+                        portEXIT_CRITICAL(&s_lock);
+                        if (xinput_send_report(l, &xout)) {
+                            sent_5s++;
+                        }
                     }
                 }
             } else if (cur_mode == USB_GAMEPAD_MODE_REMOTE) {
@@ -1512,6 +1627,15 @@ static void usb_hid_task(void *arg)
                 // Instance 0 (EP 0x81): Vendor 0xFF00 SWAV v2 telemetry at 100Hz (10ms)
                 if ((++remote_tel_div & 1U) == 0 && tud_hid_n_ready(0)) {
                     uint8_t act_phys = (s_active_remote_slot < STADIA_MAX_SLOTS) ? s_active_remote_slot : 0;
+                    if (!display_rpc_is_ready_slot(act_phys)) {
+                        uint8_t other = (uint8_t)(act_phys ^ 1U);
+                        if (display_rpc_is_ready_slot(other)) {
+                            s_active_remote_slot = other;
+                            act_phys = other;
+                            ESP_LOGI(TAG, "Active remote slot offline -> auto-fallback to phys slot %u (logical P%u)",
+                                     other, (unsigned)(phys_to_logical(other) + 1));
+                        }
+                    }
                     uint8_t p1_phys = logical_to_phys(0);
                     uint8_t p2_phys = logical_to_phys(1);
                     swav_remote_report_t rout;
@@ -1538,19 +1662,44 @@ static void usb_hid_task(void *arg)
                     }
                 }
             } else if (cur_mode == USB_GAMEPAD_MODE_DS4) {
-                uint8_t n_logical = is_dual ? STADIA_MAX_SLOTS : 1;
                 uint8_t next_seq = seq++;
-                for (uint8_t l = 0; l < n_logical; l++) {
-                    if (!tud_hid_n_ready(l)) continue;
-                    uint8_t phys = logical_to_phys(l);
-                    ds4_input_report_t out;
-                    portENTER_CRITICAL(&s_lock);
-                    out = s_slots[phys].ds4;
-                    portEXIT_CRITICAL(&s_lock);
+                if (s_tandem_mode) {
+                    if (tud_hid_n_ready(0)) {
+                        stadia_controller_input_t in0, in1;
+                        portENTER_CRITICAL(&s_lock);
+                        in0 = s_slots[0].raw_input;
+                        in1 = s_slots[1].raw_input;
+                        portEXIT_CRITICAL(&s_lock);
+                        stadia_controller_input_t merged = {
+                            .buttons = in0.buttons | in1.buttons,
+                            .lx = clamp_i16_sum(in0.lx, in1.lx),
+                            .ly = clamp_i16_sum(in0.ly, in1.ly),
+                            .rx = clamp_i16_sum(in0.rx, in1.rx),
+                            .ry = clamp_i16_sum(in0.ry, in1.ry),
+                            .l2 = (in0.l2 > in1.l2) ? in0.l2 : in1.l2,
+                            .r2 = (in0.r2 > in1.r2) ? in0.r2 : in1.r2,
+                        };
+                        ds4_input_report_t out;
+                        build_ds4_and_xinput(&merged, &out, NULL);
+                        out.buttons2 = (out.buttons2 & 0x03) | (uint8_t)((next_seq & 0x3F) << 2);
+                        if (tud_hid_n_report(0, 0x01, &out, sizeof(out))) {
+                            sent_5s++;
+                        }
+                    }
+                } else {
+                    uint8_t n_logical = is_dual ? STADIA_MAX_SLOTS : 1;
+                    for (uint8_t l = 0; l < n_logical; l++) {
+                        if (!tud_hid_n_ready(l)) continue;
+                        uint8_t phys = logical_to_phys(l);
+                        ds4_input_report_t out;
+                        portENTER_CRITICAL(&s_lock);
+                        out = s_slots[phys].ds4;
+                        portEXIT_CRITICAL(&s_lock);
 
-                    out.buttons2 = (out.buttons2 & 0x03) | (uint8_t)((next_seq & 0x3F) << 2);
-                    if (tud_hid_n_report(l, 0x01, &out, sizeof(out))) {
-                        sent_5s++;
+                        out.buttons2 = (out.buttons2 & 0x03) | (uint8_t)((next_seq & 0x3F) << 2);
+                        if (tud_hid_n_report(l, 0x01, &out, sizeof(out))) {
+                            sent_5s++;
+                        }
                     }
                 }
             }

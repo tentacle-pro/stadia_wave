@@ -13,9 +13,7 @@
 
 </div>
 
-<!-- ![StadiaWave 封面概念图](docs/assets/hero-banner.png) -->
-> 📷 **配图占位 — `docs/assets/hero-banner.png`** *（封面概念图 / 实拍合成图，建议 16:9，约 1600×900）*  
-> **画面建议**：干净的桌面场景或精致概念图，呈现插着 3.5mm 有线耳机的 Google Stadia 手柄 + 插在电脑上的小巧 ESP32-S3 接收器，并用简洁视觉标签点出三大卖点：**「免驱无线手柄」**、**「48kHz 立体声 + PTT 麦」**、**「语音 Vibe Coding」**。
+![StadiaWave 封面概念图](docs/assets/hero-banner.webp)
 
 ---
 
@@ -62,9 +60,7 @@ flowchart LR
     ESP32 -.->|"Mode 3: 独立供电（规划中）"| M3["Smart Home Hub 智能家居中控<br/>(接纯充电头 · 独立 Wi-Fi STA)"]
 ```
 
-<!-- ![三态全景概念示意图](docs/assets/three-modes-diagram.png) -->
-> 📷 **配图占位 — `docs/assets/three-modes-diagram.png`** *（概念示意图，建议 16:9，约 1600×900）*  
-> **画面建议**：用三栏信息图直观展示三种形态的切换与使用场景：① **Gamepad 模式**（插电脑/主机玩游戏、戴 3.5mm 耳机）；② **Remote 模式**（在 Companion 中切换，离座语音写代码 + 遥控桌面）；③ **Smart Home Hub（远期）**（插在充电头上作为桌面智能家居语音遥控器）。
+![三态全景概念示意图](docs/assets/three-modes-diagram.webp)
 
 | 模式 | 触发方式 | USB 外设形态 | 是否写 NVS 持久化 | 核心用途 |
 | :--- | :--- | :--- | :---: | :--- |
@@ -92,9 +88,7 @@ flowchart LR
   - **麦克风上行（`StadiaWave Mic`）**：Core 0 独立 Opus 解码 + 默认 `+12dB` 拾音增益（支持 `-12dB..+24dB` 系统滑块调节）；**标准 PTT 模式**——开机默认静音、白灯常亮，按住 **`Assistant`** 键开麦并自动静音前 3 帧消除硬件咔嗒声，松开即停。
   - **真机压测指标**：240MHz 下全双工立体声编码 + 麦克风解码仅占 Core 1 **39.0%**（`7.79ms / 20ms`），实测稳定 **50fps 零丢帧**。
 
-<!-- ![ESP32-S3 硬件接线实物照片](docs/assets/hardware-setup.jpg) -->
-> 📷 **配图占位 — `docs/assets/hardware-setup.jpg`** *（实物照片，建议 4:3 或 16:9，约 1400×900）*  
-> **画面建议**：`ESP32-S3-N16R8` 双 USB 口开发板与 Stadia 手柄同框近景实拍，并用醒目标注箭头标出三个关键位置：① **USB-OTG 口**（接电脑跑手柄与音频）、② **UART 口**（仅用于烧录和看日志）、③ **`BOOT` (`GPIO0`) 键**（一键 BLE 配网触发键）。
+![ESP32-S3 硬件接线实物照片](docs/assets/hardware-setup.webp)
 
 ---
 
@@ -102,9 +96,7 @@ flowchart LR
 
 `StadiaWave Companion` 是基于 **Rust（`1.97`，edition `2024`）+ NSH `0.7.2`** 构建的轻量化跨平台原生桌面客户端。它通过物理 USB 直连 ESP32-S3 适配器（彻底告别早期 `wave-bridge` 与 `stadiacast` 转发链路），解锁三大核心工作流：
 
-<!-- ![StadiaWave Companion 概览页截图](docs/assets/companion-overview.png) -->
-> 📷 **配图占位 — `docs/assets/companion-overview.png`** *（软件截图，原生窗口比例约 1020×520）*  
-> **画面建议**：截取 `Wave Companion` 概览主界面，清晰展示「左电脑 — 中间适配器 — 右手柄」的连接拓扑、实时电量与 3.5mm 耳机插拔遥测，以及中央醒目的 **「手柄模式 ↔ 遥控模式」** 一键切换卡片。
+![StadiaWave Companion 概览页截图](docs/assets/companion-overview.webp)
 
 ### 1. 语音 Vibe Coding（离座 Man-in-the-Loop 确认流）
 让你靠在椅背上用自然语言写代码、提需求，同时杜绝语音误识别盲打进终端的风险：
@@ -117,27 +109,21 @@ flowchart LR
   - **流式 WebSocket**：豆包（SAUC 二进制流）、阿里云百炼（DashScope Inference / Realtime）、Google Gemini Live
   - **音频上传模式**：OpenAI、阶跃星辰、智谱 GLM-ASR、小米 MiMo（同时兼容任意 OpenAI 格式网关）
 
-<!-- ![语音 Vibe Coding 浮窗实景截图](docs/assets/voice-vibe-coding.png) -->
-> 📷 **配图占位 — `docs/assets/voice-vibe-coding.png`** *（真实使用场景截图，建议 16:9，约 1600×900）*  
-> **画面建议**：背景为正在使用的代码编辑器（如 Cursor / VS Code / 终端），前景悬浮显示 StadiaWave 语音草稿确认浮窗，展示一段刚转写出来的中文/英文编程指令以及 **`A 粘贴 · B 丢弃`** 按键提示。
+![语音 Vibe Coding 浮窗实景截图](docs/assets/voice-vibe-coding.webp)
 
 ### 2. 桌面按键映射与 Rhai 行为运行时
 进入 Remote 模式后，Stadia 手柄的全部 17 颗按键与双摇杆均可编排为桌面生产力操控器：
 - **开箱即用的基础映射**：左摇杆移动指针、右摇杆平滑滚动、`L2`/`R2` 指针与滚轮加减速、`X`/`Y` 鼠标左右键与拖拽、`L1` 应用切换器、十字键切换桌面空间，并支持可视化点击热点录制任意快捷键。
 - **沙盒化 Rhai 行为引擎**：支持热加载 JSON + Rhai 脚本规则，内置作用域按键租约管理（断连、异常或语音接管时自动释放所有按住的修饰键，绝不卡键）。
 
-<!-- ![按键映射与 ASR 设置页截图](docs/assets/companion-mapping-asr.png) -->
-> 📷 **配图占位 — `docs/assets/companion-mapping-asr.png`** *（软件截图拼图，建议 16:9）*  
-> **画面建议**：左右双图拼合——左侧展示「按键映射」页（手柄热点图 + 快捷键录制 / 行为列表）；右侧展示「设置」页（顶部 macOS VoxtMini 推荐卡 + 双列 7 张远程 ASR 服务卡片与 `流式` / `上传` 标签）。
+![按键映射与 ASR 设置页截图](docs/assets/companion-mapping-asr.webp)
 
 ### 3. 内置 Stadia 官方固件互刷向导（`Stage 2.5`）
 如果你的 Stadia 手柄之前已经刷成了官方蓝牙模式，想刷回 Wi-Fi 模式来用 StadiaWave——或者以后随时想切回蓝牙模式：
 - `Wave Companion` 内置跨平台 **5 步可视化刷机向导**（`crates/flasher`），只需用 USB 数据线将手柄直连电脑，即可在 **Wi-Fi 稳定版（Gotham `282115`）↔ 蓝牙版（Bruce `337784`）** 之间自由互刷，无需依赖 Chrome WebUSB。
 - **合规且安全防变砖**：不打包任何 Google 专有固件二进制；支持按需拉取社区可信镜像或导入本地 `.bin`，强制执行 **SHA-256 哈希校验**、**硬件序列号/DVT 工程机拦截** 与 **低电量（<10%）硬保护**。
 
-<!-- ![内置官方固件互刷向导截图](docs/assets/companion-flasher.png) -->
-> 📷 **配图占位 — `docs/assets/companion-flasher.png`** *（软件截图，原生窗口比例约 1020×520）*  
-> **画面建议**：截取 `Wave Companion` 内的 5 步 Stadia 固件刷写向导界面（检测手柄 → 解锁 NXP SDP → 擦写进度 → 完成衔接），清晰体现 Wi-Fi `282115` ↔ 蓝牙 `337784` 选择与安全护栏提示。
+![内置官方固件互刷向导截图](docs/assets/companion-flasher.webp)
 
 ---
 

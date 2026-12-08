@@ -1,15 +1,22 @@
-name: Companion App Release
+# Fallback manual workflow for building native Windows binaries (e.g. to embed
+# the PE Explorer icon into StadiaWave Companion.exe) and optionally attaching
+# them to an existing/new GitHub Release.
+#
+# Normal releases are built and published 100% locally via `./scripts/release.sh`.
+name: Companion Windows Fallback Build
 
 on:
-  push:
-    tags:
-      - "app-v*"
   workflow_dispatch:
     inputs:
-      version:
-        description: "App version (e.g. 0.1.4) for Windows build"
+      tag:
+        description: "Release tag to build & match (e.g. app-v0.1.5)"
+        required: true
+        type: string
+      upload_to_release:
+        description: "Upload Windows artifacts & refresh latest.json on that GitHub Release"
         required: false
-        default: "0.1.4"
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -17,9 +24,29 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
+      - name: Resolve tag & version
+        id: meta
+        shell: bash
+        run: |
+          RAW_TAG="${{ github.event.inputs.tag }}"
+          if [[ "$RAW_TAG" == app-v* ]]; then
+            TAG="$RAW_TAG"
+            VERSION="${RAW_TAG#app-v}"
+          else
+            VERSION="${RAW_TAG#v}"
+            TAG="app-v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -27,20 +54,6 @@ jobs:
       - name: Install NSH CLI 0.7.2
         shell: bash
         run: cargo install nsh-cli --version 0.7.2 --locked
-
-      - name: Resolve version
-        id: meta
-        shell: bash
-        run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            TAG="${{ github.ref_name }}"
-            VERSION="${TAG#app-v}"
-          else
-            VERSION="${{ github.event.inputs.version }}"
-            TAG="app-v${VERSION}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Package Wave Companion (windows)
         shell: bash
@@ -80,14 +93,15 @@ jobs:
             apps/companion/.nsh/out/*-windows-*.zip
             apps/companion/.nsh/out/*-setup.exe
 
-  release:
+  update-release:
     needs: build-windows
-    if: github.ref_type == 'tag'
+    if: ${{ github.event.inputs.upload_to_release == true }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.build-windows.outputs.tag }}
           fetch-depth: 0
 
       - name: Download Windows artifacts
@@ -96,11 +110,11 @@ jobs:
           name: companion-windows
           path: dist
 
-      - name: Download macOS archive from draft release (if present)
+      - name: Download existing macOS archive from Release (if present)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ github.ref_name }}"
+          TAG="${{ needs.build-windows.outputs.tag }}"
           gh release download "$TAG" \
             --repo "${{ github.repository }}" \
             --pattern "*-macos-*.tar.gz" \
@@ -110,7 +124,7 @@ jobs:
       - name: Install NSH CLI 0.7.2
         run: cargo install nsh-cli --version 0.7.2 --locked
 
-      - name: Generate signed latest.json manifest
+      - name: Re-sign latest.json manifest
         env:
           NSH_UPDATE_SECRET: ${{ secrets.NSH_UPDATE_SECRET }}
         run: |
@@ -118,8 +132,8 @@ jobs:
             echo "ERROR: Missing NSH_UPDATE_SECRET in repository secrets." >&2
             exit 1
           fi
-          TAG="${{ github.ref_name }}"
-          VERSION="${TAG#app-v}"
+          TAG="${{ needs.build-windows.outputs.tag }}"
+          VERSION="${{ needs.build-windows.outputs.version }}"
           printf '%s' "$NSH_UPDATE_SECRET" > /tmp/update.secret
           chmod 600 /tmp/update.secret
 
@@ -130,11 +144,6 @@ jobs:
 
           shopt -s nullglob
           ARCHIVES=(dist/*-"${VERSION}"-macos-*.tar.gz dist/*-"${VERSION}"-windows-*.zip)
-          if [ "${#ARCHIVES[@]}" -eq 0 ]; then
-            echo "ERROR: No valid <name>-<version>-<os>-<arch> archives found in dist/." >&2
-            exit 1
-          fi
-          echo "Signing manifest for: ${ARCHIVES[*]}"
           nsh update-manifest "${ARCHIVES[@]}" \
             --entry apps/companion \
             --key /tmp/update.secret \
@@ -145,16 +154,11 @@ jobs:
           rm -f /tmp/update.secret
           ls -lh dist
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: "Wave Companion v${{ github.ref_name }}"
-          body_path: /tmp/notes.md
-          draft: false
-          files: |
-            dist/*-macos-*.tar.gz
-            dist/*-windows-*.zip
-            dist/*-setup.exe
-            dist/latest.json
-            dist/latest.json.sig
+      - name: Upload Windows assets & manifest to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.build-windows.outputs.tag }}"
+          shopt -s nullglob
+          FILES=(dist/*-windows-*.zip dist/*-setup.exe dist/latest.json dist/latest.json.sig)
+          gh release upload "$TAG" "${FILES[@]}" --repo "${{ github.repository }}" --clobber

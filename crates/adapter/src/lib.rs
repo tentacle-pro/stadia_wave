@@ -31,6 +31,7 @@ const CMD_ENTER_BOOTLOADER: u8 = 0x08;
 const CMD_RUMBLE_SLOT: u8 = 0x09;
 const CMD_SWAP_SLOTS: u8 = 0x0A;
 const CMD_SET_REMOTE_SLOT: u8 = 0x0B;
+const CMD_SET_TANDEM: u8 = 0x0C;
 
 const USAGE_PAGE_VENDOR: u16 = 0xFF00;
 
@@ -126,6 +127,7 @@ pub struct RemoteTelemetry {
     pub triggers: [u8; 2],
     pub dual_usb_active: bool,
     pub slots_swapped: bool,
+    pub tandem_mode: bool,
     pub active_remote_slot: u8,
     pub slots: [SlotTelemetry; 2],
 }
@@ -147,7 +149,7 @@ impl RemoteTelemetry {
         let battery_percent = (buf[18] <= 100).then_some(buf[18]);
         let fallback_xinput = buf[19] == 1;
 
-        let (dual_usb_active, slots_swapped, active_remote_slot, slots) =
+        let (dual_usb_active, slots_swapped, tandem_mode, active_remote_slot, slots) =
             if proto_ver >= 2 && buf.len() >= 25 {
                 let meta = buf[20];
                 let p1 = SlotTelemetry::from_flags_and_batt(buf[21], buf[22]);
@@ -155,11 +157,13 @@ impl RemoteTelemetry {
                 (
                     (meta & 0x04) != 0,
                     (meta & 0x08) != 0,
+                    (meta & 0x20) != 0,
                     if (meta & 0x10) != 0 { 1 } else { 0 },
                     [p1, p2],
                 )
             } else {
                 (
+                    false,
                     false,
                     false,
                     0,
@@ -193,6 +197,7 @@ impl RemoteTelemetry {
             triggers: [l2, r2],
             dual_usb_active,
             slots_swapped,
+            tandem_mode,
             active_remote_slot,
             slots,
         })
@@ -278,6 +283,7 @@ pub struct GamepadTelemetry {
     pub firmware_version: Option<String>,
     pub dual_usb_active: bool,
     pub slots_swapped: bool,
+    pub tandem_mode: bool,
     pub active_remote_slot: u8,
     pub slots: [SlotTelemetry; 2],
 }
@@ -303,18 +309,19 @@ fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
     };
 
     let p1 = SlotTelemetry::from_flags_and_batt(flags, batt);
-    let (dual_usb_active, slots_swapped, active_remote_slot, p2) =
+    let (dual_usb_active, slots_swapped, tandem_mode, active_remote_slot, p2) =
         if ver >= 2 && payload.len() >= 44 {
             let meta = payload[41];
             let p2 = SlotTelemetry::from_flags_and_batt(payload[42], payload[43]);
             (
                 (meta & 0x04) != 0,
                 (meta & 0x08) != 0,
+                (meta & 0x20) != 0,
                 if (meta & 0x10) != 0 { 1 } else { 0 },
                 p2,
             )
         } else {
-            (false, false, 0, SlotTelemetry::default())
+            (false, false, false, 0, SlotTelemetry::default())
         };
 
     Some(GamepadTelemetry {
@@ -327,6 +334,7 @@ fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
         firmware_version,
         dual_usb_active,
         slots_swapped,
+        tandem_mode,
         active_remote_slot,
         slots: [p1, p2],
     })
@@ -629,21 +637,15 @@ impl GamepadConnection {
         match self {
             #[cfg(target_os = "macos")]
             Self::Ds4 => {
-                let rep = build_cmd_report(
-                    REPORT_ID_FEATURE_CTRL,
-                    CMD_SET_REMOTE_SLOT,
-                    &[logical_slot],
-                );
+                let rep =
+                    build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_SET_REMOTE_SLOT, &[logical_slot]);
                 macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
                     .context("发送 DS4 指定遥控手柄指令失败")
             }
             #[cfg(not(target_os = "macos"))]
             Self::Ds4(dev) => {
-                let rep = build_cmd_report(
-                    REPORT_ID_FEATURE_CTRL,
-                    CMD_SET_REMOTE_SLOT,
-                    &[logical_slot],
-                );
+                let rep =
+                    build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_SET_REMOTE_SLOT, &[logical_slot]);
                 dev.send_feature_report(&rep)
                     .context("发送 DS4 指定遥控手柄指令失败")?;
                 Ok(())
@@ -659,6 +661,39 @@ impl GamepadConnection {
                 };
                 itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
                     .context("发送 WinUSB 指定遥控手柄指令失败")?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn set_tandem_mode(&self, enabled: bool) -> Result<()> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => {
+                let rep =
+                    build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_SET_TANDEM, &[u8::from(enabled)]);
+                macos_hid::set_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &rep)
+                    .context("发送 DS4 Tandem 模式指令失败")
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::Ds4(dev) => {
+                let rep =
+                    build_cmd_report(REPORT_ID_FEATURE_CTRL, CMD_SET_TANDEM, &[u8::from(enabled)]);
+                dev.send_feature_report(&rep)
+                    .context("发送 DS4 Tandem 模式指令失败")?;
+                Ok(())
+            }
+            Self::XInput(itf, idx) => {
+                let value = if enabled { 0x000B } else { 0x000A };
+                let ctrl = nusb::transfer::Control {
+                    control_type: nusb::transfer::ControlType::Vendor,
+                    recipient: nusb::transfer::Recipient::Interface,
+                    request: 0x57,
+                    value,
+                    index: *idx,
+                };
+                itf.control_out_blocking(ctrl, &[], Duration::from_secs(2))
+                    .context("发送 WinUSB Tandem 模式指令失败")?;
                 Ok(())
             }
         }
@@ -839,7 +874,11 @@ impl RemoteConnection {
     }
 
     pub fn pulse_slot(&self, logical_slot: u8, count: u8) -> Result<()> {
-        let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_RUMBLE_SLOT, &[logical_slot, count]);
+        let rep = build_cmd_report(
+            REPORT_ID_REMOTE_OUT,
+            CMD_RUMBLE_SLOT,
+            &[logical_slot, count],
+        );
         self.dev.write(&rep)?;
         Ok(())
     }
@@ -852,6 +891,12 @@ impl RemoteConnection {
 
     pub fn set_remote_slot(&self, logical_slot: u8) -> Result<()> {
         let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_SET_REMOTE_SLOT, &[logical_slot]);
+        self.dev.write(&rep)?;
+        Ok(())
+    }
+
+    pub fn set_tandem_mode(&self, enabled: bool) -> Result<()> {
+        let rep = build_cmd_report(REPORT_ID_REMOTE_OUT, CMD_SET_TANDEM, &[u8::from(enabled)]);
         self.dev.write(&rep)?;
         Ok(())
     }
@@ -877,12 +922,13 @@ mod tests {
         v2[7] = 0x13; // P1 ready + headset + rumble_ready
         v2[8] = 90;
         v2[9..14].copy_from_slice(b"0.2.0");
-        v2[41] = 0x01 | 0x02 | 0x04 | 0x10; // P1+P2 ready, usb_dual, active_remote=P2
+        v2[41] = 0x01 | 0x02 | 0x04 | 0x10 | 0x20; // P1+P2 ready, usb_dual, active_remote=P2, tandem
         v2[42] = 0x11; // P2 ready + rumble_ready
         v2[43] = 72;
         let parsed = parse_status_payload(&v2).expect("v2 dual payload");
         assert_eq!(parsed.firmware_version.as_deref(), Some("0.2.0"));
         assert!(parsed.dual_usb_active);
+        assert!(parsed.tandem_mode);
         assert_eq!(parsed.active_remote_slot, 1);
         assert!(parsed.slots[0].ready);
         assert_eq!(parsed.slots[0].battery_percent, Some(90));

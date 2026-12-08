@@ -27,7 +27,7 @@ RequestExecutionLevel user
 
 Section "Wave Companion" SecMain
   SetOutPath "$INSTDIR"
-  File /r "${SOURCE_DIR}\*.*"
+  File /r "${SOURCE_DIR}/*"
 
   WriteRegStr HKCU "Software\WaveCompanion" "InstallDir" "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"

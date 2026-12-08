@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -607,7 +608,7 @@ static void compute_cert_sha256_fp(const mbedtls_x509_crt *crt, char *out, size_
     }
 }
 
-static void reset_slot_internal(rtc_slot_t *s, wire_tx_item_t *scratch_item)
+static void reset_slot_internal(rtc_slot_t *s)
 {
     s->reset_req = false;
     s->dtls_connected = false;
@@ -616,8 +617,10 @@ static void reset_slot_internal(rtc_slot_t *s, wire_tx_item_t *scratch_item)
     s->rx_head = s->rx_tail = s->rx_count = 0;
     s->last_stun_us = 0;
     mbedtls_ssl_session_reset(&s->ssl);
-    if (s->wire_tx_q && scratch_item) {
-        while (xQueueReceive(s->wire_tx_q, scratch_item, 0) == pdTRUE) {
+    if (s->wire_tx_q) {
+        wire_tx_item_t *stale = NULL;
+        while (xQueueReceive(s->wire_tx_q, &stale, 0) == pdTRUE) {
+            free(stale);
         }
     }
     if (s->idx == 0) {
@@ -707,7 +710,7 @@ static void rtc_endpoint_task(void *arg)
 
     uint8_t *rx_buf = malloc(1600);
     uint8_t *tx_buf = malloc(WIRE_MAX_PAYLOAD + 8);
-    wire_tx_item_t *tx_item = malloc(sizeof(wire_tx_item_t));
+    wire_tx_item_t *tx_item = NULL;
 
     while (1) {
         fd_set rfds;
@@ -731,7 +734,7 @@ static void rtc_endpoint_task(void *arg)
             if (s->udp_fd < 0) continue;
 
             if (s->reset_req) {
-                reset_slot_internal(s, tx_item);
+                reset_slot_internal(s);
             }
 
             if (FD_ISSET(s->udp_fd, &rfds)) {
@@ -800,7 +803,8 @@ static void rtc_endpoint_task(void *arg)
                     }
                 }
 
-                while (s->dtls_connected && xQueueReceive(s->wire_tx_q, tx_item, 0) == pdTRUE) {
+                while (s->dtls_connected && xQueueReceive(s->wire_tx_q, &tx_item, 0) == pdTRUE) {
+                    if (!tx_item) continue;
                     uint32_t total = 8 + tx_item->len;
                     tx_buf[0] = 0;
                     tx_buf[1] = 0;
@@ -813,6 +817,8 @@ static void rtc_endpoint_task(void *arg)
                     if (tx_item->len > 0) {
                         memcpy(tx_buf + 8, tx_item->payload, tx_item->len);
                     }
+                    free(tx_item);
+                    tx_item = NULL;
                     int w = mbedtls_ssl_write(&s->ssl, tx_buf, total);
                     if (w < 0 && w != MBEDTLS_ERR_SSL_WANT_READ && w != MBEDTLS_ERR_SSL_WANT_WRITE) {
                         ESP_LOGW(TAG, "[slot %d] DTLS write error: -0x%04x", i, -w);
@@ -832,7 +838,7 @@ esp_err_t rtc_endpoint_start(void)
         s_slots[i].local_port = STADIA_RTC_PORT_FOR_SLOT(i);
         snprintf(s_slots[i].local_ufrag, sizeof(s_slots[i].local_ufrag), "stadia%d", i + 1);
         s_slots[i].dtls_rx_q = calloc(DTLS_RX_Q_CAP, sizeof(dgram_pkt_t));
-        s_slots[i].wire_tx_q = xQueueCreate(WIRE_TX_Q_CAP, sizeof(wire_tx_item_t));
+        s_slots[i].wire_tx_q = xQueueCreate(WIRE_TX_Q_CAP, sizeof(wire_tx_item_t *));
         if (!s_slots[i].dtls_rx_q || !s_slots[i].wire_tx_q) {
             return ESP_ERR_NO_MEM;
         }
@@ -841,8 +847,10 @@ esp_err_t rtc_endpoint_start(void)
     if (!s_mic_opus_q) {
         return ESP_ERR_NO_MEM;
     }
-    xTaskCreatePinnedToCore(rtc_endpoint_task, "rtc_ep", 10240, NULL, 6, NULL, 0);
-    return ESP_OK;
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        rtc_endpoint_task, "rtc_ep", 10240, NULL, 6, NULL, 0,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 bool rtc_endpoint_is_dtls_connected_slot(uint8_t slot)
@@ -954,7 +962,10 @@ esp_err_t rtc_endpoint_send_wire(uint8_t slot, uint16_t msg_id, const uint8_t *p
     if (payload && len > 0) {
         memcpy(item->payload, payload, len);
     }
-    BaseType_t ok = xQueueSend(s_slots[slot].wire_tx_q, item, 0);
-    free(item);
-    return ok == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+    BaseType_t ok = xQueueSend(s_slots[slot].wire_tx_q, &item, 0);
+    if (ok != pdTRUE) {
+        free(item);
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
 }

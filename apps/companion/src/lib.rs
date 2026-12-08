@@ -14,6 +14,7 @@ mod llm;
 mod mapping;
 mod mapping_page;
 pub mod network;
+mod obsidian;
 mod orchestrator;
 mod pages;
 mod statistics;
@@ -55,8 +56,25 @@ fn update_tray(wave_mark: ImageSrc) {
     );
 }
 
+fn pad_badge(letter: &'static str, bg_hex: u32) -> impl IntoElement {
+    view()
+        .w(px(19.0))
+        .h(px(19.0))
+        .rounded_full()
+        .bg(rgb(bg_hex))
+        .items_center()
+        .justify_center()
+        .child(
+            text(letter)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(0xffffff)),
+        )
+}
+
 #[component]
 pub fn App() -> impl IntoElement {
+    obsidian::init_config();
     let locale = signal(i18n::init_locale());
     let preview_position = nsh_core::element::desktop::displays()
         .into_iter()
@@ -72,6 +90,7 @@ pub fn App() -> impl IntoElement {
     let page = signal(0usize);
     let flash_wizard = signal(false);
     let onboarding_open = signal(Storage::get_item("onboarding.wifi282115.seen").is_none());
+    voxtmini::init_selected_mic(Storage::get_item(voxtmini::STORAGE_SELECTED_MIC));
     let log_drawer_open = signal(false);
 
     // Single-instance & Dock/Finder reopen: bring main window back even if hidden to tray.
@@ -180,10 +199,24 @@ pub fn App() -> impl IntoElement {
             }
         }
     });
-    let panel = signal(None::<(String, dictation::Phase, Option<String>)>);
+    let panel = signal(
+        None::<(
+            String,
+            dictation::Phase,
+            Option<String>,
+            dictation::DeliveryTarget,
+        )>,
+    );
     let draft_text = signal(String::new());
     let dictation_notice = signal(String::new());
+    let overlay_font_size = signal(
+        Storage::get_item("overlay.font_size")
+            .and_then(|s| s.parse::<f32>().ok())
+            .map(|v| v.clamp(14.0, 36.0))
+            .unwrap_or(18.0),
+    );
     let poll = dictation.clone();
+    let overlay_commands = worker.commands.clone();
     let model = signal(network::ViewState::default());
     let shared = worker.state;
     if Storage::get_item("behaviors.cleaned_defaults_v1").is_none() {
@@ -192,11 +225,18 @@ pub fn App() -> impl IntoElement {
     }
     mapping::start(shared.clone(), dictation.clone(), worker.commands.clone());
     set_interval(Duration::from_millis(150), move || {
-        let (next, draft, notice) = {
+        let (next, upd) = {
             let view = shared.lock().unwrap();
-            let (draft, notice) = poll.update_desktop(view.active_bridge.as_deref());
-            (view.clone(), draft, notice)
+            let upd = poll.update_desktop(view.active_bridge.as_deref());
+            (view.clone(), upd)
         };
+        if upd.rumble {
+            let _ = overlay_commands.send(network::Command::Rumble {
+                left: 40,
+                right: 80,
+                duration_ms: 120,
+            });
+        }
         if next.show_window_seq != last_show_seq.get() {
             last_show_seq.set(next.show_window_seq);
             desktop::set_dock_visible(true);
@@ -208,25 +248,31 @@ pub fn App() -> impl IntoElement {
                 log_ver.set(v);
             }
         }
-        let draft_value = draft
+        let draft_value = upd
+            .draft
             .as_ref()
             .map(|draft| draft.text.as_str())
             .unwrap_or_default();
         if draft_text.get() != draft_value {
             draft_text.set(draft_value.to_owned());
         }
-        let summary = draft.map(|draft| {
+        let summary = upd.draft.map(|draft| {
             (
                 draft.id().to_owned(),
                 draft.phase.clone(),
                 draft.target_name().map(str::to_owned),
+                draft.delivery,
             )
         });
         if summary != panel.get() {
+            log::info!(
+                "dictation-preview panel changed: is_some={}",
+                summary.is_some()
+            );
             panel.set(summary);
         }
-        if notice != dictation_notice.get() {
-            dictation_notice.set(notice);
+        if upd.notice != dictation_notice.get() {
+            dictation_notice.set(upd.notice);
         }
         if next != model.get() {
             model.set(next);
@@ -300,7 +346,7 @@ pub fn App() -> impl IntoElement {
                         .id("dictation-preview")
                         .kind(WindowKind::Panel)
                         .title("Stadia Wave")
-                        .default_size(Size::new(px(560.0), px(230.0)))
+                        .default_size(Size::new(px(600.0), px(284.0)))
                         .default_position(preview_position)
                         .attributes({
                             let mut attributes = WindowAttributes::default();
@@ -319,87 +365,266 @@ pub fn App() -> impl IntoElement {
                             let actions = dictation.clone();
                             move || {
                                 let paste = actions.clone();
+                                let switch_target = actions.clone();
                                 let discard = actions.clone();
-                                let copy = actions.clone();
+                                let discard_close = actions.clone();
                                 let retry = actions.clone();
                                 view()
                                     .flex_1()
                                     .p_4()
-                                    .gap_3()
+                                    .gap_2()
                                     .bg(rgb(0xf7f9f6))
                                     .text_color(rgb(0x202b28))
                                     .child(
-                                        text(move || {
-                                            let _ = locale.get();
-                                            match panel.get() {
-                                                Some((_, dictation::Phase::Ready, _)) => {
-                                                    i18n::tr(locale, "overlay.hint_actions")
-                                                }
-                                                Some((_, dictation::Phase::Error(_), _)) => {
-                                                    i18n::tr(locale, "overlay.transcribe_failed")
-                                                }
-                                                Some(_) => i18n::tr(locale, "overlay.transcribing"),
-                                                None => i18n::tr(locale, "overlay.recording"),
-                                            }
-                                        })
-                                        .text_size(px(16.0)),
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                text(move || {
+                                                    let _ = locale.get();
+                                                    match panel.get() {
+                                                        Some((_, dictation::Phase::Ready, _, _)) => {
+                                                            String::new()
+                                                        }
+                                                        Some((_, dictation::Phase::Error(_), _, _)) => {
+                                                            i18n::tr(locale, "overlay.transcribe_failed")
+                                                        }
+                                                        Some(_) => i18n::tr(locale, "overlay.transcribing"),
+                                                        None => i18n::tr(locale, "overlay.recording"),
+                                                    }
+                                                })
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(0x52635e)),
+                                            )
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        view()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .bg(rgb(0xe4f1ee))
+                                                            .child(
+                                                                text(move || {
+                                                                    let _ = locale.get();
+                                                                    match panel.get() {
+                                                                        Some((_, _, _, dictation::DeliveryTarget::Obsidian)) => {
+                                                                            let cfg = obsidian::load_config();
+                                                                            let vault = if cfg.vault.trim().is_empty() {
+                                                                                i18n::tr(locale, "obsidian.active_vault")
+                                                                            } else {
+                                                                                cfg.vault
+                                                                            };
+                                                                            i18n::tfr(locale, "overlay.target_obsidian", &[("vault", &vault)])
+                                                                        }
+                                                                        Some((_, _, Some(app_name), dictation::DeliveryTarget::Paste)) => {
+                                                                            i18n::tfr(locale, "overlay.target_app", &[("app", &app_name)])
+                                                                        }
+                                                                        Some((_, _, None, dictation::DeliveryTarget::Paste)) => {
+                                                                            i18n::tr(locale, "overlay.target_none")
+                                                                        }
+                                                                        None => String::new(),
+                                                                    }
+                                                                })
+                                                                .text_size(px(12.0))
+                                                                .text_color(rgb(0x1f3a36)),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        button()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .on_press(move || {
+                                                                let next = (overlay_font_size.get() - 2.0).clamp(14.0, 36.0);
+                                                                overlay_font_size.set(next);
+                                                                let _ = Storage::set_item("overlay.font_size", format!("{next:.0}"));
+                                                            })
+                                                            .child(text("A-").text_size(px(11.0))),
+                                                    )
+                                                    .child(
+                                                        button()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .on_press(move || {
+                                                                let next = (overlay_font_size.get() + 2.0).clamp(14.0, 36.0);
+                                                                overlay_font_size.set(next);
+                                                                let _ = Storage::set_item("overlay.font_size", format!("{next:.0}"));
+                                                            })
+                                                            .child(text("A+").text_size(px(11.0))),
+                                                    )
+                                                    .child(
+                                                        button()
+                                                            .w(px(24.0))
+                                                            .h(px(24.0))
+                                                            .rounded_full()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .on_press(move || {
+                                                                if let Some((id, _, _, _)) = panel.get() {
+                                                                    discard_close.discard(&id);
+                                                                }
+                                                            })
+                                                            .child(
+                                                                text("✕")
+                                                                    .text_size(px(12.0))
+                                                                    .text_color(rgb(0x52635e)),
+                                                            ),
+                                                    ),
+                                            ),
                                     )
                                     .child(
-                                        scroll().h(px(92.0)).child(
+                                        scroll().h(px(110.0)).child(
                                             text(move || match panel.get() {
-                                                Some((_, dictation::Phase::Error(error), _)) => {
+                                                Some((_, dictation::Phase::Error(error), _, _)) => {
                                                     error
                                                 }
                                                 _ => draft_text.get(),
                                             })
-                                            .text_size(px(18.0))
+                                            .text_size(move || px(overlay_font_size.get()))
                                             .text_color(rgb(0x202b28)),
                                         ),
                                     )
-                                    .child(text(move || dictation_notice.get()).text_size(px(12.0)))
                                     .child(
                                         view()
                                             .flex_row()
-                                            .gap_3()
+                                            .items_end()
+                                            .justify_between()
+                                            .gap_2()
                                             .child(
-                                                button()
-                                                    .p_2()
-                                                    .on_press(move || {
-                                                        if let Some((id, _, _)) = panel.get() {
-                                                            paste.confirm(&id);
-                                                        }
-                                                    })
-                                                    .child(text(move || i18n::tr(locale, "overlay.paste"))),
+                                                view()
+                                                    .gap_1()
+                                                    .child(when(
+                                                        move || {
+                                                            matches!(
+                                                                panel.get(),
+                                                                Some((_, dictation::Phase::Error(_), _, _))
+                                                            )
+                                                        },
+                                                        move || {
+                                                            let retry = retry.clone();
+                                                            button()
+                                                                .px_2()
+                                                                .py_1()
+                                                                .on_press(move || {
+                                                                    if let Some((id, _, _, _)) =
+                                                                        panel.get()
+                                                                    {
+                                                                        retry.retry(&id);
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    text(move || {
+                                                                        i18n::tr(
+                                                                            locale,
+                                                                            "overlay.retry",
+                                                                        )
+                                                                    })
+                                                                    .text_size(px(12.0)),
+                                                                )
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        text(move || dictation_notice.get())
+                                                            .text_size(px(12.0))
+                                                            .text_color(rgb(0x52635e)),
+                                                    ),
                                             )
                                             .child(
-                                                button()
-                                                    .p_2()
-                                                    .on_press(move || {
-                                                        if let Some((id, _, _)) = panel.get() {
-                                                            discard.discard(&id);
-                                                        }
-                                                    })
-                                                    .child(text(move || i18n::tr(locale, "overlay.discard"))),
-                                            )
-                                            .child(
-                                                button()
-                                                    .p_2()
-                                                    .on_press(move || {
-                                                        if let Some((id, _, _)) = panel.get() {
-                                                            copy.copy(&id);
-                                                        }
-                                                    })
-                                                    .child(text(move || i18n::tr(locale, "overlay.copy"))),
-                                            )
-                                            .child(
-                                                button()
-                                                    .p_2()
-                                                    .on_press(move || {
-                                                        if let Some((id, _, _)) = panel.get() {
-                                                            retry.retry(&id);
-                                                        }
-                                                    })
-                                                    .child(text(move || i18n::tr(locale, "overlay.retry"))),
+                                                // Stadia controller diamond layout (Top: Y, Right: B, Bottom: A)
+                                                view()
+                                                    .gap_1()
+                                                    .items_start()
+                                                    .child(
+                                                        button()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .on_press(move || {
+                                                                if let Some((id, _, _, _)) = panel.get() {
+                                                                    switch_target.toggle_delivery(&id);
+                                                                }
+                                                            })
+                                                            .child(
+                                                                view()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .child(pad_badge("Y", 0xd97706))
+                                                                    .child(
+                                                                        text(move || i18n::tr(locale, "overlay.switch_target"))
+                                                                            .text_size(px(12.5)),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        view().pl(px(52.0)).child(
+                                                            button()
+                                                                .px_2()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .on_press(move || {
+                                                                    if let Some((id, _, _, _)) =
+                                                                        panel.get()
+                                                                    {
+                                                                        discard.discard(&id);
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    view()
+                                                                        .flex_row()
+                                                                        .items_center()
+                                                                        .gap_1()
+                                                                        .child(pad_badge(
+                                                                            "B", 0xdc2626,
+                                                                        ))
+                                                                        .child(
+                                                                            text(move || {
+                                                                                i18n::tr(
+                                                                                    locale,
+                                                                                    "overlay.discard",
+                                                                                )
+                                                                            })
+                                                                            .text_size(px(12.5)),
+                                                                        ),
+                                                                ),
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        button()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .on_press(move || {
+                                                                if let Some((id, _, _, _)) = panel.get() {
+                                                                    paste.confirm(&id);
+                                                                }
+                                                            })
+                                                            .child(
+                                                                view()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .child(pad_badge("A", 0x16a34a))
+                                                                    .child(
+                                                                        text(move || {
+                                                                            let _ = locale.get();
+                                                                            match panel.get() {
+                                                                                Some((_, _, _, dictation::DeliveryTarget::Obsidian)) => {
+                                                                                    i18n::tr(locale, "overlay.append_obsidian")
+                                                                                }
+                                                                                _ => i18n::tr(locale, "overlay.paste"),
+                                                                            }
+                                                                        })
+                                                                        .text_size(px(12.5)),
+                                                                    ),
+                                                            ),
+                                                    ),
                                             ),
                                     )
                             }

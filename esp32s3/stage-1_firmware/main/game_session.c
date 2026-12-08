@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "controller_message.pb.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -316,8 +317,9 @@ static void queue_game_tx(game_slot_t *s, uint16_t msg_id, const uint8_t *payloa
     it->msg_id = msg_id;
     it->len = (uint16_t)len;
     if (payload && len > 0) memcpy(it->payload, payload, len);
-    xQueueSend(s->tx_q, it, 0);
-    free(it);
+    if (xQueueSend(s->tx_q, &it, 0) != pdTRUE) {
+        free(it);
+    }
 }
 
 static void send_rumble_packet(game_slot_t *s, uint16_t left, uint16_t right)
@@ -429,7 +431,7 @@ static void handle_game_wire(game_slot_t *s, const uint8_t *rec, size_t len)
     }
 }
 
-static void reset_slot_internal(game_slot_t *s, game_tx_item_t *scratch_item)
+static void reset_slot_internal(game_slot_t *s)
 {
     s->reset_req = false;
     s->dtls_connected = false;
@@ -444,8 +446,10 @@ static void reset_slot_internal(game_slot_t *s, game_tx_item_t *scratch_item)
     s->pulse_on = false;
     s->last_stun_us = 0;
     mbedtls_ssl_session_reset(&s->ssl);
-    if (s->tx_q && scratch_item) {
-        while (xQueueReceive(s->tx_q, scratch_item, 0) == pdTRUE) {
+    if (s->tx_q) {
+        game_tx_item_t *stale = NULL;
+        while (xQueueReceive(s->tx_q, &stale, 0) == pdTRUE) {
+            free(stale);
         }
     }
     ESP_LOGI(TAG, "[slot %u] GameSession state reset", s->idx);
@@ -522,7 +526,7 @@ static void game_session_task(void *arg)
 
     uint8_t *rx_buf = malloc(1600);
     uint8_t *tx_buf = malloc(GAME_MAX_PAYLOAD + 8);
-    game_tx_item_t *tx_item = malloc(sizeof(game_tx_item_t));
+    game_tx_item_t *tx_item = NULL;
 
     while (1) {
         fd_set rfds;
@@ -546,7 +550,7 @@ static void game_session_task(void *arg)
             if (s->udp_fd < 0) continue;
 
             if (s->reset_req) {
-                reset_slot_internal(s, tx_item);
+                reset_slot_internal(s);
             }
 
             if (FD_ISSET(s->udp_fd, &rfds)) {
@@ -648,7 +652,8 @@ static void game_session_task(void *arg)
                     send_rumble_packet(s, s->rumble_left, s->rumble_right);
                 }
 
-                while (s->dtls_connected && xQueueReceive(s->tx_q, tx_item, 0) == pdTRUE) {
+                while (s->dtls_connected && xQueueReceive(s->tx_q, &tx_item, 0) == pdTRUE) {
+                    if (!tx_item) continue;
                     uint32_t total = 8 + tx_item->len;
                     tx_buf[0] = 0; tx_buf[1] = 0;
                     tx_buf[2] = tx_item->msg_id & 0xFF;
@@ -658,6 +663,8 @@ static void game_session_task(void *arg)
                     tx_buf[6] = (total >> 16) & 0xFF;
                     tx_buf[7] = 0;
                     if (tx_item->len > 0) memcpy(tx_buf + 8, tx_item->payload, tx_item->len);
+                    free(tx_item);
+                    tx_item = NULL;
                     mbedtls_ssl_write(&s->ssl, tx_buf, total);
                 }
             }
@@ -676,11 +683,13 @@ esp_err_t game_session_start(void)
         s_slots[i].feedback_seq = 1;
         snprintf(s_slots[i].local_ufrag, sizeof(s_slots[i].local_ufrag), "game%d", i + 1);
         s_slots[i].rx_q = calloc(DTLS_RX_Q_CAP, sizeof(game_dgram_t));
-        s_slots[i].tx_q = xQueueCreate(GAME_TX_Q_CAP, sizeof(game_tx_item_t));
+        s_slots[i].tx_q = xQueueCreate(GAME_TX_Q_CAP, sizeof(game_tx_item_t *));
         if (!s_slots[i].rx_q || !s_slots[i].tx_q) return ESP_ERR_NO_MEM;
     }
-    xTaskCreatePinnedToCore(game_session_task, "game_sess", 10240, NULL, 5, NULL, 0);
-    return ESP_OK;
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        game_session_task, "game_sess", 10240, NULL, 5, NULL, 0,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 bool game_session_is_connected_slot(uint8_t slot)

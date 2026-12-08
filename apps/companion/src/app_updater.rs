@@ -114,6 +114,18 @@ fn updater_config(manifest_url: Option<&str>) -> Config {
     cfg
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
+fn detect_packaged_directory(exe: &std::path::Path) -> Option<Installation> {
+    let exe_dir = exe.parent()?;
+    let app_json = exe_dir.join("nsh").join("app.json");
+    let text = std::fs::read_to_string(app_json).ok()?;
+    let info: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if info.get("id").and_then(|v| v.as_str()) == Some(APP_ID) {
+        return Installation::directory(exe_dir, exe);
+    }
+    None
+}
+
 fn detect_installation() -> Option<Installation> {
     let cfg_bytes = serde_json::to_vec(&updater_config(None)).ok()?;
     if let Some(inst) = Installation::current(APP_ID, &cfg_bytes) {
@@ -133,6 +145,13 @@ fn detect_installation() -> Option<Installation> {
                 .is_some_and(|e| e.eq_ignore_ascii_case("app"))
         {
             return Installation::directory(app_dir, &exe);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let exe = std::env::current_exe().ok()?;
+        if let Some(inst) = detect_packaged_directory(&exe) {
+            return Some(inst);
         }
     }
     None
@@ -247,6 +266,9 @@ pub fn spawn_periodic_checker(shared: Arc<Mutex<AppUpdateState>>) {
     std::thread::Builder::new()
         .name("app-update-check".into())
         .spawn(move || {
+            if let Some(installation) = detect_installation() {
+                installation.remove_leftovers();
+            }
             std::thread::sleep(Duration::from_secs(4));
             loop {
                 run_check_now(&shared);
@@ -593,5 +615,33 @@ mod tests {
         assert_eq!(cand.version, semver::Version::new(0, 2, 0));
         assert_eq!(cand.tag, "app-v0.2.0");
         assert!(cand.changelog.contains("auto update"));
+    }
+
+    #[test]
+    fn detect_packaged_dir_matches_matching_app_json_id() {
+        let root = std::env::temp_dir().join(format!("stadiawave-upd-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let nsh_dir = root.join("nsh");
+        std::fs::create_dir_all(&nsh_dir).unwrap();
+        let exe = root.join("StadiaWave Companion.exe");
+        std::fs::write(&exe, b"").unwrap();
+
+        // Missing app.json -> None
+        assert!(detect_packaged_directory(&exe).is_none());
+
+        // Mismatched id -> None
+        std::fs::write(nsh_dir.join("app.json"), r#"{"id":"other.app"}"#).unwrap();
+        assert!(detect_packaged_directory(&exe).is_none());
+
+        // Matching id -> Some(Installation)
+        std::fs::write(
+            nsh_dir.join("app.json"),
+            format!(r#"{{"id":"{APP_ID}","version":"0.1.5"}}"#),
+        )
+        .unwrap();
+        let inst = detect_packaged_directory(&exe).expect("packaged dir should match");
+        assert!(inst.can_install());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

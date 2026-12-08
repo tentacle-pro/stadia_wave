@@ -1,4 +1,5 @@
 #include "ble_provisioner.h"
+#include "display_rpc.h"
 #include "wifi_ap.h"
 
 #include <ctype.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -658,12 +660,23 @@ esp_err_t ble_provisioner_init(void)
     ble_att_set_preferred_mtu(517);
 
     nimble_port_freertos_init(nimble_host_task);
-    xTaskCreatePinnedToCore(provision_task, "ble_prov", 24576, NULL, 5, NULL, 0);
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        provision_task, "ble_prov", 24576, NULL, 5, NULL, 0,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ok != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create ble_prov task (free_int=%luB)",
+                 (unsigned long)esp_get_free_internal_heap_size());
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
 esp_err_t ble_provisioner_start_scan(void)
 {
+    if (display_rpc_is_ready_slot(0) && display_rpc_is_ready_slot(1)) {
+        ESP_LOGW(TAG, "Max 2 controllers already connected; ignoring BLE provisioning request");
+        return ESP_ERR_NO_MEM;
+    }
     if (s_busy) {
         ESP_LOGW(TAG, "Provisioning already in progress");
         return ESP_ERR_INVALID_STATE;

@@ -254,6 +254,7 @@ static void handle_controller_to_display_req(uint8_t slot, uint32_t ticket, cons
         ESP_LOGW(TAG, "[slot %u] Controller DisconnectRequest (reason=%lu)", slot, (unsigned long)dreq.reason);
         send_rpc_response(slot, ticket, gotham_rpc_StatusCode_OK, NULL);
         s->ready = false;
+        usb_bridge_reset_slot(slot);
     } else if (variant == gotham_display_ControllerToDisplay_proxy_request_tag) {
         uint8_t *body = malloc(1024);
         uint8_t *dtc_out = malloc(640);

@@ -5,7 +5,21 @@ use std::{
 
 use tokio::sync::watch;
 
-use crate::{asr, desktop, network::ReceivedRecording};
+use crate::{asr, desktop, network::ReceivedRecording, obsidian};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoiceIntent {
+    #[default]
+    Auto,
+    ObsidianDaily,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeliveryTarget {
+    #[default]
+    Paste,
+    Obsidian,
+}
 
 #[derive(Clone, PartialEq)]
 pub enum Phase {
@@ -20,6 +34,9 @@ pub struct Draft {
     controller: String,
     bridge: String,
     target: Option<desktop::Target>,
+    pub intent: VoiceIntent,
+    pub delivery: DeliveryTarget,
+    manual_delivery: bool,
     pub phase: Phase,
     pub text: String,
 }
@@ -43,17 +60,35 @@ struct Job {
 
 #[derive(Clone, Copy)]
 enum Action {
-    Paste,
+    Confirm,
     Discard,
+    ToggleDelivery,
+}
+
+#[derive(Clone)]
+struct RecordingContext {
+    id: String,
+    target: Option<desktop::Target>,
+    intent: VoiceIntent,
+    focus_editable: Option<bool>,
 }
 
 #[derive(Default)]
 struct State {
-    recording: Option<(String, Option<desktop::Target>)>,
+    recording: Option<RecordingContext>,
     draft: Option<Draft>,
     notice: String,
     action: Option<Action>,
     paste_deadline: Option<Instant>,
+    obsidian_writing: bool,
+    obsidian_result: Option<(String, Result<String, String>)>,
+    rumble_pending: bool,
+}
+
+pub struct DesktopUpdate {
+    pub draft: Option<Draft>,
+    pub notice: String,
+    pub rumble: bool,
 }
 
 struct Inner {
@@ -182,8 +217,12 @@ impl Dictation {
         id: String,
         controller: String,
         bridge: String,
+        intent: VoiceIntent,
+        focus_editable: Option<bool>,
     ) -> Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>> {
         let frontmost = desktop::frontmost_target();
+        let obsidian_enabled = obsidian::load_config().enabled;
+        let delivery = resolve_delivery(intent, focus_editable, &frontmost, obsidian_enabled);
         let (target, language) = {
             let mut inner = self.inner.lock().unwrap();
             if inner.state.draft.is_some() {
@@ -200,6 +239,9 @@ impl Dictation {
                 controller,
                 bridge,
                 target: frontmost,
+                intent,
+                delivery,
+                manual_delivery: false,
                 phase: Phase::Working,
                 text: String::new(),
             });
@@ -293,17 +335,27 @@ impl Dictation {
         controller: String,
         bridge: String,
     ) {
+        let obsidian_enabled = obsidian::load_config().enabled;
         let mut inner = self.inner.lock().unwrap();
-        let target = inner
+        let rec = inner
             .state
             .recording
             .take()
-            .filter(|(pending, _)| pending == &id)
-            .and_then(|(_, target)| target);
+            .filter(|pending| pending.id == id);
+        let (target, intent, focus_editable) = match rec {
+            Some(ctx) => (ctx.target, ctx.intent, ctx.focus_editable),
+            None => (None, VoiceIntent::Auto, None),
+        };
         if inner.state.draft.is_some() {
-            inner.state.notice = "已有待处理草稿，请先按 A 粘贴或按 B 丢弃。".into();
+            log::warn!("receive_external_text ignored ({id}): pending draft already exists");
+            inner.state.notice = crate::i18n::t("dictation.notice_pending_draft").into();
             return;
         }
+        let delivery = resolve_delivery(intent, focus_editable, &target, obsidian_enabled);
+        log::info!(
+            "receive_external_text accepted ({id}): delivery={delivery:?}, intent={intent:?}, focus_editable={focus_editable:?}, target={:?}",
+            target.as_ref().map(|t| t.name.as_str())
+        );
         crate::statistics::update(|stats| {
             stats.received += 1;
             stats.success += 1;
@@ -318,6 +370,9 @@ impl Dictation {
             controller,
             bridge,
             target,
+            intent,
+            delivery,
+            manual_delivery: false,
             phase: Phase::Ready,
             text,
         });
@@ -330,13 +385,18 @@ impl Dictation {
         controller: String,
         bridge: String,
     ) {
+        let obsidian_enabled = obsidian::load_config().enabled;
         let mut inner = self.inner.lock().unwrap();
-        let target = inner
+        let rec = inner
             .state
             .recording
             .take()
-            .filter(|(pending, _)| pending == &id)
-            .and_then(|(_, target)| target);
+            .filter(|pending| pending.id == id);
+        let (target, intent, focus_editable) = match rec {
+            Some(ctx) => (ctx.target, ctx.intent, ctx.focus_editable),
+            None => (None, VoiceIntent::Auto, None),
+        };
+        let delivery = resolve_delivery(intent, focus_editable, &target, obsidian_enabled);
         crate::statistics::update(|stats| stats.failure += 1);
         inner.state.notice.clear();
         inner.state.draft = Some(Draft {
@@ -348,13 +408,30 @@ impl Dictation {
             controller,
             bridge,
             target,
+            intent,
+            delivery,
+            manual_delivery: false,
             phase: Phase::Error(error),
             text: String::new(),
         });
     }
 
-    pub fn recording_started(&self, id: String) {
-        self.inner.lock().unwrap().state.recording = Some((id, desktop::frontmost_target()));
+    pub fn recording_started(&self, id: String, intent: VoiceIntent) {
+        self.inner.lock().unwrap().state.recording = Some(RecordingContext {
+            id,
+            target: desktop::frontmost_target(),
+            intent,
+            focus_editable: None,
+        });
+    }
+
+    pub fn set_recording_focus(&self, id: &str, focus_editable: Option<bool>) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(rec) = inner.state.recording.as_mut()
+            && rec.id == id
+        {
+            rec.focus_editable = focus_editable;
+        }
     }
 
     pub fn recording_cancelled(&self, id: &str) {
@@ -363,32 +440,42 @@ impl Dictation {
             .state
             .recording
             .as_ref()
-            .is_some_and(|(pending, _)| pending == id)
+            .is_some_and(|pending| pending.id == id)
         {
             inner.state.recording = None;
         }
     }
 
     pub fn received(&self, recording: ReceivedRecording, controller: String, bridge: String) {
+        let obsidian_enabled = obsidian::load_config().enabled;
         let mut inner = self.inner.lock().unwrap();
-        let target = inner
+        let rec = inner
             .state
             .recording
             .take()
-            .filter(|(id, _)| id == &recording.id);
-        let Some((_, target)) = target else { return };
+            .filter(|pending| pending.id == recording.id);
+        let Some(ctx) = rec else { return };
         if let Some(draft) = &inner.state.draft {
             if draft.id() != recording.id {
                 inner.state.notice = crate::i18n::t("dictation.notice_pending_saved").into();
             }
             return;
         }
+        let delivery = resolve_delivery(
+            ctx.intent,
+            ctx.focus_editable,
+            &ctx.target,
+            obsidian_enabled,
+        );
         inner.state.notice.clear();
         inner.state.draft = Some(Draft {
             recording: recording.clone(),
             controller,
             bridge,
-            target,
+            target: ctx.target,
+            intent: ctx.intent,
+            delivery,
+            manual_delivery: false,
             phase: Phase::Working,
             text: String::new(),
         });
@@ -422,6 +509,7 @@ impl Dictation {
         }
     }
 
+    #[allow(dead_code)]
     pub fn copy(&self, id: &str) {
         let mut inner = self.inner.lock().unwrap();
         let Some(draft) = inner.state.draft.as_ref().filter(|draft| draft.id() == id) else {
@@ -443,8 +531,20 @@ impl Dictation {
             .as_ref()
             .is_some_and(|draft| draft.id() == id && draft.phase == Phase::Ready)
             && state.state.paste_deadline.is_none()
+            && !state.state.obsidian_writing
         {
-            state.state.action = Some(Action::Paste);
+            state.state.action = Some(Action::Confirm);
+        }
+    }
+
+    pub fn toggle_delivery(&self, id: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(draft) = inner.state.draft.as_mut().filter(|d| d.id() == id) {
+            draft.delivery = match draft.delivery {
+                DeliveryTarget::Paste => DeliveryTarget::Obsidian,
+                DeliveryTarget::Obsidian => DeliveryTarget::Paste,
+            };
+            draft.manual_delivery = true;
         }
     }
 
@@ -465,15 +565,31 @@ impl Dictation {
 
     pub fn mapping_blocked(&self) -> bool {
         let inner = self.inner.lock().unwrap();
-        inner.state.draft.is_some()
-            || inner.state.action.is_some()
+        inner.state.action.is_some()
             || inner.state.paste_deadline.is_some()
+            || inner.state.obsidian_writing
+    }
+
+    /// Filter out buttons owned by the dictation overlay (A/B/Y) so D-pad,
+    /// sticks, and X (left-click) remain usable in the target editor.
+    pub fn filter_mapping_held(&self, held: &[String]) -> Vec<String> {
+        let inner = self.inner.lock().unwrap();
+        if inner.state.draft.is_none() {
+            return held.to_vec();
+        }
+        held.iter()
+            .filter(|b| {
+                let lower = b.to_ascii_lowercase();
+                !matches!(lower.as_str(), "a" | "b" | "y")
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn controller_input(&self, bridge: &str, controller: &str, pressed: &[String]) {
         let mut inner = self.inner.lock().unwrap();
         let state = &mut inner.state;
-        if state.action.is_some() || state.paste_deadline.is_some() {
+        if state.action.is_some() || state.paste_deadline.is_some() || state.obsidian_writing {
             return;
         }
         let Some(draft) = state
@@ -485,16 +601,37 @@ impl Dictation {
         };
         if pressed.iter().any(|name| name.eq_ignore_ascii_case("b")) {
             state.action = Some(Action::Discard);
+        } else if pressed.iter().any(|name| name.eq_ignore_ascii_case("y")) {
+            state.action = Some(Action::ToggleDelivery);
         } else if draft.phase == Phase::Ready
             && pressed.iter().any(|name| name.eq_ignore_ascii_case("a"))
         {
-            state.action = Some(Action::Paste);
+            state.action = Some(Action::Confirm);
         }
     }
 
-    pub fn update_desktop(&self, active_bridge: Option<&str>) -> (Option<Draft>, String) {
+    pub fn update_desktop(&self, active_bridge: Option<&str>) -> DesktopUpdate {
         let mut inner = self.inner.lock().unwrap();
         let state = &mut inner.state;
+        if let Some((done_id, result)) = state.obsidian_result.take() {
+            state.obsidian_writing = false;
+            if state.draft.as_ref().is_some_and(|d| d.id() == done_id) {
+                match result {
+                    Ok(vault_name) => {
+                        state.clear_draft(&crate::i18n::tf(
+                            "dictation.notice_obsidian_appended",
+                            &[("vault", &vault_name)],
+                        ));
+                        state.rumble_pending = true;
+                    }
+                    Err(err) => {
+                        state.notice =
+                            crate::i18n::tf("dictation.err_obsidian_append", &[("err", &err)]);
+                    }
+                }
+            }
+        }
+
         let connected = state
             .draft
             .as_ref()
@@ -505,13 +642,88 @@ impl Dictation {
                     state.clear_draft(crate::i18n::t("dictation.notice_discarded"));
                     let _ = self.jobs.send(None);
                 }
-                Action::Paste if connected => {
-                    if let Err(error) = state.prepare_paste() {
-                        state.notice = error.to_string();
+                Action::ToggleDelivery => {
+                    if let Some(draft) = state.draft.as_mut() {
+                        draft.delivery = match draft.delivery {
+                            DeliveryTarget::Paste => DeliveryTarget::Obsidian,
+                            DeliveryTarget::Obsidian => DeliveryTarget::Paste,
+                        };
+                        draft.manual_delivery = true;
                     }
                 }
-                Action::Paste => {
-                    state.notice = crate::i18n::t("dictation.notice_reconnect_bridge").into()
+                Action::Confirm => {
+                    let is_obsidian = state
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| d.delivery == DeliveryTarget::Obsidian);
+                    if is_obsidian {
+                        if let Some(draft) = state.draft.as_ref() {
+                            if draft.text.trim().is_empty() {
+                                state.notice = crate::i18n::t("dictation.err_empty_draft").into();
+                            } else {
+                                let id = draft.id().to_owned();
+                                let text = draft.text.clone();
+                                let cfg = obsidian::load_config();
+                                state.obsidian_writing = true;
+                                state.notice =
+                                    crate::i18n::t("dictation.notice_obsidian_writing").into();
+                                let shared = Arc::downgrade(&self.inner);
+                                std::thread::spawn(move || {
+                                    let res = obsidian::append_daily(&cfg, &text)
+                                        .map_err(|e| format!("{e:#}"));
+                                    if let Some(inner) = shared.upgrade() {
+                                        inner.lock().unwrap().state.obsidian_result =
+                                            Some((id, res));
+                                    }
+                                });
+                            }
+                        }
+                    } else if connected {
+                        // Re-check if the frontmost app lost editable focus after ASR finished,
+                        // unless the user explicitly toggled the delivery target via Y / button,
+                        // or the target is a known custom-drawn editor/terminal.
+                        let obsidian_enabled = obsidian::load_config().enabled;
+                        let allow_fallback = obsidian_enabled
+                            && state.draft.as_ref().is_some_and(|d| {
+                                !d.manual_delivery
+                                    && !d
+                                        .target
+                                        .as_ref()
+                                        .is_some_and(|t| obsidian::is_known_editable_app(&t.name))
+                            });
+                        let fallback_to_obsidian = allow_fallback
+                            && state.draft.as_ref().is_some_and(|d| d.target.is_none());
+                        #[cfg(target_os = "macos")]
+                        let fallback_to_obsidian = fallback_to_obsidian
+                            || (allow_fallback
+                                && crate::voxtmini::check_focus().is_some_and(|f| {
+                                    !f.editable && !obsidian::is_known_editable_app(&f.app)
+                                }));
+                        if fallback_to_obsidian {
+                            if let Some(draft) = state.draft.as_mut() {
+                                draft.delivery = DeliveryTarget::Obsidian;
+                                let id = draft.id().to_owned();
+                                let text = draft.text.clone();
+                                let cfg = obsidian::load_config();
+                                state.obsidian_writing = true;
+                                state.notice =
+                                    crate::i18n::t("dictation.notice_obsidian_writing").into();
+                                let shared = Arc::downgrade(&self.inner);
+                                std::thread::spawn(move || {
+                                    let res = obsidian::append_daily(&cfg, &text)
+                                        .map_err(|e| format!("{e:#}"));
+                                    if let Some(inner) = shared.upgrade() {
+                                        inner.lock().unwrap().state.obsidian_result =
+                                            Some((id, res));
+                                    }
+                                });
+                            }
+                        } else if let Err(error) = state.prepare_paste() {
+                            state.notice = error.to_string();
+                        }
+                    } else {
+                        state.notice = crate::i18n::t("dictation.notice_reconnect_bridge").into();
+                    }
                 }
             }
         }
@@ -533,8 +745,35 @@ impl Dictation {
                 }
             }
         }
-        (state.draft.clone(), state.notice.clone())
+        let rumble = state.rumble_pending;
+        state.rumble_pending = false;
+        DesktopUpdate {
+            draft: state.draft.clone(),
+            notice: state.notice.clone(),
+            rumble,
+        }
     }
+}
+
+fn resolve_delivery(
+    intent: VoiceIntent,
+    focus_editable: Option<bool>,
+    target: &Option<desktop::Target>,
+    obsidian_enabled: bool,
+) -> DeliveryTarget {
+    if intent == VoiceIntent::ObsidianDaily {
+        return DeliveryTarget::Obsidian;
+    }
+    if target
+        .as_ref()
+        .is_some_and(|t| obsidian::is_known_editable_app(&t.name))
+    {
+        return DeliveryTarget::Paste;
+    }
+    if obsidian_enabled && (focus_editable == Some(false) || target.is_none()) {
+        return DeliveryTarget::Obsidian;
+    }
+    DeliveryTarget::Paste
 }
 
 impl State {
@@ -542,6 +781,8 @@ impl State {
         self.draft = None;
         self.action = None;
         self.paste_deadline = None;
+        self.obsidian_writing = false;
+        self.obsidian_result = None;
         self.notice = notice.into();
     }
 
@@ -598,6 +839,9 @@ mod tests {
                         controller: "c0".into(),
                         bridge: "bridge".into(),
                         target: None,
+                        intent: VoiceIntent::Auto,
+                        delivery: DeliveryTarget::Paste,
+                        manual_delivery: false,
                         phase: Phase::Ready,
                         text: "测试".into(),
                     }),
@@ -617,20 +861,25 @@ mod tests {
 
         dictation.controller_input("other bridge", "c0", &["b".into()]);
         dictation.controller_input("bridge", "c1", &["b".into()]);
-        assert!(dictation.update_desktop(Some("bridge")).0.is_some());
+        assert!(dictation.update_desktop(Some("bridge")).draft.is_some());
 
         dictation.controller_input("bridge", "c0", &["a".into()]);
-        let (draft, notice) = dictation.update_desktop(None);
-        assert_eq!(draft.unwrap().text, "测试");
-        assert!(notice.contains("reconnect") || notice.contains("重新连接"));
+        let upd = dictation.update_desktop(None);
+        assert_eq!(upd.draft.unwrap().text, "测试");
+        assert!(upd.notice.contains("reconnect") || upd.notice.contains("重新连接"));
 
-        dictation.controller_input("bridge", "c0", &["a".into()]);
-        let (draft, notice) = dictation.update_desktop(Some("bridge"));
-        assert_eq!(draft.unwrap().text, "测试");
-        assert!(notice.contains("target app") || notice.contains("未找到目标应用"));
+        // Toggle delivery via Y button and verify it switches to Obsidian
+        dictation.controller_input("bridge", "c0", &["y".into()]);
+        let upd = dictation.update_desktop(Some("bridge"));
+        assert_eq!(upd.draft.unwrap().delivery, DeliveryTarget::Obsidian);
+
+        // Toggle back to Paste
+        dictation.controller_input("bridge", "c0", &["y".into()]);
+        let upd = dictation.update_desktop(Some("bridge"));
+        assert_eq!(upd.draft.unwrap().delivery, DeliveryTarget::Paste);
 
         dictation.controller_input("bridge", "c0", &["b".into()]);
-        assert!(dictation.update_desktop(Some("bridge")).0.is_none());
+        assert!(dictation.update_desktop(Some("bridge")).draft.is_none());
     }
 
     #[test]
@@ -639,7 +888,12 @@ mod tests {
         let dictation = Dictation {
             inner: Arc::new(Mutex::new(Inner {
                 state: State {
-                    recording: Some(("recording".into(), None)),
+                    recording: Some(RecordingContext {
+                        id: "recording".into(),
+                        target: None,
+                        intent: VoiceIntent::Auto,
+                        focus_editable: Some(true),
+                    }),
                     ..State::default()
                 },
                 target: asr::Target {

@@ -160,8 +160,13 @@ PY
   fi
 
   SIGN_ARGS=()
-  if [ "$NSH_TARGET" = "macos" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-    SIGN_ARGS=(--sign "$APPLE_SIGNING_IDENTITY")
+  if [ "$NSH_TARGET" = "macos" ]; then
+    if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+      APPLE_SIGNING_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)
+    fi
+    if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+      SIGN_ARGS=(--sign "$APPLE_SIGNING_IDENTITY")
+    fi
   fi
 
   APP_NAME=$(python3 -c 'import json; print(json.load(open("apps/companion/nsh.json", encoding="utf-8"))["name"])')
@@ -179,6 +184,8 @@ PY
 
   MAC_ARCHIVE=""
   DMG_PATH=""
+  WIN_ARCHIVE=""
+  WIN_SETUP_EXE=""
   if [ "$NSH_TARGET" = "macos" ]; then
     APP_BUNDLE="apps/companion/.nsh/out/${APP_NAME}.app"
     MAC_ARCHIVE=$(find apps/companion/.nsh/out -maxdepth 1 -name "*-${VERSION}-macos-*.tar.gz" | head -n 1)
@@ -269,11 +276,70 @@ PY
         xcrun stapler validate "$DMG_PATH"
       fi
     fi
+
+    # Cross-compile Windows release & NSIS installer locally via cargo-xwin + makensis
+    if command -v cargo-xwin >/dev/null 2>&1; then
+      echo "Cross-compiling Windows release on macOS (cargo-xwin)..."
+      WIN_PATH="$PATH"
+      [ -d "/opt/homebrew/opt/llvm/bin" ] && WIN_PATH="/opt/homebrew/opt/llvm/bin:$WIN_PATH"
+      [ -d "/opt/homebrew/opt/lld@22/bin" ] && WIN_PATH="/opt/homebrew/opt/lld@22/bin:$WIN_PATH"
+      [ -d "/opt/homebrew/opt/lld/bin" ] && WIN_PATH="/opt/homebrew/opt/lld/bin:$WIN_PATH"
+      (
+        export PATH="$WIN_PATH"
+        export XWIN_SDK_VERSION="${XWIN_SDK_VERSION:-10.0.22621}"
+        cd apps/companion
+        rm -rf ".nsh/out/${APP_NAME}"
+        nsh package --target windows --app-version "$VERSION"
+      )
+      WIN_ARCHIVE=$(find apps/companion/.nsh/out -maxdepth 1 -name "*-${VERSION}-windows-*.zip" | head -n 1)
+      WIN_DIR="$ROOT_DIR/apps/companion/.nsh/out/${APP_NAME}"
+      WIN_EXE=$(find "$WIN_DIR" -maxdepth 1 -name "*.exe" -print -quit | xargs -I{} basename "{}")
+      if [ -n "$WIN_EXE" ] && command -v makensis >/dev/null 2>&1; then
+        WIN_SETUP_EXE="apps/companion/.nsh/out/${APP_SLUG}-${VERSION}-windows-x86_64-setup.exe"
+        rm -f "$WIN_SETUP_EXE"
+        NSIS_ICON_ARGS=()
+        [ -f "$ROOT_DIR/apps/companion/assets/icon.ico" ] && NSIS_ICON_ARGS=("-DICON_FILE=$ROOT_DIR/apps/companion/assets/icon.ico")
+        makensis -DVERSION="$VERSION" "-DEXE_NAME=$WIN_EXE" "${NSIS_ICON_ARGS[@]}" \
+          "-DSOURCE_DIR=$WIN_DIR" "-DOUT_FILE=$ROOT_DIR/$WIN_SETUP_EXE" \
+          scripts/windows-installer.nsi
+      else
+        echo "Note: makensis not found or .exe missing; skipping NSIS installer."
+      fi
+    else
+      echo "Note: cargo-xwin not found; skipping local Windows cross-build."
+    fi
+  fi
+
+  # Generate signed updater manifest (latest.json + latest.json.sig)
+  UPDATE_KEY_PATH="${NSH_UPDATE_KEY_PATH:-$HOME/.config/stadiawave/update.secret}"
+  UPDATE_ARCHIVES=()
+  [ -n "$MAC_ARCHIVE" ] && [ -f "$MAC_ARCHIVE" ] && UPDATE_ARCHIVES+=("$MAC_ARCHIVE")
+  [ -n "$WIN_ARCHIVE" ] && [ -f "$WIN_ARCHIVE" ] && UPDATE_ARCHIVES+=("$WIN_ARCHIVE")
+
+  MANIFEST_JSON=""
+  MANIFEST_SIG=""
+  if [ "${#UPDATE_ARCHIVES[@]}" -gt 0 ] && [ -f "$UPDATE_KEY_PATH" ]; then
+    REPO_SLUG="${GITHUB_REPOSITORY:-tentacle-pro/stadia_wave}"
+    echo "Signing latest.json with $UPDATE_KEY_PATH..."
+    nsh update-manifest "${UPDATE_ARCHIVES[@]}" \
+      --entry apps/companion \
+      --key "$UPDATE_KEY_PATH" \
+      --notes "$NOTES_FILE" \
+      --base-url "https://github.com/${REPO_SLUG}/releases/download/${TAG}/" \
+      -o apps/companion/.nsh/out
+    MANIFEST_JSON="apps/companion/.nsh/out/latest.json"
+    MANIFEST_SIG="apps/companion/.nsh/out/latest.json.sig"
+  else
+    echo "Note: update key not found at $UPDATE_KEY_PATH; skipping latest.json signing."
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[dry-run] Local package generated under apps/companion/.nsh/out/"
-    [ -n "$DMG_PATH" ] && echo "[dry-run] DMG: $DMG_PATH"
+    echo "[dry-run] Local packages generated under apps/companion/.nsh/out/"
+    [ -n "$MAC_ARCHIVE" ] && echo "[dry-run] macOS archive: $MAC_ARCHIVE"
+    [ -n "$DMG_PATH" ] && echo "[dry-run] macOS DMG: $DMG_PATH"
+    [ -n "$WIN_ARCHIVE" ] && echo "[dry-run] Windows ZIP: $WIN_ARCHIVE"
+    [ -n "$WIN_SETUP_EXE" ] && echo "[dry-run] Windows NSIS: $WIN_SETUP_EXE"
+    [ -n "$MANIFEST_JSON" ] && echo "[dry-run] Manifest: $MANIFEST_JSON (+ .sig)"
     echo "[dry-run] Skipped git commit, git tag ($TAG), and git push."
     exit 0
   fi
@@ -287,24 +353,25 @@ PY
   fi
 
   RELEASE_FILES=("$MAC_ARCHIVE")
-  if [ -n "$DMG_PATH" ] && [ -f "$DMG_PATH" ]; then
-    RELEASE_FILES+=("$DMG_PATH")
-  fi
+  [ -n "$DMG_PATH" ] && [ -f "$DMG_PATH" ] && RELEASE_FILES+=("$DMG_PATH")
+  [ -n "$WIN_ARCHIVE" ] && [ -f "$WIN_ARCHIVE" ] && RELEASE_FILES+=("$WIN_ARCHIVE")
+  [ -n "$WIN_SETUP_EXE" ] && [ -f "$WIN_SETUP_EXE" ] && RELEASE_FILES+=("$WIN_SETUP_EXE")
+  [ -n "$MANIFEST_JSON" ] && [ -f "$MANIFEST_JSON" ] && RELEASE_FILES+=("$MANIFEST_JSON")
+  [ -n "$MANIFEST_SIG" ] && [ -f "$MANIFEST_SIG" ] && RELEASE_FILES+=("$MANIFEST_SIG")
 
   git add Cargo.toml Cargo.lock apps/companion/nsh.json scripts/companion-Info.plist
   git commit -m "chore(release): wave companion v${VERSION}"
   git tag "${TAG_ARGS[@]}"
   git push origin HEAD
+  git push origin "$TAG"
 
-  echo "Creating draft release ${TAG} and uploading ${RELEASE_FILES[*]}..."
+  echo "Publishing GitHub Release ${TAG} with ${RELEASE_FILES[*]}..."
   gh release create "$TAG" "${RELEASE_FILES[@]}" \
-    --draft \
     --target "$(git rev-parse HEAD)" \
     --title "Wave Companion ${TAG}" \
     --notes-file "$NOTES_FILE"
 
-  git push origin "$TAG"
-  echo "Done! Draft release created with macOS artifacts and ${TAG} pushed; GitHub Actions will build Windows, sign latest.json, and publish."
+  echo "Done! Wave Companion ${TAG} published directly from local machine."
 else
   python3 - "$VERSION" <<'PY'
 import pathlib, re, sys

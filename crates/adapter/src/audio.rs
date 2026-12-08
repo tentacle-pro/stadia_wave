@@ -20,6 +20,33 @@ pub fn default_output_device_name() -> Option<String> {
     dev.name().ok()
 }
 
+/// Return deduplicated friendly names of all available OS audio input devices,
+/// with any `"StadiaWave*"` device sorted first and remaining devices sorted
+/// case-insensitively.
+pub fn list_input_device_names() -> Vec<String> {
+    let host = cpal::default_host();
+    let Ok(devs) = host.input_devices() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for dev in devs {
+        if let Ok(name) = dev.name() {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && !names.iter().any(|existing| existing == trimmed) {
+                names.push(trimmed.to_owned());
+            }
+        }
+    }
+    names.sort_by(|a, b| {
+        let a_stadia = a.to_ascii_lowercase().contains("stadiawave");
+        let b_stadia = b.to_ascii_lowercase().contains("stadiawave");
+        b_stadia
+            .cmp(&a_stadia)
+            .then_with(|| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()))
+    });
+    names
+}
+
 /// Incremental linear resampler from `source_rate` f32 mono samples to
 /// 16 kHz mono 16-bit little-endian PCM chunks of `STREAM_CHUNK_BYTES`.
 struct LivePcmStreamer {
@@ -97,7 +124,7 @@ impl ActiveRecording {
     /// Start capturing audio from the `StadiaWave Mic` UAC input device
     /// (falling back to the system default input device if not found).
     pub fn start() -> Result<Self> {
-        Self::start_with_stream(None)
+        Self::start_for_device(None, None)
     }
 
     /// Start capturing audio while optionally emitting real-time 16 kHz mono
@@ -107,16 +134,54 @@ impl ActiveRecording {
     pub fn start_with_stream(
         on_pcm: Option<Box<dyn FnMut(Vec<u8>) + Send + 'static>>,
     ) -> Result<Self> {
+        Self::start_for_device(None, on_pcm)
+    }
+
+    /// Start capturing audio from a preferred input device name (exact match,
+    /// then case-insensitive substring match), falling back to `StadiaWave Mic`
+    /// and finally the OS default input device.
+    pub fn start_for_device(
+        preferred_device: Option<&str>,
+        on_pcm: Option<Box<dyn FnMut(Vec<u8>) + Send + 'static>>,
+    ) -> Result<Self> {
         let host = cpal::default_host();
-        let device = host
+        let preferred = preferred_device
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let all_inputs: Vec<cpal::Device> = host
             .input_devices()
             .ok()
-            .and_then(|mut devs| {
-                devs.find(|d| {
-                    d.name()
-                        .map(|n| n.to_ascii_lowercase().contains("stadiawave"))
-                        .unwrap_or(false)
-                })
+            .map(|devs| devs.collect())
+            .unwrap_or_default();
+
+        let device = preferred
+            .and_then(|query| {
+                let q_lower = query.to_ascii_lowercase();
+                all_inputs
+                    .iter()
+                    .find(|d| {
+                        d.name()
+                            .map(|n| n.eq_ignore_ascii_case(query))
+                            .unwrap_or(false)
+                    })
+                    .or_else(|| {
+                        all_inputs.iter().find(|d| {
+                            d.name()
+                                .map(|n| n.to_ascii_lowercase().contains(&q_lower))
+                                .unwrap_or(false)
+                        })
+                    })
+                    .cloned()
+            })
+            .or_else(|| {
+                all_inputs
+                    .iter()
+                    .find(|d| {
+                        d.name()
+                            .map(|n| n.to_ascii_lowercase().contains("stadiawave"))
+                            .unwrap_or(false)
+                    })
+                    .cloned()
             })
             .or_else(|| host.default_input_device())
             .context("未找到可用的音频输入设备（请确认 StadiaWave Mic 已连接）")?;

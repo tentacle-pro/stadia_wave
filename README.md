@@ -13,9 +13,7 @@
 
 </div>
 
-<!-- ![StadiaWave Hero Banner](docs/assets/hero-banner.png) -->
-> 📷 **Image Placeholder — `docs/assets/hero-banner.png`** *(Concept / Hero Visual, 16:9, ~1600×900)*  
-> **What to show**: A clean desk scene or polished graphic featuring a Google Stadia Controller with 3.5mm headphones plugged in, a compact ESP32-S3 USB dongle plugged into a laptop/desktop, and subtle visual callouts for **"Driverless Wireless Gamepad"**, **"48kHz Stereo + PTT Mic"**, and **"Voice Vibe Coding"**.
+![StadiaWave Hero Banner](docs/assets/hero-banner.webp)
 
 ---
 
@@ -62,9 +60,7 @@ flowchart LR
     ESP32 -.->|"Mode 3: Standalone (Planned)"| M3["Smart Home Voice Hub<br/>(USB Charger · Independent Wi-Fi STA)"]
 ```
 
-<!-- ![Three-Mode Concept Diagram](docs/assets/three-modes-diagram.png) -->
-> 📷 **Image Placeholder — `docs/assets/three-modes-diagram.png`** *(Concept Infographic, 16:9, ~1600×900)*  
-> **What to show**: A clean illustrated diagram showing the 3 modes side by side: (1) **Gamepad Mode** plugged into Mac/PC for gaming with headset; (2) **Remote Mode** with `StadiaWave Companion` controlling an IDE/terminal via voice + shortcuts; (3) **Smart Home Hub (Planned)** plugged into a USB wall charger.
+![Three-Mode Concept Diagram](docs/assets/three-modes-diagram.webp)
 
 | Mode | How to Enter | USB Identity | Persisted in NVS? | Primary Use |
 | :--- | :--- | :--- | :---: | :--- |
@@ -92,9 +88,7 @@ The Stage 1 firmware turns a single `ESP32-S3-N16R8` board into a self-contained
   - **Microphone (`StadiaWave Mic`)**: Core 0 Opus decoding with `+12dB` default gain (`-12dB..+24dB` OS slider); **standard PTT behavior** — muted by default with solid white LED, hold **`Assistant`** to unmute (auto-muting the first 3 frames to suppress hardware click), release to stop.
   - **Real-world benchmark**: Dual-core full-duplex Opus encoding + decoding uses only **39.0% of Core 1** (`7.79ms / 20ms`) at **50fps with zero dropped frames**.
 
-<!-- ![ESP32-S3 Hardware Setup Photo](docs/assets/hardware-setup.jpg) -->
-> 📷 **Image Placeholder — `docs/assets/hardware-setup.jpg`** *(Real Hardware Photo, 4:3 or 16:9, ~1400×900)*  
-> **What to show**: Close-up photo of the `ESP32-S3-N16R8` dual-USB board beside the Stadia Controller, with clear callout arrows labeling: ① **USB-OTG Port** (connect to Mac/PC for gamepad & audio), ② **UART Port** (flashing & serial logs only), and ③ **`BOOT` (`GPIO0`) Button** (1-click BLE pairing).
+![ESP32-S3 Hardware Setup Photo](docs/assets/hardware-setup.webp)
 
 ---
 
@@ -102,9 +96,7 @@ The Stage 1 firmware turns a single `ESP32-S3-N16R8` board into a self-contained
 
 `StadiaWave Companion` is a lightweight native desktop application built in **Rust (`1.97`, edition `2024`) + NSH `0.7.2`**. It talks directly to your ESP32-S3 adapter over USB (no `wave-bridge` or `stadiacast` relay needed) and unlocks three flagship workflows:
 
-<!-- ![StadiaWave Companion Overview](docs/assets/companion-overview.png) -->
-> 📷 **Image Placeholder — `docs/assets/companion-overview.png`** *(Desktop App Screenshot, ~1020×520)*  
-> **What to show**: Main Overview screen of `Wave Companion` showing the **"Computer — ESP32-S3 Adapter — Stadia Controller"** visual topology, live battery & 3.5mm headset telemetry, and the central **Gamepad ↔ Remote** one-click mode toggle card.
+![StadiaWave Companion Overview](docs/assets/companion-overview.webp)
 
 ### 1. Voice Vibe Coding (Man-in-the-Loop Dictation)
 Code from the couch or step back from your keyboard without blind auto-typing mistakes:
@@ -117,27 +109,21 @@ Code from the couch or step back from your keyboard without blind auto-typing mi
   - **Streaming WebSocket**: ByteDance Doubao (SAUC), Alibaba Cloud Bailian (DashScope), Google Gemini Live
   - **File Upload**: OpenAI Whisper/Transcribe, StepFun, Zhipu GLM-ASR, Xiaomi MiMo (plus any OpenAI-compatible endpoint)
 
-<!-- ![Voice Vibe Coding Overlay](docs/assets/voice-vibe-coding.png) -->
-> 📷 **Image Placeholder — `docs/assets/voice-vibe-coding.png`** *(Real Usage Screenshot, 16:9, ~1600×900)*  
-> **What to show**: A coding IDE (e.g. Cursor / VS Code / Terminal) in the background with the StadiaWave floating voice draft overlay visible in front, displaying a transcribed coding prompt and the **`A Paste · B Discard`** action hints.
+![Voice Vibe Coding Overlay](docs/assets/voice-vibe-coding.webp)
 
 ### 2. Desktop Button Mapping & Rhai Behavior Runtime
 Turn all 17 controller inputs into a programmable desktop remote when in Remote Mode:
 - **Built-in Desktop Controls**: Left stick pointer movement, right stick scrolling, `L2`/`R2` speed boost & precision slow-down, `X`/`Y` mouse clicks & drag, `L1` app switcher, `D-Pad` workspace switching, and interactive shortcut recording.
 - **Sandboxed Rhai Behavior Engine**: Write or load hot-reloadable JSON + Rhai behavior rules with scoped key-lease management (automatically releasing held keys on disconnect, voice takeover, or error).
 
-<!-- ![Companion Mapping & ASR Settings](docs/assets/companion-mapping-asr.png) -->
-> 📷 **Image Placeholder — `docs/assets/companion-mapping-asr.png`** *(Desktop App Screenshot / Side-by-Side Collage, 16:9)*  
-> **What to show**: Left: Button Mapping screen with visual Stadia controller hotspots and shortcut recorder. Right: Settings screen showing the macOS VoxtMini card and the 2-column remote ASR provider cards (`Streaming` / `Upload` badges).
+![Companion Mapping & ASR Settings](docs/assets/companion-mapping-asr.webp)
 
 ### 3. Built-in Official Firmware Flasher (`Stage 2.5`)
 Already flashed your Stadia Controller to Google's official Bluetooth mode and want to switch back to Wi-Fi for StadiaWave — or switch back to Bluetooth anytime?
 - `Wave Companion` includes a **5-step guided USB flasher** (`crates/flasher`) supporting free **Wi-Fi (`282115`) ↔ Bluetooth (`337784`)** official firmware switching across macOS, Windows, and Linux — no Chrome WebUSB required.
 - **Zero proprietary binaries bundled**: Fetches from verified community mirrors on demand (or imports local `.bin` files) with mandatory **SHA-256 verification**, **hardware serial/DVT guardrails**, and **low-battery (<10%) brick protection**.
 
-<!-- ![StadiaWave Built-in Firmware Flasher](docs/assets/companion-flasher.png) -->
-> 📷 **Image Placeholder — `docs/assets/companion-flasher.png`** *(Desktop App Screenshot, ~1020×520)*  
-> **What to show**: The 5-step Stadia Controller Firmware Flasher wizard inside `Wave Companion` (Verify → Unlock NXP SDP → Flash Progress → Complete), highlighting the Wi-Fi `282115` ↔ Bluetooth `337784` selector and safety checks.
+![StadiaWave Built-in Firmware Flasher](docs/assets/companion-flasher.webp)
 
 ---
 

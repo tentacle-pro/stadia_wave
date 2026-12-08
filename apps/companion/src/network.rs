@@ -42,6 +42,7 @@ pub struct ViewState {
     pub firmware_version: Option<String>,
     pub dual_usb_active: bool,
     pub slots_swapped: bool,
+    pub tandem_mode: bool,
     pub active_remote_slot: u8,
     pub slots: [wave_adapter::SlotTelemetry; 2],
     pub recording: Option<String>,
@@ -70,6 +71,7 @@ impl Default for ViewState {
             firmware_version: None,
             dual_usb_active: false,
             slots_swapped: false,
+            tandem_mode: false,
             active_remote_slot: 0,
             slots: [wave_adapter::SlotTelemetry::default(); 2],
             recording: None,
@@ -96,6 +98,7 @@ pub enum Command {
     SetRemoteSlot {
         slot: u8,
     },
+    SetTandemMode(bool),
     TriggerBleProv,
     EnterBootloader,
     HidKeyboard {
@@ -166,6 +169,7 @@ fn clear_remote_session(state: &Arc<Mutex<ViewState>>, mode: AdapterMode) {
     s.charging = false;
     s.dual_usb_active = false;
     s.slots_swapped = false;
+    s.tandem_mode = false;
     s.active_remote_slot = 0;
     s.slots = [wave_adapter::SlotTelemetry::default(); 2];
     s.recording = None;
@@ -398,7 +402,44 @@ fn run_usb_worker(
                         state.lock().unwrap().command_result = format!("{err:#}");
                     }
                 }
+                Command::SetTandemMode(enabled) => {
+                    let res = if let Some(remote) = &conn {
+                        remote.set_tandem_mode(enabled)
+                    } else if let Some(gp) = &gp_conn {
+                        gp.set_tandem_mode(enabled)
+                    } else {
+                        let mode = wave_adapter::detect_mode(&mut api);
+                        match GamepadConnection::open(&mut api, mode) {
+                            Ok(Some(gp)) => {
+                                let r = gp.set_tandem_mode(enabled);
+                                gp_conn = Some(gp);
+                                r
+                            }
+                            Ok(None) => {
+                                Err(anyhow::anyhow!("{}", crate::i18n::t("network.no_adapter")))
+                            }
+                            Err(err) => Err(err),
+                        }
+                    };
+                    match res {
+                        Ok(()) => {
+                            state.lock().unwrap().tandem_mode = enabled;
+                        }
+                        Err(err) => {
+                            state.lock().unwrap().command_result = format!("{err:#}");
+                        }
+                    }
+                }
                 Command::TriggerBleProv => {
+                    let both_connected = {
+                        let s = state.lock().unwrap();
+                        s.slots[0].ready && s.slots[1].ready
+                    };
+                    if both_connected {
+                        state.lock().unwrap().command_result =
+                            crate::i18n::t("overview.max_two_controllers").into();
+                        continue;
+                    }
                     let res = if let Some(remote) = &conn {
                         remote.trigger_ble_prov()
                     } else if let Some(gp) = &gp_conn {
@@ -590,55 +631,82 @@ fn run_usb_worker(
                         mic_restore_at = None;
                         let _ = remote.set_mic_mode(1);
                         let rec_id = Uuid::new_v4().to_string();
+                        let intent = if tel.held.iter().any(|b| b == "l2") {
+                            crate::dictation::VoiceIntent::ObsidianDaily
+                        } else {
+                            crate::dictation::VoiceIntent::Auto
+                        };
                         if dictation.as_ref().is_some_and(Dictation::uses_voxtmini) {
                             #[cfg(target_os = "macos")]
                             {
                                 log::info!(
-                                    "Assistant PTT pressed -> VoxtMini trigger start ({rec_id})"
+                                    "Assistant PTT pressed -> VoxtMini trigger start ({rec_id}, intent={intent:?})"
                                 );
                                 if let Some(d) = &dictation {
-                                    d.recording_started(rec_id.clone());
+                                    d.recording_started(rec_id.clone(), intent);
                                 }
                                 state.lock().unwrap().recording = Some(rec_id.clone());
                                 voxtmini_rec_id = Some(rec_id.clone());
                                 let st = state.clone();
                                 let dict = dictation.clone();
                                 std::thread::spawn(move || {
-                                    if let Err(err) = crate::voxtmini::start_session(
-                                        "transcribe",
-                                        crate::voxtmini::DEFAULT_MIC_QUERY,
-                                    ) {
-                                        let msg = format!("{err:#}");
-                                        {
-                                            let mut s = st.lock().unwrap();
-                                            s.recording = None;
-                                            s.command_result = msg.clone();
+                                    let mic = crate::voxtmini::selected_mic();
+                                    match crate::voxtmini::start_session("transcribe", &mic) {
+                                        Ok(focus) => {
+                                            if let Some(d) = &dict {
+                                                d.set_recording_focus(
+                                                    &rec_id,
+                                                    focus.map(|f| f.editable),
+                                                );
+                                            }
                                         }
-                                        if let Some(d) = dict {
-                                            d.receive_external_error(
-                                                rec_id,
-                                                msg,
-                                                CONTROLLER_ID.to_owned(),
-                                                USB_BRIDGE_ID.to_owned(),
-                                            );
+                                        Err(err) => {
+                                            let msg = format!("{err:#}");
+                                            {
+                                                let mut s = st.lock().unwrap();
+                                                s.recording = None;
+                                                s.command_result = msg.clone();
+                                            }
+                                            if let Some(d) = dict {
+                                                d.receive_external_error(
+                                                    rec_id,
+                                                    msg,
+                                                    CONTROLLER_ID.to_owned(),
+                                                    USB_BRIDGE_ID.to_owned(),
+                                                );
+                                            }
                                         }
                                     }
                                 });
                             }
                         } else if dictation.as_ref().is_some_and(Dictation::uses_streaming) {
+                            let focus_editable = {
+                                #[cfg(target_os = "macos")]
+                                {
+                                    crate::voxtmini::check_focus().map(|f| f.editable)
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    None
+                                }
+                            };
                             let pcm_tx = dictation.as_ref().and_then(|d| {
                                 d.start_streaming(
                                     rec_id.clone(),
                                     CONTROLLER_ID.to_owned(),
                                     USB_BRIDGE_ID.to_owned(),
+                                    intent,
+                                    focus_editable,
                                 )
                             });
                             if let Some(tx) = pcm_tx {
-                                match ActiveRecording::start_with_stream(Some(Box::new(
-                                    move |chunk| {
+                                let mic = crate::voxtmini::selected_mic();
+                                match ActiveRecording::start_for_device(
+                                    Some(&mic),
+                                    Some(Box::new(move |chunk| {
                                         let _ = tx.send(chunk);
-                                    },
-                                ))) {
+                                    })),
+                                ) {
                                     Ok(rec) => {
                                         log::info!(
                                             "Assistant PTT pressed -> streaming {} on {}",
@@ -663,7 +731,8 @@ fn run_usb_worker(
                                 let _ = remote.set_mic_mode(2);
                             }
                         } else {
-                            match ActiveRecording::start() {
+                            let mic = crate::voxtmini::selected_mic();
+                            match ActiveRecording::start_for_device(Some(&mic), None) {
                                 Ok(rec) => {
                                     log::info!(
                                         "Assistant PTT pressed -> recording {} on {}",
@@ -671,7 +740,17 @@ fn run_usb_worker(
                                         rec.device_name()
                                     );
                                     if let Some(d) = &dictation {
-                                        d.recording_started(rec_id.clone());
+                                        d.recording_started(rec_id.clone(), intent);
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            let d2 = d.clone();
+                                            let rid = rec_id.clone();
+                                            std::thread::spawn(move || {
+                                                let ed = crate::voxtmini::check_focus()
+                                                    .map(|f| f.editable);
+                                                d2.set_recording_focus(&rid, ed);
+                                            });
+                                        }
                                     }
                                     state.lock().unwrap().recording = Some(rec_id.clone());
                                     active_rec = Some((rec_id, rec, false));
@@ -701,6 +780,10 @@ fn run_usb_worker(
                                     st.lock().unwrap().recording = None;
                                     match res {
                                         Ok(text) => {
+                                            log::info!(
+                                                "VoxtMini stop_and_wait ok ({rec_id}, {} chars)",
+                                                text.chars().count()
+                                            );
                                             if let Some(d) = dict {
                                                 d.receive_external_text(
                                                     rec_id,
@@ -712,6 +795,9 @@ fn run_usb_worker(
                                         }
                                         Err(err) => {
                                             let msg = format!("{err:#}");
+                                            log::warn!(
+                                                "VoxtMini stop_and_wait err ({rec_id}): {msg}"
+                                            );
                                             st.lock().unwrap().command_result = msg.clone();
                                             if let Some(d) = dict {
                                                 d.receive_external_error(
@@ -797,6 +883,7 @@ fn run_usb_worker(
                         s.fallback_xinput = tel.fallback_xinput;
                         s.dual_usb_active = tel.dual_usb_active;
                         s.slots_swapped = tel.slots_swapped;
+                        s.tandem_mode = tel.tandem_mode;
                         s.active_remote_slot = tel.active_remote_slot;
                         s.slots = tel.slots;
                         let any_ready = tel.ready || tel.slots[0].ready || tel.slots[1].ready;
@@ -820,10 +907,14 @@ fn run_usb_worker(
 
                     // Drive mapping engine directly at 100Hz
                     if tel.ready {
+                        let mapping_held = match &dictation {
+                            Some(d) => d.filter_mapping_held(&tel.held),
+                            None => tel.held.clone(),
+                        };
                         crate::mapping::input(
                             USB_SESSION_ID,
                             CONTROLLER_ID,
-                            &tel.held,
+                            &mapping_held,
                             Some(tel.axes),
                             Some(tel.triggers),
                             voice_active,
@@ -924,6 +1015,7 @@ fn run_usb_worker(
                     s.charging = false;
                     s.dual_usb_active = false;
                     s.slots_swapped = false;
+                    s.tandem_mode = false;
                     s.active_remote_slot = 0;
                     s.slots = [wave_adapter::SlotTelemetry::default(); 2];
                 }
@@ -946,6 +1038,7 @@ fn run_usb_worker(
                             s.charging = tel.charging;
                             s.dual_usb_active = tel.dual_usb_active;
                             s.slots_swapped = tel.slots_swapped;
+                            s.tandem_mode = tel.tandem_mode;
                             s.active_remote_slot = tel.active_remote_slot;
                             s.slots = tel.slots;
                             if tel.firmware_version.is_some() {

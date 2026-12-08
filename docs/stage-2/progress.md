@@ -29,6 +29,15 @@
 
 ## 3. 决策与变更日志
 
+- **2026-12-08**：
+  - 概览页遥控模式「麦克风」行改造为系统输入设备下拉选择框（`nsh_base::select()`），默认仍为 `StadiaWave Mic`，支持实时枚举并选择系统内其他外接麦克风（如 DJI Mic Mini 等）持久化托管给 `VoxtMini`（`voxtmini-ctl --device`）以及本地 `cpal` 流式/上传录音使用，插拔外设自动热刷新列表。
+  - 落地「随口录 → Obsidian 今日日记」语音闭环：
+    - 依托 VoxtMini PR #166 合并后的 `voxtmini-ctl focus --json` 与 `trigger start --json` 焦点快照能力，在不新增 macOS 辅助功能权限的前提下精准判定前台是否有可编辑输入焦点；
+    - 新增 [obsidian.rs](../../apps/companion/src/obsidian.rs) 封装官方 `obsidian-cli`（`vaults` 多库探测与 `daily:append`，支持目标 `vault`、标题区块 `heading`、`- HH:mm ` 时间戳前缀及不存在当日日记时自动 `daily` 创建重试）；
+    - 在 [network.rs](../../apps/companion/src/network.rs) 与 [dictation.rs](../../apps/companion/src/dictation.rs) 实现 `VoiceIntent` 路由：单按 `Assistant` 自动按焦点分流（无焦点则路由 Obsidian 今日日记，且按 `A` 确认粘贴前若已失焦也会自动兜底），`L2 + Assistant` 无视当前焦点强制写入今日日记；
+    - 升级 [lib.rs](../../apps/companion/src/lib.rs) 语音确认浮窗：保持 `focusable = false` 绝不抢占前台焦点，顶部标明目标落点（`粘贴 → <App>` / `Obsidian · <Vault>`）、实时字号调节按钮 `A- / A+`（14–36 px 持久化）与右上角 `✕` 关闭按钮；底栏采用彩色圆形手柄按键徽章 `A`（确认，写入 Obsidian 后短震反馈）、`B`（丢弃）、`Y`（临时切换落点），并放行方向键、摇杆与 `X`（左键）供前台编辑器调整光标位置；
+    - 在 [pages.rs](../../apps/companion/src/pages.rs) 设置页新增「Obsidian 随口录」配置区（总开关、Vault 探测与快捷选择、标题区块与时间戳开关）及中英文双语词条。
+
 - **2026-12-04**：
   - 新增 macOS 构建前置自检 [scripts/macos-preflight.sh](../../scripts/macos-preflight.sh)，由 [scripts/run-companion.sh](../../scripts/run-companion.sh) 与 [scripts/package-macos.sh](../../scripts/package-macos.sh) 在编译前调用：依次校验 macOS 平台、Rust 版本（pin `1.97`）、Xcode/CLT 的 `macOS SDK`、`libclang.dylib`，以及 `#include <CoreAudio/CoreAudio.h>` 的 clang 编译探测，随后再校验签名身份。此前新机器缺 SDK 时只会看到 `coreaudio-sys` 的 bindgen panic（`failed to run custom build command` / exit 101），现在直接给出 `xcode-select --install`、`sudo xcodebuild -license accept`、`rustup update` 等对应修复命令。
   - 重新解析并提交 `Cargo.lock`（仅 lock 文件，+45/−119，无 manifest/源码改动）：升级 27 个传递依赖（`rustls 0.23.48`、`http 1.6.0`、`jiff 1.1.0`、`anstyle` 系列等），移除已无引用的 `windows-sys 0.60.2` / `windows-targets 0.53.5` 子树；消除过期 lock 导致构建脚本（如 `coreaudio-sys`）复用陈旧指纹产物而偶发 panic 的隐患，`cargo check --workspace --all-targets --locked` 通过。

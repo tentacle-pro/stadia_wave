@@ -6,7 +6,7 @@
 
 ## 0. 一键发版命令（推荐）
 
-> 发布 macOS 正式版 App 前，请先按 **3.2 节** 设置 `APPLE_SIGNING_IDENTITY` 与公证环境变量（未设置时仅做本地 ad-hoc 打包，不生成公证 DMG）。
+> 发布桌面正式版 App 前，请确保已按 **3.1 节** 配置好公证环境变量、`~/.config/stadiawave/update.secret` 与本机 Windows 交叉编译工具链（未设置公证环境变量时仅做本地签名，跳过 Apple 公证）。
 
 ```sh
 # 发布桌面客户端（自动更新 Cargo.toml / Cargo.lock / nsh.json / Info.plist，提交后打 app-v* Tag 并推送）
@@ -30,7 +30,7 @@
 | 目标 | Tag 格式 | 本地构建与上传 | GitHub Actions 职责 |
 | :--- | :--- | :--- | :--- |
 | **ESP32-S3 接收器固件** | `firmware-vX.Y.Z` | 本地 `idf.py build`（~12 秒）+ `gh release create` 上传 `.bin` 与 `manifest.json` | [firmware-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/firmware-release.yml)：从 Release 拉取 `.bin` 部署 [Web 刷机页](https://tentacle-pro.github.io/stadia_wave/)（~10 秒） |
-| **Wave Companion 桌面端** | `app-vX.Y.Z` | 本地 `nsh package --target macos`（几秒）+ 先建 Draft Release 上传 macOS `.tar.gz` | [app-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/app-release.yml)：仅在 `windows-latest` 构建 `.zip` 与 NSIS `*-setup.exe`，合并 macOS 包签名 `latest.json` 后正式发布 |
+| **Wave Companion 桌面端** | `app-vX.Y.Z` | 本地全量完成：**macOS**（签名 + 公证 + `.dmg` + `.tar.gz`）+ **Windows 交叉编译**（`cargo-xwin` + `makensis` 产出 `.zip` 与 `*-setup.exe`）+ 签名 `latest.json` + `gh release create` 直接正式发布 | [app-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/app-release.yml)：**已取消 Tag 自动触发**，仅保留 `workflow_dispatch` 手动兜底（例如需要 `windows-latest` 原生环境把图标嵌入 `.exe` PE 资源段时使用） |
 
 ---
 
@@ -70,20 +70,24 @@ WAVE_FIRMWARE_VERSION=0.1.2 idf.py build
 
 ## 3. 发布 Companion 桌面端（`app-v*`）
 
-### 3.1 一次性前置准备（只需做一次）
+### 3.1 方法一：本地一键全量发版（日常首选）
 
-确保 GitHub 仓库 **Settings → Secrets and variables → Actions** 已配置：
-- **Name**：`NSH_UPDATE_SECRET`
-- **Value**：本机 `~/.config/stadiawave/update.secret` 的完整内容（私钥绝不提交到 Git）。
+#### 前置环境（只需配置一次）
 
-*(若本机还未生成过密钥对，可用 `nsh keygen ~/.config/stadiawave/update` 生成，对应公钥保存在 [apps/companion/nsh.json](file:///Users/dio/workspace/stadia_wave/apps/companion/nsh.json)。)*
-
-### 3.2 macOS 签名与公证环境变量（可选，推荐正式发版设置）
-
-若本地设置了签名与公证环境变量，`./scripts/release.sh app` 会自动对 `.app` 与生成的 `.dmg` 完成签名、Apple 公证与 `stapler staple` 装订，并将 `.dmg` 与 `.tar.gz` 一起上传：
+1. **自动更新签名私钥**：确保 `~/.config/stadiawave/update.secret` 存在（可通过 `NSH_UPDATE_KEY_PATH` 覆盖路径；对应公钥在 [apps/companion/nsh.json](file:///Users/dio/workspace/stadia_wave/apps/companion/nsh.json)）。
+   - 若使用云端兜底工作流，GitHub 仓库 Secrets 中也需同步保存同名私钥 `NSH_UPDATE_SECRET`。
+2. **macOS Windows 交叉编译工具链**（已在当前 Mac 配齐）：
+   - `rustup target add x86_64-pc-windows-msvc`
+   - `cargo install --locked cargo-xwin`（缓存 Windows SDK `10.0.22621`：`XWIN_SDK_VERSION=10.0.22621`）
+   - Homebrew 安装：`brew install llvm lld@22 makensis`（脚本会自动把 `/opt/homebrew/opt/llvm/bin` 与 `/opt/homebrew/opt/lld@22/bin` 注入 `PATH`）
+   - 注：macOS 交叉打包的 `StadiaWave Companion.exe` 在 Windows 资源管理器里显示默认图标（应用窗口、托盘与 NSIS `-setup.exe` 安装包图标均正常）。
+3. **macOS 签名与公证环境变量**：
+   - `APPLE_SIGNING_IDENTITY` 可不手动设，脚本会自动从钥匙串查找 `Developer ID Application: ...`；
+   - 公证凭据按以下任一方式配置（未设置时跳过公证）：
 
 ```sh
-export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+# 可选：显式指定证书名
+# export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 
 # 公证凭据三选一：
 # 1) Keychain profile（推荐）：
@@ -98,21 +102,31 @@ export APPLE_NOTARY_PROFILE="your-notary-profile"
 # export APPLE_API_KEY_PATH="/path/to/AuthKey.p8"
 ```
 
-### 3.3 命令行打 Tag 发版
+#### 执行发版
 
 ```sh
-git tag -a app-v0.1.1 -m "Wave Companion v0.1.1" -m "- 新增 xxx\n- 修复 yyy"
-git push origin app-v0.1.1
+# 1. 可选：先本地试跑打包（不 commit / 不打 tag / 不推远程 / 不发 Release）
+./scripts/release.sh --dry-run app v0.1.6
+
+# 2. 一键全量发布（macOS .dmg/.tar.gz + Windows .zip/-setup.exe + latest.json/.sig -> 直接发布 Release）
+./scripts/release.sh app v0.1.6 "- feat: xxx"
+# 或从文件读取更新日志：
+./scripts/release.sh app v0.1.6 -F release-notes.md
 ```
 
-若习惯用 Markdown 文件写说明：
+---
 
-```sh
-git tag -a app-v0.1.1 -F release-notes.md
-git push origin app-v0.1.1
-```
+### 3.2 方法二：云端 Windows 手动兜底（按需使用）
 
-> **提示**：`app-release.yml` 会自动读取 Tag 的 `-m` / `-F` 内容写入 GitHub Release 说明以及 `latest.json` 的更新日志中，用户端弹窗可直接看到。
+当需要 **原生 Windows 环境构建产物**（例如希望把 `.ico` 正式嵌入 `StadiaWave Companion.exe` 的 PE 资源段，或手头没有 Mac Windows 交叉环境）时，使用 [app-release.yml](file:///Users/dio/workspace/stadia_wave/.github/workflows/app-release.yml)（**Companion Windows Fallback Build**）：
+
+1. 确保目标版本代码与 Tag（如 `app-v0.1.6`）已推送到 GitHub；
+2. 打开 GitHub 仓库 **Actions → Companion Windows Fallback Build → Run workflow**；
+3. 填写参数：
+   - **`tag`**（必填）：输入目标 Tag，例如 `app-v0.1.6`（工作流会 checkout 该 Tag 并提取版本号 `0.1.6`）；
+   - **`upload_to_release`**（默认 `false`）：
+     - `false`：仅在当前 Run 页面生成 Windows Artifact（`.zip` 与 `-setup.exe`）供下载验证；
+     - `true`：自动从该 Release 拉取已有的 macOS `.tar.gz`，用云端原生编出的 Windows `.zip` 与 `-setup.exe` 覆盖上传，并重新签名刷新 `latest.json` / `latest.json.sig`。
 
 ---
 

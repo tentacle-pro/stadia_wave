@@ -1,12 +1,58 @@
 use std::path::Path;
 use std::process::Command;
+use std::sync::{OnceLock, RwLock};
 
 use anyhow::{Context, Result, bail};
+use nsh_core::storage::Storage;
 use serde::Deserialize;
 
 pub const CTL_PATH: &str = "/Applications/VoxtMini.app/Contents/Resources/ctl/voxtmini-ctl";
 pub const REPO_URL: &str = "https://github.com/hehehai/VoxtMini";
 pub const DEFAULT_MIC_QUERY: &str = "StadiaWave Mic";
+pub const STORAGE_SELECTED_MIC: &str = "audio.input_device";
+
+fn selected_mic_store() -> &'static RwLock<String> {
+    static CELL: OnceLock<RwLock<String>> = OnceLock::new();
+    CELL.get_or_init(|| RwLock::new(DEFAULT_MIC_QUERY.to_owned()))
+}
+
+/// Initialize the in-memory selected microphone from persisted `Storage`.
+pub fn init_selected_mic(stored: Option<String>) {
+    let value = stored
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_MIC_QUERY);
+    if let Ok(mut guard) = selected_mic_store().write() {
+        *guard = value.to_owned();
+    }
+}
+
+/// Return the currently selected microphone name (defaults to `"StadiaWave Mic"`).
+pub fn selected_mic() -> String {
+    selected_mic_store()
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_MIC_QUERY.to_owned())
+}
+
+/// Update and persist the selected microphone name used for VoxtMini and local ASR.
+pub fn set_selected_mic(name: &str) {
+    let normalized = {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            DEFAULT_MIC_QUERY
+        } else {
+            trimmed
+        }
+    };
+    if let Ok(mut guard) = selected_mic_store().write() {
+        *guard = normalized.to_owned();
+    }
+    let _ = Storage::set_item(STORAGE_SELECTED_MIC, normalized);
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoxtMiniStatus {
@@ -50,6 +96,22 @@ impl VoxtMiniStatus {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FocusInfo {
+    #[serde(default)]
+    pub pid: i32,
+    #[serde(default)]
+    pub app: String,
+    #[serde(default)]
+    pub bundle_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub subrole: String,
+    #[serde(default)]
+    pub editable: bool,
+}
+
 #[derive(Deserialize)]
 struct ControlResponse {
     #[serde(default)]
@@ -62,6 +124,8 @@ struct ControlResponse {
     error: String,
     #[serde(default)]
     devices: Vec<AudioDevice>,
+    #[serde(default)]
+    focus: Option<FocusInfo>,
 }
 
 #[derive(Deserialize)]
@@ -74,20 +138,32 @@ struct AudioDevice {
     default: bool,
 }
 
-/// Resolve the exact Core Audio `(uid, name, is_default)` of the StadiaWave USB
+/// Resolve the exact Core Audio `(uid, name, is_default)` of the requested
 /// microphone via `voxtmini-ctl devices --json`.
-pub fn resolve_stadia_mic() -> Option<(String, String, bool)> {
+pub fn resolve_mic(query: &str) -> Option<(String, String, bool)> {
     let resp = run_ctl(&["devices", "--json"]).ok()?;
     if !resp.ok {
         return None;
     }
+    let q = query.trim();
+    let q_lower = q.to_ascii_lowercase();
+    let is_default_stadia = q.is_empty() || q.eq_ignore_ascii_case(DEFAULT_MIC_QUERY);
+
     resp.devices
-        .into_iter()
-        .find(|dev| {
-            dev.name.to_ascii_lowercase().contains("stadiawave")
-                || dev.id.to_ascii_lowercase().contains("stadiawave")
+        .iter()
+        .find(|dev| dev.name.eq_ignore_ascii_case(q) || dev.id.eq_ignore_ascii_case(q))
+        .or_else(|| {
+            resp.devices.iter().find(|dev| {
+                let name_l = dev.name.to_ascii_lowercase();
+                let id_l = dev.id.to_ascii_lowercase();
+                if is_default_stadia {
+                    name_l.contains("stadiawave") || id_l.contains("stadiawave")
+                } else {
+                    name_l.contains(&q_lower) || id_l.contains(&q_lower)
+                }
+            })
         })
-        .map(|dev| (dev.id, dev.name, dev.default))
+        .map(|dev| (dev.id.clone(), dev.name.clone(), dev.default))
 }
 
 fn run_ctl(args: &[&str]) -> Result<ControlResponse> {
@@ -129,7 +205,7 @@ pub fn check_status() -> VoxtMiniStatus {
             } else {
                 resp.state
             },
-            stadia_mic: resolve_stadia_mic().map(|(uid, name, _)| (uid, name)),
+            stadia_mic: resolve_mic(&selected_mic()).map(|(uid, name, _)| (uid, name)),
         },
         Ok(resp) => classify_error(&resp.error),
         Err(err) => classify_error(&err.to_string()),
@@ -154,11 +230,20 @@ fn classify_error(raw: &str) -> VoxtMiniStatus {
 }
 
 /// Start a VoxtMini voice session (`transcribe` | `translate` | `rewrite`).
-/// If StadiaWave Mic is already the macOS default input, omit `--device` so
+/// If the target microphone is already the macOS default input, omit `--device` so
 /// VoxtMini uses the default input directly without triggering Core Audio's
 /// `CurrentDevice` reconfiguration loop.
-pub fn start_session(feature: &str, fallback_query: &str) -> Result<()> {
-    let resolved = resolve_stadia_mic();
+/// Returns the trigger-time frontmost focus snapshot when available.
+pub fn start_session(feature: &str, mic_query: &str) -> Result<Option<FocusInfo>> {
+    let effective_query = {
+        let trimmed = mic_query.trim();
+        if trimmed.is_empty() {
+            DEFAULT_MIC_QUERY
+        } else {
+            trimmed
+        }
+    };
+    let resolved = resolve_mic(effective_query);
     let mut args = vec![
         "trigger",
         feature,
@@ -181,8 +266,10 @@ pub fn start_session(feature: &str, fallback_query: &str) -> Result<()> {
             args.extend(["--device", &target_uid, "--wait-device", "1000"]);
         }
         None => {
-            log::info!("VoxtMini trigger start ({feature}) with fallback query '{fallback_query}'");
-            args.extend(["--device", fallback_query, "--wait-device", "1000"]);
+            log::info!(
+                "VoxtMini trigger start ({feature}) with fallback query '{effective_query}'"
+            );
+            args.extend(["--device", effective_query, "--wait-device", "1000"]);
         }
     }
     let resp = run_ctl(&args)?;
@@ -196,7 +283,13 @@ pub fn start_session(feature: &str, fallback_query: &str) -> Result<()> {
             crate::i18n::tf("voxtmini.err_start_rec", &[("err", &err)])
         );
     }
-    Ok(())
+    Ok(resp.focus)
+}
+
+/// Query the current frontmost input focus state via `voxtmini-ctl focus --json`.
+pub fn check_focus() -> Option<FocusInfo> {
+    let resp = run_ctl(&["focus", "--json"]).ok()?;
+    if resp.ok { resp.focus } else { None }
 }
 
 /// Stop the active VoxtMini session, wait for transcription + dictionary +
