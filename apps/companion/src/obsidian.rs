@@ -98,20 +98,43 @@ fn run_cli(args: &[String]) -> Result<String> {
         .with_context(|| crate::i18n::tf("obsidian.err_exec_cli", &[("path", prog)]))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let combined = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => format!("{stdout}\n{stderr}"),
+        (false, true) => stdout.clone(),
+        (true, false) => stderr.clone(),
+        (true, true) => String::new(),
+    };
     if !output.status.success() {
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
+        let detail = if combined.is_empty() {
             output.status.to_string()
+        } else {
+            combined
         };
         bail!("{detail}");
     }
-    if stdout.to_ascii_lowercase().starts_with("error:") {
-        bail!("{stdout}");
+    if looks_like_cli_error(&combined) {
+        bail!("{combined}");
     }
     Ok(stdout)
+}
+
+fn looks_like_cli_error(msg: &str) -> bool {
+    let lower = msg.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower.starts_with("error:")
+        || lower.starts_with("error ")
+        || lower.contains("not found")
+        || lower.contains("not enabled")
+        || lower.contains("not running")
+        || lower.contains("unable to")
+        || lower.contains("cannot ")
+        || lower.contains("failed to")
+        || lower.contains("invalid ")
+        || lower.contains("missing ")
+        || lower.contains("no active ")
+        || lower.contains("does not exist")
 }
 
 pub fn list_vaults() -> Result<Vec<String>> {
@@ -212,7 +235,7 @@ pub fn append_daily(cfg: &ObsidianConfig, text: &str) -> Result<String> {
     }
 
     let vault = cfg.vault.trim().to_owned();
-    let heading = cfg.heading.trim();
+    let heading = cfg.heading.trim().trim_start_matches('#').trim();
     let mut args = Vec::new();
     if !vault.is_empty() {
         args.push(format!("vault={vault}"));
@@ -236,14 +259,25 @@ pub fn append_daily(cfg: &ObsidianConfig, text: &str) -> Result<String> {
                 ensure_args.push(format!("vault={vault}"));
             }
             ensure_args.push("daily".to_owned());
-            if run_cli(&ensure_args).is_ok() && run_cli(&args).is_ok() {
-                return Ok(if vault.is_empty() {
-                    crate::i18n::t("obsidian.active_vault").to_string()
-                } else {
-                    vault
-                });
+            match run_cli(&ensure_args) {
+                Ok(_) => {
+                    run_cli(&args)?;
+                    Ok(if vault.is_empty() {
+                        crate::i18n::t("obsidian.active_vault").to_string()
+                    } else {
+                        vault
+                    })
+                }
+                Err(ensure_err) => {
+                    let first = first_err.to_string();
+                    let second = ensure_err.to_string();
+                    if first == second || second.is_empty() {
+                        Err(first_err)
+                    } else {
+                        bail!("{first} ({second})")
+                    }
+                }
             }
-            Err(first_err)
         }
     }
 }
@@ -266,5 +300,18 @@ mod tests {
         let with_ts = format_entry("line one\nline two", true);
         assert!(with_ts.starts_with("- "));
         assert!(with_ts.contains(" line one\n  line two"));
+    }
+
+    #[test]
+    fn detects_cli_errors_even_with_zero_exit_code() {
+        assert!(looks_like_cli_error("Vault not found."));
+        assert!(looks_like_cli_error(
+            "Error: Daily notes plugin is not enabled."
+        ));
+        assert!(looks_like_cli_error(
+            "Failed to create daily note: template missing"
+        ));
+        assert!(!looks_like_cli_error(""));
+        assert!(!looks_like_cli_error("obsidian_data"));
     }
 }

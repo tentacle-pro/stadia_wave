@@ -225,6 +225,49 @@ pub(crate) fn modal(
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(text_color)),
                                         )
+                                        .child({
+                                            let has_logs = !st.logs.is_empty();
+                                            let log_text = st.logs.join("\n");
+                                            when(
+                                                move || has_logs,
+                                                move || {
+                                                    let t = log_text.clone();
+                                                    scroll()
+                                                        .mt_1()
+                                                        .max_h(px(120.0))
+                                                        .p_2()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xf4f8f7))
+                                                        .border_1()
+                                                        .border_color(rgb(0xdbe7e3))
+                                                        .child(
+                                                            text(t)
+                                                                .text_size(px(10.5))
+                                                                .text_color(rgb(MUTED)),
+                                                        )
+                                                },
+                                            )
+                                        })
+                                        .child(when(
+                                            move || is_err,
+                                            move || {
+                                                view()
+                                                    .mt_1()
+                                                    .p_2()
+                                                    .rounded_md()
+                                                    .bg(rgb(0xfffbeb))
+                                                    .border_1()
+                                                    .border_color(rgb(0xfde68a))
+                                                    .child(
+                                                        text(i18n::tr(
+                                                            locale,
+                                                            "adapter_update.manual_boot_tip",
+                                                        ))
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(0x92400e)),
+                                                    )
+                                            },
+                                        ))
                                         .into_element()
                                 }))
                                 .child(rule())

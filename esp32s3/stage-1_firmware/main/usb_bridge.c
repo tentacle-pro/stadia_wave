@@ -15,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_private/usb_phy.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "soc/rtc_cntl_reg.h"
@@ -1570,8 +1571,17 @@ static void usb_hid_task(void *arg)
                 usb_del_phy(s_phy_hdl);
                 s_phy_hdl = NULL;
             }
+            // Route internal USB PHY back to hardware USB-Serial/JTAG (303A:1001) before download reboot
+            usb_phy_config_t jtag_phy = {
+                .controller = USB_PHY_CTRL_SERIAL_JTAG,
+                .target = USB_PHY_TARGET_INT,
+            };
+            usb_phy_handle_t jtag_hdl = NULL;
+            (void)usb_new_phy(&jtag_phy, &jtag_hdl);
             REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
-            esp_restart();
+            // Use esp_rom_software_reset_system() directly instead of esp_restart() so IDF's
+            // 1-second flashboot RTC WDT is NOT armed to kick the chip out of ROM download mode.
+            esp_rom_software_reset_system();
         }
 
         static uint8_t remote_tel_div = 0;

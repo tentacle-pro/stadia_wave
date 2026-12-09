@@ -478,67 +478,106 @@ pub fn App() -> impl IntoElement {
                                             ),
                                     )
                                     .child(
-                                        scroll().h(px(110.0)).child(
-                                            text(move || match panel.get() {
-                                                Some((_, dictation::Phase::Error(error), _, _)) => {
-                                                    error
-                                                }
-                                                _ => draft_text.get(),
-                                            })
-                                            .text_size(move || px(overlay_font_size.get()))
-                                            .text_color(rgb(0x202b28)),
-                                        ),
-                                    )
-                                    .child(
                                         view()
-                                            .flex_row()
-                                            .items_end()
-                                            .justify_between()
-                                            .gap_2()
+                                            .relative()
+                                            .flex_1()
                                             .child(
-                                                view()
-                                                    .gap_1()
-                                                    .child(when(
-                                                        move || {
-                                                            matches!(
-                                                                panel.get(),
-                                                                Some((_, dictation::Phase::Error(_), _, _))
-                                                            )
-                                                        },
-                                                        move || {
-                                                            let retry = retry.clone();
-                                                            button()
-                                                                .px_2()
-                                                                .py_1()
-                                                                .on_press(move || {
-                                                                    if let Some((id, _, _, _)) =
-                                                                        panel.get()
-                                                                    {
-                                                                        retry.retry(&id);
-                                                                    }
-                                                                })
-                                                                .child(
-                                                                    text(move || {
-                                                                        i18n::tr(
-                                                                            locale,
-                                                                            "overlay.retry",
-                                                                        )
-                                                                    })
-                                                                    .text_size(px(12.0)),
-                                                                )
-                                                        },
-                                                    ))
-                                                    .child(
-                                                        text(move || dictation_notice.get())
-                                                            .text_size(px(12.0))
-                                                            .text_color(rgb(0x52635e)),
-                                                    ),
+                                                scroll().flex_1().pb(px(52.0)).pr_2().child(
+                                                    text(move || match panel.get() {
+                                                        Some((
+                                                            _,
+                                                            dictation::Phase::Error(error),
+                                                            _,
+                                                            _,
+                                                        )) => error,
+                                                        _ => draft_text.get(),
+                                                    })
+                                                    .text_size(move || px(overlay_font_size.get()))
+                                                    .text_color(rgb(0x202b28)),
+                                                ),
                                             )
+                                            .child(when(
+                                                move || {
+                                                    !dictation_notice.get().trim().is_empty()
+                                                        || matches!(
+                                                            panel.get(),
+                                                            Some((
+                                                                _,
+                                                                dictation::Phase::Error(_),
+                                                                _,
+                                                                _
+                                                            ))
+                                                        )
+                                                },
+                                                move || {
+                                                    let retry = retry.clone();
+                                                    view()
+                                                        .absolute()
+                                                        .bottom_0()
+                                                        .left_0()
+                                                        .max_w(px(360.0))
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .bg(rgba(0xf7f9f6e6))
+                                                        .border_1()
+                                                        .border_color(rgba(0xdde8e4cc))
+                                                        .gap_1()
+                                                        .child(when(
+                                                            move || {
+                                                                matches!(
+                                                                    panel.get(),
+                                                                    Some((
+                                                                        _,
+                                                                        dictation::Phase::Error(_),
+                                                                        _,
+                                                                        _
+                                                                    ))
+                                                                )
+                                                            },
+                                                            move || {
+                                                                let retry = retry.clone();
+                                                                button()
+                                                                    .px_2()
+                                                                    .py_1()
+                                                                    .on_press(move || {
+                                                                        if let Some((id, _, _, _)) =
+                                                                            panel.get()
+                                                                        {
+                                                                            retry.retry(&id);
+                                                                        }
+                                                                    })
+                                                                    .child(
+                                                                        text(move || {
+                                                                            i18n::tr(
+                                                                                locale,
+                                                                                "overlay.retry",
+                                                                            )
+                                                                        })
+                                                                        .text_size(px(12.0)),
+                                                                    )
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            text(move || dictation_notice.get())
+                                                                .text_size(px(12.0))
+                                                                .text_color(rgb(0xb91c1c)),
+                                                        )
+                                                },
+                                            ))
                                             .child(
-                                                // Stadia controller diamond layout (Top: Y, Right: B, Bottom: A)
+                                                // Translucent floating Stadia diamond cluster (Top: Y, Right: B, Bottom: A)
                                                 view()
+                                                    .absolute()
+                                                    .bottom_0()
+                                                    .right_0()
+                                                    .p_2()
                                                     .gap_1()
                                                     .items_start()
+                                                    .rounded_lg()
+                                                    .bg(rgba(0xf7f9f6d9))
+                                                    .border_1()
+                                                    .border_color(rgba(0xdde8e4cc))
                                                     .child(
                                                         button()
                                                             .px_2()
@@ -562,7 +601,7 @@ pub fn App() -> impl IntoElement {
                                                             ),
                                                     )
                                                     .child(
-                                                        view().pl(px(52.0)).child(
+                                                        view().pl(px(48.0)).child(
                                                             button()
                                                                 .px_2()
                                                                 .py_1()

@@ -13,7 +13,10 @@
 ./scripts/release.sh app v0.1.1 "- 新增应用自动升级与签名校验"
 
 # 发布 ESP32-S3 固件（同步默认版本号，提交后打 firmware-v* Tag 并推送）
-./scripts/release.sh firmware v0.1.2 "- 修复 USB PHY 释放，支持软件进下载模式"
+cd esp32/stage-1_firmware
+source ../prepare_runtime.sh
+idf.py set-target esp32s3
+../../scripts/release.sh firmware v0.1.2 "- 修复 USB PHY 释放，支持软件进下载模式"
 
 # 也支持从 Markdown 文件读取更新说明
 ./scripts/release.sh app v0.1.1 -F release-notes.md

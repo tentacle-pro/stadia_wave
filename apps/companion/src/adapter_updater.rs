@@ -58,6 +58,7 @@ pub struct AdapterUpdateState {
     pub stage: FlashStage,
     pub progress: f32,
     pub status_text: String,
+    pub logs: Vec<String>,
 }
 
 impl Default for AdapterUpdateState {
@@ -69,6 +70,7 @@ impl Default for AdapterUpdateState {
             stage: FlashStage::Idle,
             progress: 0.0,
             status_text: String::new(),
+            logs: Vec::new(),
         }
     }
 }
@@ -275,7 +277,18 @@ fn run_check_now(shared: &Arc<Mutex<AdapterUpdateState>>) {
 fn build_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent("StadiaWave-Companion")
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(20))
+        .build()
+        .with_context(|| crate::i18n::t("app_update.err_http_client").to_string())
+}
+
+fn build_download_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("StadiaWave-Companion")
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(180))
         .build()
         .with_context(|| crate::i18n::t("app_update.err_http_client").to_string())
 }
@@ -322,6 +335,7 @@ pub fn start_flash_update(
         }
         s.stage = FlashStage::Downloading;
         s.progress = 0.02;
+        s.logs.clear();
         s.status_text = crate::i18n::tf(
             "adapter_update.status_downloading_manifest",
             &[("ver", &release.version.to_string())],
@@ -331,8 +345,10 @@ pub fn start_flash_update(
     std::thread::Builder::new()
         .name("adapter-fw-flash".into())
         .spawn(move || {
+            push_flash_log(&shared, format!("开始升级至 v{}", release.version));
             if let Err(err) = run_flash_pipeline(&shared, &cmd_tx, &release) {
                 let msg = format!("{err:#}");
+                push_flash_log(&shared, format!("ERROR: {msg}"));
                 log::error!("刷写 ESP32-S3 固件失败: {msg}");
                 let mut s = shared.lock().unwrap();
                 s.stage = FlashStage::Failed(msg.clone());
@@ -341,6 +357,16 @@ pub fn start_flash_update(
             }
         })
         .ok();
+}
+
+fn push_flash_log(shared: &Arc<Mutex<AdapterUpdateState>>, msg: impl Into<String>) {
+    let line = msg.into();
+    crate::diag_log::push("FLASH", line.clone());
+    let mut s = shared.lock().unwrap();
+    if s.logs.len() >= 120 {
+        s.logs.remove(0);
+    }
+    s.logs.push(line);
 }
 
 fn set_flash_status(
@@ -364,7 +390,7 @@ fn run_flash_pipeline(
         .enable_all()
         .build()
         .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
-    let client = build_http_client()?;
+    let client = build_download_client()?;
 
     // 1. Download & parse manifest.json
     let manifest_text = rt.block_on(async {
@@ -429,9 +455,14 @@ fn run_flash_pipeline(
                 &[("path", &part.path)],
             ),
         );
-        let bytes = rt
-            .block_on(async {
-                client
+        let mut last_dl_err = None;
+        let mut bytes_opt = None;
+        for attempt in 0..2 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            let res: Result<Vec<u8>> = rt.block_on(async {
+                let raw = client
                     .get(url)
                     .send()
                     .await
@@ -446,9 +477,24 @@ fn run_flash_pipeline(
                     .await
                     .with_context(|| {
                         crate::i18n::tf("adapter_update.err_read_part", &[("path", &part.path)])
-                    })
-            })?
-            .to_vec();
+                    })?;
+                Ok(raw.to_vec())
+            });
+            match res {
+                Ok(b) => {
+                    bytes_opt = Some(b);
+                    break;
+                }
+                Err(err) => {
+                    log::warn!("下载 {} 第 {} 次失败: {err:#}", part.path, attempt + 1);
+                    last_dl_err = Some(err);
+                }
+            }
+        }
+        let bytes = match bytes_opt {
+            Some(b) => b,
+            None => return Err(last_dl_err.unwrap()),
+        };
 
         if bytes.len() != part.size {
             bail!(
@@ -480,17 +526,23 @@ fn run_flash_pipeline(
         downloaded.push((offset, bytes));
     }
 
-    // 3. Reboot adapter into USB ROM download mode (if currently connected in HID/XInput mode)
-    set_flash_status(
-        shared,
-        FlashStage::EnteringBootloader,
-        0.34,
-        crate::i18n::t("adapter_update.status_enter_bootloader"),
-    );
-    let _ = cmd_tx.send(Command::EnterBootloader);
-    std::thread::sleep(Duration::from_millis(600));
+    // 3. Reboot adapter into USB ROM download mode (skip if 0x303A download port is already present)
+    if find_esp32_serial_port(true).is_none() {
+        push_flash_log(shared, "未检测到 0x303A 下载口，发送 EnterBootloader 软重启指令");
+        set_flash_status(
+            shared,
+            FlashStage::EnteringBootloader,
+            0.34,
+            crate::i18n::t("adapter_update.status_enter_bootloader"),
+        );
+        let _ = cmd_tx.send(Command::EnterBootloader);
+        std::thread::sleep(Duration::from_millis(600));
+    } else {
+        push_flash_log(shared, "已检测到 0x303A 下载口，跳过 EnterBootloader 指令");
+    }
 
-    // 4. Wait for ESP32-S3 USB-Serial/JTAG (303A:1001) or UART bridge port
+    // 4. Wait for ESP32-S3 native USB download port (0x303A) first so we never prematurely
+    // grab an unrelated/dev-board UART bridge while the chip is still re-enumerating.
     set_flash_status(
         shared,
         FlashStage::WaitingPort,
@@ -498,6 +550,17 @@ fn run_flash_pipeline(
         crate::i18n::t("adapter_update.status_wait_port"),
     );
     let (port_name, usb_info) = wait_for_esp32_port(Duration::from_secs(12))?;
+    push_flash_log(
+        shared,
+        format!(
+            "选中串口: {port_name} (VID={:04X}, PID={:04X})",
+            usb_info.vid, usb_info.pid
+        ),
+    );
+    // Give macOS/Windows USB CDC ACM driver a brief settle window after enumeration.
+    if usb_info.vid == 0x303A {
+        std::thread::sleep(Duration::from_millis(400));
+    }
 
     // 5. Connect via espflash & flash segments (preserving NVS at 0x9000)
     set_flash_status(
@@ -510,65 +573,117 @@ fn run_flash_pipeline(
         ),
     );
 
-    let serial = serialport::new(&port_name, 115_200)
-        .timeout(Duration::from_secs(3))
-        .open_native()
-        .with_context(|| {
-            crate::i18n::tf("adapter_update.err_open_port", &[("port", &port_name)])
-        })?;
+    let mut flasher = connect_esp32s3_flasher(shared, &port_name, &usb_info)?;
 
-    let before_reset = if usb_info.vid == 0x303A && usb_info.pid != 0x1001 {
-        ResetBeforeOperation::NoResetNoSync
+    // On ESP32-S3 USB-OTG ROM Download (303A:0009), the ROM USB stack is CPU-polled;
+    // erasing a 1.3MB app partition in one FLASH_BEGIN call blocks USB polling for ~5s and
+    // triggers macOS EPIPE (Broken pipe). Split segments into 128KB (0x20000) sector-aligned
+    // chunks so every erase finishes in <0.4s and USB-OTG stays alive.
+    let mut segments: Vec<Segment<'_>> = Vec::new();
+    let chunk_limit: usize = if usb_info.vid == 0x303A && usb_info.pid != 0x1001 {
+        0x20000 // 128 KiB (4 KiB sector-aligned)
     } else {
-        ResetBeforeOperation::DefaultReset
+        usize::MAX
     };
-    let connection = Connection::new(
-        serial,
-        usb_info,
-        ResetAfterOperation::HardReset,
-        before_reset,
-        460_800,
-    );
-
-    let mut flasher = Flasher::connect(
-        connection,
-        true,
-        true,
-        false,
-        Some(Chip::Esp32s3),
-        Some(460_800),
-    )
-    .map_err(|e| {
-        anyhow::anyhow!(
-            "{}",
-            crate::i18n::tf(
-                "adapter_update.err_connect_bootloader",
-                &[("err", &e.to_string())]
-            )
-        )
-    })?;
-
-    let segments: Vec<Segment<'_>> = downloaded
-        .iter()
-        .map(|(addr, data)| Segment::new(*addr, data.as_slice()))
-        .collect();
+    for (addr, data) in &downloaded {
+        if data.len() <= chunk_limit {
+            segments.push(Segment::new(*addr, data.as_slice()));
+        } else {
+            let mut off = 0usize;
+            while off < data.len() {
+                let end = (off + chunk_limit).min(data.len());
+                segments.push(Segment::new(*addr + off as u32, &data[off..end]));
+                off = end;
+            }
+        }
+    }
 
     let total_bytes: usize = downloaded.iter().map(|(_, d)| d.len()).sum();
+    let segment_sizes: Vec<usize> = segments.iter().map(|s| s.data.len()).collect();
     let mut cb = UiProgress {
         shared: Arc::clone(shared),
         total_bytes: total_bytes.max(1),
+        segment_sizes,
+        seg_idx: 0,
         written_before: 0,
-        current_seg_total: 0,
+        current_seg_bytes: 0,
+        current_seg_chunks: 1,
+        last_ui_update: Instant::now() - Duration::from_secs(1),
     };
 
+    // Immediately disable ESP32-S3 RTC WDT and enable SWD (Super Watchdog) auto-feed.
+    // espflash 4.7.0 only disables RTC WDT and misses SWD, so on USB-Serial/JTAG (303A:1001)
+    // SWD fires ~2-3s into flashing and resets the chip mid-transfer (Broken pipe).
+    if usb_info.vid == 0x303A {
+        const RTC_CNTL_WDTCONFIG0_REG: u32 = 0x6000_8098;
+        const RTC_CNTL_WDTWPROTECT_REG: u32 = 0x6000_80B0;
+        const RTC_CNTL_WDT_WKEY: u32 = 0x50D8_3AA1;
+        const RTC_CNTL_SWD_CONF_REG: u32 = 0x6000_80B4;
+        const RTC_CNTL_SWD_WPROTECT_REG: u32 = 0x6000_80B8;
+        const RTC_CNTL_SWD_WKEY: u32 = 0x8F1D_312A;
+        const RTC_CNTL_SWD_AUTO_FEED_EN: u32 = 1 << 31;
+
+        let conn = flasher.connection();
+        let _ = conn.write_reg(RTC_CNTL_WDTWPROTECT_REG, RTC_CNTL_WDT_WKEY, None);
+        let _ = conn.write_reg(RTC_CNTL_WDTCONFIG0_REG, 0, None);
+        let _ = conn.write_reg(RTC_CNTL_WDTWPROTECT_REG, 0, None);
+
+        let _ = conn.write_reg(RTC_CNTL_SWD_WPROTECT_REG, RTC_CNTL_SWD_WKEY, None);
+        let swd_res = conn.read_reg(RTC_CNTL_SWD_CONF_REG).and_then(|val| {
+            conn.write_reg(RTC_CNTL_SWD_CONF_REG, val | RTC_CNTL_SWD_AUTO_FEED_EN, None)
+        });
+        let _ = conn.write_reg(RTC_CNTL_SWD_WPROTECT_REG, 0, None);
+        push_flash_log(
+            shared,
+            format!("关闭 RTC WDT 并开启 SWD 自动喂狗: {swd_res:?}"),
+        );
+    }
+
+    push_flash_log(
+        shared,
+        format!(
+            "开始写入 {} 个分区（共 {} 字节）...",
+            segments.len(),
+            total_bytes
+        ),
+    );
     flasher
         .write_bins_to_flash(&segments, &mut cb)
         .map_err(|e| {
+            push_flash_log(shared, format!("write_bins_to_flash 失败: {e:?}"));
             anyhow::anyhow!(
                 "{}",
-                crate::i18n::tf("adapter_update.err_write_flash", &[("err", &e.to_string())])
+                crate::i18n::tf("adapter_update.err_write_flash", &[("err", &format!("{e:?}"))])
             )
         })?;
+    push_flash_log(shared, "write_bins_to_flash 全部写入完成！");
+
+    // Clear RTC_CNTL_OPTION1_REG (RTC_CNTL_FORCE_DOWNLOAD_BOOT) AFTER all partitions are
+    // safely written, then trigger an RTC WDT full-chip reset (same as esptool watchdog_reset)
+    // so the adapter cleanly re-enumerates straight into the newly flashed firmware.
+    if usb_info.vid == 0x303A {
+        const ESP32S3_RTC_CNTL_OPTION1_REG: u32 = 0x6000_812C;
+        const RTC_CNTL_WDTCONFIG0_REG: u32 = 0x6000_8098;
+        const RTC_CNTL_WDTCONFIG1_REG: u32 = 0x6000_809C;
+        const RTC_CNTL_WDTWPROTECT_REG: u32 = 0x6000_80B0;
+        const RTC_CNTL_WDT_WKEY: u32 = 0x50D8_3AA1;
+
+        let conn = flasher.connection();
+        let clr_res = conn.write_reg(ESP32S3_RTC_CNTL_OPTION1_REG, 0, None);
+        push_flash_log(
+            shared,
+            format!("清除 RTC_CNTL_FORCE_DOWNLOAD_BOOT: {clr_res:?}"),
+        );
+        push_flash_log(shared, "触发 RTC WDT 硬件复位进入新固件...");
+        let _ = conn.write_reg(RTC_CNTL_WDTWPROTECT_REG, RTC_CNTL_WDT_WKEY, None);
+        let _ = conn.write_reg(RTC_CNTL_WDTCONFIG1_REG, 2000, None);
+        let _ = conn.write_reg(
+            RTC_CNTL_WDTCONFIG0_REG,
+            (1u32 << 31) | (5u32 << 28) | (1u32 << 8) | 2,
+            None,
+        );
+        let _ = conn.write_reg(RTC_CNTL_WDTWPROTECT_REG, 0, None);
+    }
 
     let keep_note = if manifest.preserve_nvs {
         crate::i18n::t("adapter_update.keep_note")
@@ -590,13 +705,25 @@ fn run_flash_pipeline(
 struct UiProgress {
     shared: Arc<Mutex<AdapterUpdateState>>,
     total_bytes: usize,
+    segment_sizes: Vec<usize>,
+    seg_idx: usize,
     written_before: usize,
-    current_seg_total: usize,
+    current_seg_bytes: usize,
+    current_seg_chunks: usize,
+    last_ui_update: Instant,
 }
 
 impl ProgressCallbacks for UiProgress {
     fn init(&mut self, addr: u32, total: usize) {
-        self.current_seg_total = total;
+        self.current_seg_chunks = total.max(1);
+        self.current_seg_bytes = self.segment_sizes.get(self.seg_idx).copied().unwrap_or(0);
+        push_flash_log(
+            &self.shared,
+            format!(
+                "分区 0x{addr:X} 开始写入 ({} 字节 / {total} 块)",
+                self.current_seg_bytes
+            ),
+        );
         let pct = 0.45 + 0.50 * (self.written_before as f32 / self.total_bytes as f32);
         set_flash_status(
             &self.shared,
@@ -606,14 +733,21 @@ impl ProgressCallbacks for UiProgress {
                 "adapter_update.status_writing_part",
                 &[
                     ("addr", &format!("{addr:X}")),
-                    ("total", &total.to_string()),
+                    ("total", &self.current_seg_bytes.to_string()),
                 ],
             ),
         );
     }
 
     fn update(&mut self, current: usize) {
-        let done = (self.written_before + current).min(self.total_bytes);
+        if self.last_ui_update.elapsed() < Duration::from_millis(120) {
+            return;
+        }
+        self.last_ui_update = Instant::now();
+        let seg_done = ((current.min(self.current_seg_chunks) as f64
+            / self.current_seg_chunks as f64)
+            * self.current_seg_bytes as f64) as usize;
+        let done = (self.written_before + seg_done).min(self.total_bytes);
         let ratio = done as f32 / self.total_bytes as f32;
         let pct = 0.45 + 0.50 * ratio;
         let mut s = self.shared.lock().unwrap();
@@ -625,23 +759,140 @@ impl ProgressCallbacks for UiProgress {
     }
 
     fn verifying(&mut self) {
+        push_flash_log(&self.shared, "进入校验阶段 verifying()...");
+        let done = (self.written_before + self.current_seg_bytes).min(self.total_bytes);
+        let pct = (0.45 + 0.52 * (done as f32 / self.total_bytes as f32)).clamp(0.45, 0.97);
         set_flash_status(
             &self.shared,
             FlashStage::Flashing,
-            0.97,
+            pct,
             crate::i18n::t("adapter_update.status_verifying"),
         );
     }
 
-    fn finish(&mut self, _skipped: bool) {
-        self.written_before = self.written_before.saturating_add(self.current_seg_total);
+    fn finish(&mut self, skipped: bool) {
+        push_flash_log(
+            &self.shared,
+            format!(
+                "分区完成 (skipped={skipped}, bytes={})",
+                self.current_seg_bytes
+            ),
+        );
+        self.written_before = self.written_before.saturating_add(self.current_seg_bytes);
+        self.seg_idx = self.seg_idx.saturating_add(1);
     }
 }
 
+fn connect_esp32s3_flasher(
+    shared: &Arc<Mutex<AdapterUpdateState>>,
+    port_name: &str,
+    usb_info: &UsbPortInfo,
+) -> Result<Flasher> {
+    // When the chip was rebooted into ROM download mode via SWAV_CMD_ENTER_BOOTLOADER,
+    // it is already waiting for SLIP SYNC on 0x303A (303A:0009 USB-OTG or 303A:1001 JTAG).
+    // For 303A:0009 (USB-OTG ROM CDC), prefer use_stub=false (direct ROM bootloader) first
+    // because uploading the RAM stub over USB-OTG CDC can disrupt the active USB endpoint.
+    let attempts: &[(ResetBeforeOperation, bool)] = if usb_info.vid == 0x303A {
+        if usb_info.pid == 0x1001 {
+            &[
+                (ResetBeforeOperation::NoReset, true),
+                (ResetBeforeOperation::NoReset, false),
+                (ResetBeforeOperation::DefaultReset, true),
+            ]
+        } else {
+            &[
+                (ResetBeforeOperation::NoReset, false),
+                (ResetBeforeOperation::NoReset, true),
+            ]
+        }
+    } else {
+        &[(ResetBeforeOperation::DefaultReset, true)]
+    };
+
+    let mut last_err = String::new();
+    for (idx, &(before_reset, use_stub)) in attempts.iter().enumerate() {
+        if idx > 0 {
+            std::thread::sleep(Duration::from_millis(350));
+        }
+        let serial = match serialport::new(port_name, 115_200)
+            .timeout(Duration::from_secs(3))
+            .open_native()
+        {
+            Ok(s) => s,
+            Err(err) => {
+                last_err = format!("{port_name}: {err}");
+                continue;
+            }
+        };
+        let target_baud = if usb_info.vid == 0x303A {
+            None
+        } else {
+            Some(460_800)
+        };
+        let after_reset = if usb_info.vid == 0x303A {
+            ResetAfterOperation::NoReset
+        } else {
+            ResetAfterOperation::HardReset
+        };
+        let connection = Connection::new(
+            serial,
+            usb_info.clone(),
+            after_reset,
+            before_reset,
+            target_baud.unwrap_or(115_200),
+        );
+        match Flasher::connect(
+            connection,
+            use_stub,
+            use_stub, // ROM bootloader does not implement stub-only FLASH_MD5 verify
+            false,
+            Some(Chip::Esp32s3),
+            target_baud,
+        ) {
+            Ok(flasher) => {
+                push_flash_log(
+                    shared,
+                    format!(
+                        "espflash 连接成功: {port_name} ({before_reset:?}, stub={use_stub})"
+                    ),
+                );
+                return Ok(flasher);
+            }
+            Err(err) => {
+                push_flash_log(
+                    shared,
+                    format!(
+                        "espflash 连接失败: {port_name} ({before_reset:?}, stub={use_stub}) -> {err:?}"
+                    ),
+                );
+                log::warn!(
+                    "espflash connect on {port_name} ({before_reset:?}, stub={use_stub}) failed: {err:?}"
+                );
+                last_err = format!(
+                    "{port_name} ({:04X}:{:04X}, stub={use_stub}): {err:?}",
+                    usb_info.vid, usb_info.pid
+                );
+            }
+        }
+    }
+
+    bail!(
+        "{}",
+        crate::i18n::tf(
+            "adapter_update.err_connect_bootloader",
+            &[("err", &last_err)]
+        )
+    )
+}
+
 fn wait_for_esp32_port(timeout: Duration) -> Result<(String, UsbPortInfo)> {
-    let deadline = Instant::now() + timeout;
+    let start = Instant::now();
+    let deadline = start + timeout;
+    // Wait up to 8s exclusively for Espressif native USB (0x303A) before falling back to UART bridges
+    let native_only_until = start + Duration::from_secs(8).min(timeout);
     loop {
-        if let Some(found) = find_esp32_serial_port() {
+        let native_only = Instant::now() < native_only_until;
+        if let Some(found) = find_esp32_serial_port(native_only) {
             return Ok(found);
         }
         if Instant::now() >= deadline {
@@ -651,7 +902,7 @@ fn wait_for_esp32_port(timeout: Duration) -> Result<(String, UsbPortInfo)> {
     }
 }
 
-fn find_esp32_serial_port() -> Option<(String, UsbPortInfo)> {
+fn find_esp32_serial_port(native_only: bool) -> Option<(String, UsbPortInfo)> {
     let ports = serialport::available_ports().ok()?;
     let mut best: Option<(u8, String, UsbPortInfo)> = None;
 
@@ -665,8 +916,8 @@ fn find_esp32_serial_port() -> Option<(String, UsbPortInfo)> {
             continue;
         }
         let priority = match info.vid {
-            0x303A => 0,                   // Espressif native USB-Serial/JTAG or ROM Download
-            0x1A86 | 0x10C4 | 0x0403 => 1, // CH343/CH340, CP210x, FTDI UART bridges
+            0x303A => 0,                                       // Espressif native USB-Serial/JTAG or ROM Download
+            0x1A86 | 0x10C4 | 0x0403 if !native_only => 1,     // CH343/CH340, CP210x, FTDI UART bridges
             _ => continue,
         };
         if best.as_ref().is_none_or(|(p, _, _)| priority < *p) {

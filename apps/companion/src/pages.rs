@@ -3134,9 +3134,18 @@ fn obsidian_section(locale: Signal<Locale>) -> impl IntoElement {
                         .justify_between()
                         .gap_2()
                         .child(
-                            text(move || i18n::tr(locale, "settings.obsidian_enable_label"))
-                                .text_size(px(13.0))
-                                .text_color(rgb(INK)),
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    text(move || {
+                                        i18n::tr(locale, "settings.obsidian_enable_label")
+                                    })
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(INK)),
+                                )
+                                .child(info_hint(locale, "settings.obsidian_enable_hint")),
                         )
                         .child(
                             button()
@@ -3241,10 +3250,19 @@ fn obsidian_section(locale: Signal<Locale>) -> impl IntoElement {
                         .items_center()
                         .gap_2()
                         .child(
-                            text(move || i18n::tr(locale, "settings.obsidian_heading_label"))
+                            view()
                                 .w(px(110.0))
-                                .text_size(px(12.5))
-                                .text_color(rgb(MUTED)),
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    text(move || {
+                                        i18n::tr(locale, "settings.obsidian_heading_label")
+                                    })
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(MUTED)),
+                                )
+                                .child(info_hint(locale, "settings.obsidian_heading_hint")),
                         )
                         .child(
                             input()
