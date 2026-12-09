@@ -1,8 +1,8 @@
 {
   "name": "StadiaWave Companion",
   "id": "dev.stadiawave.companion",
-  "version": "0.2.1",
-  "build": 14,
+  "version": "0.2.2",
+  "build": 15,
   "icon": "assets/icon.png",
   "singleInstance": true,
   "macos": {
