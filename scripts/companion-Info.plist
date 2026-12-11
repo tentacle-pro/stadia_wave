@@ -7,8 +7,8 @@
 <key>CFBundleDisplayName</key><string>StadiaWave Companion</string>
 <key>CFBundleIconFile</key><string>StadiaWave.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>15</string>
-<key>CFBundleShortVersionString</key><string>0.2.2</string>
+<key>CFBundleVersion</key><string>16</string>
+<key>CFBundleShortVersionString</key><string>0.2.3</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>发现并连接局域网内的 Wave Bridge，接收 Stadia 手柄输入。</string>
 <key>NSBonjourServices</key><array><string>_stadia-wave._tcp</string></array>
