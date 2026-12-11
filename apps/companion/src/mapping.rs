@@ -243,7 +243,7 @@ impl Default for Config {
             bindings.insert(input.into(), action);
         }
         Self {
-            version: 5,
+            version: 6,
             disabled_r1_shortcuts: BTreeSet::new(),
             bindings,
             deadzone: 0.15,
@@ -283,12 +283,21 @@ pub fn load() -> (Config, String) {
     }
 }
 fn upgrade(config: &mut Config) {
-    if config.version == 4 {
+    if matches!(config.version, 4 | 5) {
         config
             .bindings
             .entry("options".into())
             .or_insert_with(|| Config::default().bindings.remove("options").unwrap());
-        config.version = 5;
+        if config.bindings.get("y") == Some(&Action::RightMouseHold) {
+            config.bindings.insert(
+                "y".into(),
+                Action::Shortcut(Shortcut {
+                    key: "Delete".into(),
+                    modifiers: vec![],
+                }),
+            );
+        }
+        config.version = 6;
         return;
     }
     if matches!(config.version, 2 | 3) {
@@ -302,14 +311,6 @@ fn upgrade(config: &mut Config) {
         }
         if config.bindings == previous {
             config.bindings = Config::default().bindings;
-        } else if config.version == 2 && config.bindings.get("y") == Some(&Action::RightMouseHold) {
-            config.bindings.insert(
-                "y".into(),
-                Action::Shortcut(Shortcut {
-                    key: "Delete".into(),
-                    modifiers: vec![],
-                }),
-            );
         }
         config.version = 4;
         upgrade(config);
@@ -358,7 +359,7 @@ fn upgrade(config: &mut Config) {
 
 fn validate(config: &Config) -> Result<()> {
     ensure!(
-        config.version == 5,
+        config.version == 6,
         "{}",
         crate::i18n::t("mapping.err_version")
     );
@@ -1534,18 +1535,21 @@ mod tests {
     }
     #[test]
     fn legacy_y_becomes_forward_delete_with_other_custom_bindings() {
-        let mut config = Config {
-            version: 2,
-            ..Config::default()
-        };
-        config.bindings.insert("y".into(), Action::RightMouseHold);
-        config.bindings.insert("b".into(), Action::None);
-        upgrade(&mut config);
-        assert_eq!(
-            config.bindings.get("y"),
-            Config::default().bindings.get("y")
-        );
-        assert_eq!(config.bindings.get("b"), Some(&Action::None));
+        for version in [2, 4, 5] {
+            let mut config = Config {
+                version,
+                ..Config::default()
+            };
+            config.bindings.insert("y".into(), Action::RightMouseHold);
+            config.bindings.insert("b".into(), Action::None);
+            upgrade(&mut config);
+            assert_eq!(
+                config.bindings.get("y"),
+                Config::default().bindings.get("y")
+            );
+            assert_eq!(config.bindings.get("b"), Some(&Action::None));
+            assert!(validate(&config).is_ok());
+        }
     }
 
     #[test]
@@ -1576,7 +1580,7 @@ mod tests {
         assert_eq!(config.bindings, Config::default().bindings);
         upgrade(&mut custom);
         assert_eq!(custom.bindings, previous);
-        assert_eq!(custom.version, 5);
+        assert_eq!(custom.version, 6);
     }
     #[test]
     fn triggers_scale_right_stick_scrolling_with_precision_priority() {
