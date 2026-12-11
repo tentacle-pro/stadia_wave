@@ -181,17 +181,13 @@ pub(crate) fn modal(
                                     if matches!(st.stage, AppUpdateStage::Idle) {
                                         return view().into_element();
                                     }
-                                    let is_err = matches!(st.stage, AppUpdateStage::Failed(_));
-                                    let is_done = matches!(st.stage, AppUpdateStage::Done);
+                                    let is_err = matches!(
+                                        st.stage,
+                                        AppUpdateStage::Failed(_) | AppUpdateStage::RestartNeeded(_)
+                                    );
                                     let pct_w = (st.progress.clamp(0.0, 1.0) * 496.0).max(8.0);
                                     let bar_color = if is_err { 0xd92d20 } else { MINT };
-                                    let text_color = if is_err {
-                                        0xb42318
-                                    } else if is_done {
-                                        0x1f5c4e
-                                    } else {
-                                        INK
-                                    };
+                                    let text_color = if is_err { 0xb42318 } else { INK };
                                     view()
                                         .gap_1()
                                         .pt_1()
@@ -220,29 +216,39 @@ pub(crate) fn modal(
                                 .child(dynamic(move || {
                                     let _ = locale.get();
                                     let st = app_update.get();
-                                    let is_done = matches!(st.stage, AppUpdateStage::Done);
                                     let is_busy = st.stage.is_busy();
                                     let is_checking = st.checking;
                                     let is_failed = matches!(st.stage, AppUpdateStage::Failed(_));
                                     let latest_rel = st.latest.clone();
                                     let can_install = st.can_install;
 
-                                    if is_done {
+                                    if matches!(st.stage, AppUpdateStage::RestartNeeded(_)) {
+                                        let shared = shared_install.clone();
                                         return view()
                                             .flex_row()
                                             .items_center()
                                             .justify_end()
+                                            .gap_2()
+                                            .child(
+                                                button().on_press(move || open.set(false)).child(
+                                                    control().child(
+                                                        text(i18n::tr(locale, "common.close"))
+                                                            .text_size(px(12.0))
+                                                            .text_color(rgb(MUTED)),
+                                                    ),
+                                                ),
+                                            )
                                             .child(
                                                 button()
-                                                    .on_press(move || open.set(false))
+                                                    .on_press(move || shared.lock().unwrap().retry_restart())
                                                     .child(
                                                         view()
-                                                            .px_4()
+                                                            .px_3()
                                                             .py_1()
                                                             .rounded_md()
                                                             .bg(rgb(MINT))
                                                             .child(
-                                                                text(i18n::tr(locale, "common.close"))
+                                                                text(i18n::tr(locale, "app_update.retry_restart"))
                                                                     .text_size(px(12.0))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(rgb(0xffffff)),

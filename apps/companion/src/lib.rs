@@ -285,9 +285,22 @@ pub fn App() -> impl IntoElement {
             if next_fw != fw_update.get() {
                 fw_update.set(next_fw);
             }
-            let next_app = app_shared.lock().unwrap().clone();
+            let (next_app, restart) = {
+                let mut state = app_shared.lock().unwrap();
+                let restart = state.poll_restart(std::time::Instant::now());
+                (state.clone(), restart)
+            };
             if next_app != app_update.get() {
                 app_update.set(next_app);
+            }
+            if let Some(executable) = restart {
+                match app_updater::launch_after_exit(&executable) {
+                    Ok(()) => quit(),
+                    Err(error) => {
+                        log::error!("Could not restart Wave Companion after updating: {error}");
+                        app_shared.lock().unwrap().restart_failed();
+                    }
+                }
             }
         }
     });

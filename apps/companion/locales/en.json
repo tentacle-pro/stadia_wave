@@ -84,6 +84,9 @@
   "app_update.err_sha256": "Update package SHA-256 verification failed: {err}",
   "app_update.status_replacing": "Verification passed, replacing app and preparing to restart…",
   "app_update.err_replace": "Failed to replace application bundle: {err}",
+  "app_update.retry_restart": "Retry Restart",
+  "app_update.status_restart_ready": "Update installed. Preparing to restart…",
+  "app_update.status_restart_needed": "Version {ver} is installed. Retry restart, or quit and reopen Wave Companion.",
   "app_update.status_done": "Updated to v{ver}, restarting application…",
 
   "adapter_update.title": "ESP32-S3 Receiver Firmware Update",

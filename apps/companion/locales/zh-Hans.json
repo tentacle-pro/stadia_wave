@@ -84,6 +84,9 @@
   "app_update.err_sha256": "更新包 SHA-256 校验失败：{err}",
   "app_update.status_replacing": "校验通过，正在替换应用并准备重启…",
   "app_update.err_replace": "替换应用包失败：{err}",
+  "app_update.retry_restart": "重试重启",
+  "app_update.status_restart_ready": "更新已安装，准备重启…",
+  "app_update.status_restart_needed": "v{ver} 已安装。请重试重启，或退出后重新打开 Wave Companion。",
   "app_update.status_done": "已更新至 v{ver}，正在重启应用…",
 
   "adapter_update.title": "ESP32-S3 接收器固件更新",

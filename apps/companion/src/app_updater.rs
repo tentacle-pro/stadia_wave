@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use nsh_updater::install::Installation;
@@ -33,14 +33,25 @@ pub enum AppUpdateStage {
     Idle,
     Downloading,
     Installing,
-    Done,
+    Installed(InstalledUpdate),
+    Restarting(InstalledUpdate, Instant),
+    RestartNeeded(InstalledUpdate),
     Failed(String),
 }
 
 impl AppUpdateStage {
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Downloading | Self::Installing)
+        matches!(
+            self,
+            Self::Downloading | Self::Installing | Self::Installed(_) | Self::Restarting(..)
+        )
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledUpdate {
+    executable: PathBuf,
+    version: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +82,43 @@ impl Default for AppUpdateState {
 impl AppUpdateState {
     pub fn is_update_available(&self) -> bool {
         self.latest.is_some()
+    }
+
+    /// Claims an installed update on the UI runtime before requesting app quit.
+    pub(crate) fn poll_restart(&mut self, now: Instant) -> Option<PathBuf> {
+        match &self.stage {
+            AppUpdateStage::Installed(update) => {
+                let executable = update.executable.clone();
+                self.status_text =
+                    crate::i18n::tf("app_update.status_done", &[("ver", &update.version)]);
+                self.stage = AppUpdateStage::Restarting(update.clone(), now);
+                Some(executable)
+            }
+            AppUpdateStage::Restarting(_, started)
+                if now.duration_since(*started)
+                    >= nsh_core::restart::WAIT_LIMIT + Duration::from_secs(2) =>
+            {
+                self.restart_failed();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn restart_failed(&mut self) {
+        if let AppUpdateStage::Restarting(update, _) = &self.stage {
+            self.status_text = crate::i18n::tf(
+                "app_update.status_restart_needed",
+                &[("ver", &update.version)],
+            );
+            self.stage = AppUpdateStage::RestartNeeded(update.clone());
+        }
+    }
+
+    pub(crate) fn retry_restart(&mut self) {
+        if let AppUpdateStage::RestartNeeded(update) = &self.stage {
+            self.stage = AppUpdateStage::Installed(update.clone());
+        }
     }
 }
 
@@ -423,7 +471,7 @@ fn fetch_latest_app_release() -> Result<Option<AppRelease>> {
 pub fn start_app_update(shared: Arc<Mutex<AppUpdateState>>, release: AppRelease) {
     {
         let mut s = shared.lock().unwrap();
-        if s.stage.is_busy() {
+        if s.stage.is_busy() || matches!(s.stage, AppUpdateStage::RestartNeeded(_)) {
             return;
         }
         s.stage = AppUpdateStage::Downloading;
@@ -434,18 +482,24 @@ pub fn start_app_update(shared: Arc<Mutex<AppUpdateState>>, release: AppRelease)
         );
     }
 
-    std::thread::Builder::new()
+    let worker_state = shared.clone();
+    if let Err(error) = std::thread::Builder::new()
         .name("app-update-install".into())
         .spawn(move || {
-            if let Err(err) = run_install_pipeline(&shared, &release) {
-                let msg = format!("{err:#}");
-                log::error!("Wave Companion 自动更新失败: {msg}");
-                let mut s = shared.lock().unwrap();
-                s.stage = AppUpdateStage::Failed(msg.clone());
-                s.status_text = crate::i18n::tf("app_update.err_update_failed", &[("msg", &msg)]);
+            if let Err(error) = run_install_pipeline(&worker_state, &release) {
+                set_install_error(&worker_state, format!("{error:#}"));
             }
         })
-        .ok();
+    {
+        set_install_error(&shared, error.to_string());
+    }
+}
+
+fn set_install_error(shared: &Mutex<AppUpdateState>, message: String) {
+    log::error!("Wave Companion 自动更新失败: {message}");
+    let mut state = shared.lock().unwrap();
+    state.status_text = crate::i18n::tf("app_update.err_update_failed", &[("msg", &message)]);
+    state.stage = AppUpdateStage::Failed(message);
 }
 
 fn set_status(
@@ -560,7 +614,7 @@ fn run_install_pipeline(shared: &Arc<Mutex<AppUpdateState>>, release: &AppReleas
         0.88,
         crate::i18n::t("app_update.status_replacing"),
     );
-    installation.install(&archive_path).map_err(|e| {
+    let executable = installation.install(&archive_path).map_err(|e| {
         anyhow::anyhow!(
             "{}",
             crate::i18n::tf("app_update.err_replace", &[("err", &e.to_string())])
@@ -570,21 +624,156 @@ fn run_install_pipeline(shared: &Arc<Mutex<AppUpdateState>>, release: &AppReleas
     let _ = std::fs::remove_dir_all(&temp_dir);
     set_status(
         shared,
-        AppUpdateStage::Done,
+        AppUpdateStage::Installed(InstalledUpdate {
+            executable,
+            version: release.version.clone(),
+        }),
         1.0,
-        crate::i18n::tf(
-            "app_update.status_done",
-            &[("ver", &release.version.to_string())],
-        ),
+        crate::i18n::t("app_update.status_restart_ready"),
     );
-    std::thread::sleep(Duration::from_millis(400));
-    nsh_core::element::desktop::restart();
     Ok(())
+}
+
+pub(crate) fn launch_after_exit(executable: &Path) -> std::io::Result<()> {
+    if !executable.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Installed executable is missing: {}", executable.display()),
+        ));
+    }
+    let mut command = relaunch_command(executable, std::process::id());
+    command.args(std::env::args_os().skip(1));
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command.spawn().map(drop)
+}
+
+#[cfg(unix)]
+fn relaunch_command(executable: &Path, old_pid: u32) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+
+    // Keep the installed path and arguments out of the script source. The
+    // helper exits if shutdown stalls, so a retry cannot open a second app.
+    let script = r#"
+        pid="$1"
+        remaining="$2"
+        shift 2
+        while kill -0 "$pid" 2>/dev/null; do
+            [ "$remaining" -gt 0 ] || exit 1
+            sleep 0.1
+            remaining=$((remaining - 1))
+        done
+        exec "$@"
+    "#;
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", script, "stadiawave-relaunch"])
+        .arg(old_pid.to_string())
+        .arg((nsh_core::restart::WAIT_LIMIT.as_millis() / 100).to_string());
+    if let Some(bundle) = mac_app_bundle(executable) {
+        command
+            .args(["/usr/bin/open", "-n"])
+            .arg(bundle)
+            .arg("--args");
+    } else {
+        command.arg(executable);
+    }
+    command.process_group(0);
+    command
+}
+
+#[cfg(unix)]
+fn mac_app_bundle(executable: &Path) -> Option<&Path> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()?.eq_ignore_ascii_case("app"))
+    .then_some(bundle)
+}
+
+#[cfg(target_os = "windows")]
+fn relaunch_command(executable: &Path, old_pid: u32) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    command.env(nsh_core::restart::WAIT_FOR_ENV, old_pid.to_string());
+    command
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_update_is_restarted_once_and_can_retry_without_reinstalling() {
+        let update = InstalledUpdate {
+            executable: PathBuf::from("new-installation").join("Wave Companion"),
+            version: "1.2.3".into(),
+        };
+        let mut state = AppUpdateState {
+            stage: AppUpdateStage::Installed(update.clone()),
+            ..Default::default()
+        };
+        let now = Instant::now();
+
+        assert_eq!(state.poll_restart(now), Some(update.executable.clone()));
+        assert!(state.stage.is_busy());
+        assert_eq!(state.poll_restart(now), None);
+
+        let timed_out = now + nsh_core::restart::WAIT_LIMIT + Duration::from_secs(2);
+        assert_eq!(state.poll_restart(timed_out), None);
+        assert_eq!(state.stage, AppUpdateStage::RestartNeeded(update.clone()));
+        assert!(!state.stage.is_busy());
+        state.retry_restart();
+        assert_eq!(
+            state.poll_restart(timed_out),
+            Some(update.executable.clone())
+        );
+        state.restart_failed();
+        assert_eq!(state.stage, AppUpdateStage::RestartNeeded(update));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relaunch_helper_waits_for_old_process_and_preserves_arguments() {
+        use std::process::{Command, Stdio};
+
+        let mut old = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let argument = "updated app's argument with spaces";
+        let mut helper = relaunch_command(Path::new("/usr/bin/printf"), old.id())
+            .args(["%s", argument])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        std::thread::sleep(Duration::from_millis(150));
+        let premature_exit = helper.try_wait().unwrap();
+        drop(old.stdin.take());
+        old.wait().unwrap();
+        let output = helper.wait_with_output().unwrap();
+        assert!(premature_exit.is_none());
+        assert!(output.status.success());
+        assert_eq!(output.stdout, argument.as_bytes());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn relaunch_uses_the_installed_bundle_even_if_it_was_renamed() {
+        let executable = Path::new("/Applications/New Companion.app/Contents/MacOS/New Companion");
+        let command = relaunch_command(executable, 42);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args[args.len() - 2], "/Applications/New Companion.app");
+        assert_eq!(args[args.len() - 1], "--args");
+    }
 
     #[test]
     fn update_check_rejects_overlap_and_can_retry() {
