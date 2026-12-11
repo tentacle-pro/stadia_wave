@@ -271,7 +271,9 @@ pub fn spawn_periodic_checker(shared: Arc<Mutex<AppUpdateState>>) {
             }
             std::thread::sleep(Duration::from_secs(4));
             loop {
-                run_check_now(&shared);
+                if begin_check(&shared) {
+                    run_check_now(&shared);
+                }
                 std::thread::sleep(CHECK_INTERVAL);
             }
         })
@@ -279,29 +281,32 @@ pub fn spawn_periodic_checker(shared: Arc<Mutex<AppUpdateState>>) {
 }
 
 pub fn trigger_check_now(shared: Arc<Mutex<AppUpdateState>>) {
-    {
-        let mut s = shared.lock().unwrap();
-        if s.checking {
-            return;
-        }
-        s.checking = true;
-        s.check_error = None;
+    if !begin_check(&shared) {
+        return;
     }
-    std::thread::Builder::new()
+    let worker_state = Arc::clone(&shared);
+    if let Err(error) = std::thread::Builder::new()
         .name("app-update-check-manual".into())
-        .spawn(move || {
-            run_check_now(&shared);
-        })
-        .ok();
+        .spawn(move || run_check_now(&worker_state))
+    {
+        log::warn!("Failed to start update check: {error}");
+        let mut state = shared.lock().unwrap();
+        state.checking = false;
+        state.check_error = Some(crate::i18n::t("app_update.err_start_check").to_string());
+    }
 }
 
-fn run_check_now(shared: &Arc<Mutex<AppUpdateState>>) {
-    {
-        let mut s = shared.lock().unwrap();
-        s.checking = true;
-        s.check_error = None;
+fn begin_check(shared: &Mutex<AppUpdateState>) -> bool {
+    let mut state = shared.lock().unwrap();
+    if state.checking {
+        return false;
     }
+    state.checking = true;
+    state.check_error = None;
+    true
+}
 
+fn run_check_now(shared: &Mutex<AppUpdateState>) {
     let result = fetch_latest_app_release();
     let mut s = shared.lock().unwrap();
     s.checking = false;
@@ -580,6 +585,25 @@ fn run_install_pipeline(shared: &Arc<Mutex<AppUpdateState>>, release: &AppReleas
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_check_rejects_overlap_and_can_retry() {
+        let shared = Mutex::new(AppUpdateState {
+            check_error: Some("previous failure".into()),
+            ..Default::default()
+        });
+
+        assert!(begin_check(&shared));
+        assert!(!begin_check(&shared));
+
+        let mut state = shared.lock().unwrap();
+        assert!(state.checking);
+        assert!(state.check_error.is_none());
+        state.checking = false;
+        drop(state);
+
+        assert!(begin_check(&shared));
+    }
 
     #[test]
     fn pick_latest_app_release_ignores_firmware_tags() {

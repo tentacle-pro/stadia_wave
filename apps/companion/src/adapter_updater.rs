@@ -228,7 +228,9 @@ pub fn spawn_periodic_checker(shared: Arc<Mutex<AdapterUpdateState>>) {
         .spawn(move || {
             std::thread::sleep(Duration::from_secs(3));
             loop {
-                run_check_now(&shared);
+                if begin_check(&shared) {
+                    run_check_now(&shared);
+                }
                 std::thread::sleep(CHECK_INTERVAL);
             }
         })
@@ -236,29 +238,32 @@ pub fn spawn_periodic_checker(shared: Arc<Mutex<AdapterUpdateState>>) {
 }
 
 pub fn trigger_check_now(shared: Arc<Mutex<AdapterUpdateState>>) {
-    {
-        let mut s = shared.lock().unwrap();
-        if s.checking {
-            return;
-        }
-        s.checking = true;
-        s.check_error = None;
+    if !begin_check(&shared) {
+        return;
     }
-    std::thread::Builder::new()
+    let worker_state = Arc::clone(&shared);
+    if let Err(error) = std::thread::Builder::new()
         .name("adapter-fw-check-manual".into())
-        .spawn(move || {
-            run_check_now(&shared);
-        })
-        .ok();
+        .spawn(move || run_check_now(&worker_state))
+    {
+        log::warn!("Failed to start update check: {error}");
+        let mut state = shared.lock().unwrap();
+        state.checking = false;
+        state.check_error = Some(crate::i18n::t("app_update.err_start_check").to_string());
+    }
 }
 
-fn run_check_now(shared: &Arc<Mutex<AdapterUpdateState>>) {
-    {
-        let mut s = shared.lock().unwrap();
-        s.checking = true;
-        s.check_error = None;
+fn begin_check(shared: &Mutex<AdapterUpdateState>) -> bool {
+    let mut state = shared.lock().unwrap();
+    if state.checking {
+        return false;
     }
+    state.checking = true;
+    state.check_error = None;
+    true
+}
 
+fn run_check_now(shared: &Mutex<AdapterUpdateState>) {
     let result = fetch_latest_firmware_release();
     let mut s = shared.lock().unwrap();
     s.checking = false;
@@ -528,7 +533,10 @@ fn run_flash_pipeline(
 
     // 3. Reboot adapter into USB ROM download mode (skip if 0x303A download port is already present)
     if find_esp32_serial_port(true).is_none() {
-        push_flash_log(shared, "未检测到 0x303A 下载口，发送 EnterBootloader 软重启指令");
+        push_flash_log(
+            shared,
+            "未检测到 0x303A 下载口，发送 EnterBootloader 软重启指令",
+        );
         set_flash_status(
             shared,
             FlashStage::EnteringBootloader,
@@ -653,7 +661,10 @@ fn run_flash_pipeline(
             push_flash_log(shared, format!("write_bins_to_flash 失败: {e:?}"));
             anyhow::anyhow!(
                 "{}",
-                crate::i18n::tf("adapter_update.err_write_flash", &[("err", &format!("{e:?}"))])
+                crate::i18n::tf(
+                    "adapter_update.err_write_flash",
+                    &[("err", &format!("{e:?}"))]
+                )
             )
         })?;
     push_flash_log(shared, "write_bins_to_flash 全部写入完成！");
@@ -852,9 +863,7 @@ fn connect_esp32s3_flasher(
             Ok(flasher) => {
                 push_flash_log(
                     shared,
-                    format!(
-                        "espflash 连接成功: {port_name} ({before_reset:?}, stub={use_stub})"
-                    ),
+                    format!("espflash 连接成功: {port_name} ({before_reset:?}, stub={use_stub})"),
                 );
                 return Ok(flasher);
             }
@@ -916,8 +925,8 @@ fn find_esp32_serial_port(native_only: bool) -> Option<(String, UsbPortInfo)> {
             continue;
         }
         let priority = match info.vid {
-            0x303A => 0,                                       // Espressif native USB-Serial/JTAG or ROM Download
-            0x1A86 | 0x10C4 | 0x0403 if !native_only => 1,     // CH343/CH340, CP210x, FTDI UART bridges
+            0x303A => 0, // Espressif native USB-Serial/JTAG or ROM Download
+            0x1A86 | 0x10C4 | 0x0403 if !native_only => 1, // CH343/CH340, CP210x, FTDI UART bridges
             _ => continue,
         };
         if best.as_ref().is_none_or(|(p, _, _)| priority < *p) {
@@ -931,6 +940,25 @@ fn find_esp32_serial_port(native_only: bool) -> Option<(String, UsbPortInfo)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_check_rejects_overlap_and_can_retry() {
+        let shared = Mutex::new(AdapterUpdateState {
+            check_error: Some("previous failure".into()),
+            ..Default::default()
+        });
+
+        assert!(begin_check(&shared));
+        assert!(!begin_check(&shared));
+
+        let mut state = shared.lock().unwrap();
+        assert!(state.checking);
+        assert!(state.check_error.is_none());
+        state.checking = false;
+        drop(state);
+
+        assert!(begin_check(&shared));
+    }
 
     #[test]
     fn parse_releases_filters_firmware_tags_and_picks_highest() {

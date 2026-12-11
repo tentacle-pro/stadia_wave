@@ -24,7 +24,7 @@ use base64::Engine;
 use nsh_base::{button, dialog, tooltip};
 #[cfg(target_os = "macos")]
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
-use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
+use nsh_core::desktop::{WindowAttributes, WindowFrame, WindowKind, WindowPosition};
 use nsh_core::element::desktop::{
     MenuItem, current_window, on_app_quit, open_window, quit, set_tray, tray,
     window as desktop_window,
@@ -75,17 +75,6 @@ fn pad_badge(letter: &'static str, bg_hex: u32) -> impl IntoElement {
 pub fn App() -> impl IntoElement {
     obsidian::init_config();
     let locale = signal(i18n::init_locale());
-    let preview_position = nsh_core::element::desktop::displays()
-        .into_iter()
-        .find(|display| display.primary)
-        .map(|display| {
-            WindowPosition::At(Point::new(
-                display.visible_bounds.origin.x
-                    + (display.visible_bounds.size.width - px(560.0)) / 2.0,
-                display.visible_bounds.origin.y,
-            ))
-        })
-        .unwrap_or(WindowPosition::Center);
     let page = signal(0usize);
     let flash_wizard = signal(false);
     let onboarding_open = signal(Storage::get_item("onboarding.wifi282115.seen").is_none());
@@ -346,7 +335,7 @@ pub fn App() -> impl IntoElement {
                         .kind(WindowKind::Panel)
                         .title("Stadia Wave")
                         .default_size(Size::new(px(600.0), px(284.0)))
-                        .default_position(preview_position)
+                        .default_position(WindowPosition::Center)
                         .attributes({
                             let mut attributes = WindowAttributes::default();
                             attributes.activate = Some(false);
@@ -363,6 +352,20 @@ pub fn App() -> impl IntoElement {
                         .content({
                             let actions = dictation.clone();
                             move || {
+                                let window = current_window();
+                                effect(move || {
+                                    let displays = nsh_core::element::desktop::displays();
+                                    let display = desktop::focused_display(&displays)
+                                        .or_else(|| displays.iter().find(|display| display.primary));
+                                    if let Some(display) = display {
+                                        let bounds = display.visible_bounds;
+                                        window.set_bounds(WindowFrame {
+                                            x: Some(bounds.origin.x + (bounds.size.width - px(600.0)).max(px(0.0)) / 2.0),
+                                            y: Some(bounds.origin.y),
+                                            ..WindowFrame::default()
+                                        });
+                                    }
+                                });
                                 let paste = actions.clone();
                                 let switch_target = actions.clone();
                                 let discard = actions.clone();

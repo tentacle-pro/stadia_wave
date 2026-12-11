@@ -34,3 +34,5 @@
 - ~~输入监控（Input Monitoring）~~
 - ~~本地网络（Local Network）~~
 - ~~OpenJoystickDriver 驱动扩展（Driver Extension）~~
+
+ASR 浮窗定位会复用已有的辅助功能授权读取焦点窗口。未授权时使用系统返回的前台应用可见窗口列表，定位不到窗口时使用主屏。定位过程不会请求新的权限。

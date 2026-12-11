@@ -147,12 +147,18 @@ impl Default for Config {
         for (input, action) in [
             ("l1", Action::AppSwitcher),
             ("x", Action::MouseHold),
-            ("y", Action::RightMouseHold),
+            (
+                "y",
+                Action::Shortcut(Shortcut {
+                    key: "Delete".into(),
+                    modifiers: vec![],
+                }),
+            ),
             (
                 "a",
                 Action::Shortcut(Shortcut {
                     key: "Enter".into(),
-                    modifiers: vec![],
+                    modifiers: vec!["shift".into()],
                 }),
             ),
             (
@@ -198,8 +204,8 @@ impl Default for Config {
             bindings.insert(input.into(), action);
         }
         Self {
-            version: 2,
-            enabled: false,
+            version: 4,
+            enabled: true,
             bindings,
             deadzone: 0.15,
             speed: 900.0,
@@ -238,6 +244,20 @@ pub fn load() -> (Config, String) {
     }
 }
 fn upgrade(config: &mut Config) {
+    if matches!(config.version, 2 | 3) {
+        let mut previous = Config::default().bindings;
+        if let Some(Action::Shortcut(action)) = previous.get_mut("a") {
+            action.modifiers.clear();
+        }
+        if config.version == 2 {
+            previous.insert("y".into(), Action::RightMouseHold);
+        }
+        if config.bindings == previous {
+            config.bindings = Config::default().bindings;
+        }
+        config.version = 4;
+        return;
+    }
     if config.version != 1 {
         return;
     }
@@ -250,6 +270,10 @@ fn upgrade(config: &mut Config) {
     // Upgrade the previous preset as a whole. Custom mappings retain their
     // existing actions, and can opt into the new layout with Restore preset.
     let mut legacy_ctrl_dpad = defaults.bindings.clone();
+    legacy_ctrl_dpad.insert("y".into(), Action::RightMouseHold);
+    if let Some(Action::Shortcut(action)) = legacy_ctrl_dpad.get_mut("a") {
+        action.modifiers.clear();
+    }
     legacy_ctrl_dpad.remove("dpad_up");
     legacy_ctrl_dpad.remove("dpad_down");
     legacy_ctrl_dpad.insert(
@@ -269,12 +293,12 @@ fn upgrade(config: &mut Config) {
     if config.bindings == old_bindings || config.bindings == legacy_ctrl_dpad {
         config.bindings = defaults.bindings;
     }
-    config.version = 2;
+    config.version = 4;
 }
 
 fn validate(config: &Config) -> Result<()> {
     ensure!(
-        config.version == 2,
+        config.version == 4,
         "{}",
         crate::i18n::t("mapping.err_version")
     );
@@ -486,7 +510,10 @@ struct Engine {
     triggers: [u8; 2],
     last_tick: Instant,
     scroll: [f64; 2],
-    repeat: Option<(String, Instant)>,
+    repeat: Option<(u16, Instant)>,
+    chord_inputs: BTreeSet<String>,
+    suppress_pointer: bool,
+    right_stick_latched: bool,
     behaviors: Runtime,
     behavior_paths: BTreeMap<String, PathBuf>,
     behavior_notice: String,
@@ -569,6 +596,9 @@ impl Engine {
             last_tick: Instant::now(),
             scroll: [0.0; 2],
             repeat: None,
+            chord_inputs: BTreeSet::new(),
+            suppress_pointer: false,
+            right_stick_latched: false,
             behaviors: Runtime::new(key_code),
             behavior_paths: BTreeMap::new(),
             behavior_notice: String::new(),
@@ -595,6 +625,9 @@ impl Engine {
         self.epoch = Instant::now();
         self.flush();
         self.held.clear();
+        self.chord_inputs.clear();
+        self.suppress_pointer = false;
+        self.right_stick_latched = false;
         self.switcher = None;
         self.cancelled = false;
         self.armed = false;
@@ -709,7 +742,13 @@ impl Engine {
     fn sync_held(&mut self, held: &BTreeSet<String>) {
         let mut keys = BTreeSet::new();
         let mut mouse = [false; 2];
+        if held.contains("r1") && held.contains("x") && self.chord_inputs.contains("x") {
+            mouse[1] = true;
+        }
         for input in held {
+            if self.chord_inputs.contains(input) {
+                continue;
+            }
             match self.config.bindings.get(input) {
                 Some(Action::Hold(shortcut)) => keys.extend(shortcut.keys()),
                 Some(Action::MouseHold) => mouse[0] = true,
@@ -767,70 +806,138 @@ impl Engine {
             .iter()
             .find(|key| actions.get(*key) == Some(&Action::AppSwitcher))
             .cloned();
+        let entering_switcher = entering.is_some();
         if let Some(key) = entering {
             self.switcher = Some(key);
             self.cancelled = false;
         }
+        self.chord_inputs
+            .retain(|input| self.frame.held.contains(input));
+        let chord = next.contains("r1") && self.switcher.is_none();
+        if chord {
+            self.chord_inputs.extend(
+                pressed
+                    .iter()
+                    .filter(|key| {
+                        matches!(key.as_str(), "a" | "x" | "y") || key.starts_with("dpad_")
+                    })
+                    .cloned(),
+            );
+        }
         self.sync_held(&next);
-        if pressed
-            .iter()
-            .any(|key| actions.get(key) == Some(&Action::AppSwitcher))
-        {
+        if entering_switcher {
+            self.suppress_pointer = true;
             self.tap(48);
         }
+        self.update_switcher_stick(&next);
         for key in &pressed {
             if self.switcher.is_some() && key.starts_with("dpad_") {
-                if self.cancelled {
-                    continue;
-                }
-                match key.as_str() {
-                    "dpad_down" => {
-                        self.tap(53);
-                        self.cancelled = true;
-                        let held_outputs = next
-                            .iter()
-                            .filter_map(|input| match actions.get(input) {
-                                Some(Action::Hold(shortcut)) => Some(shortcut.keys()),
-                                _ => None,
-                            })
-                            .flatten()
-                            .collect();
-                        self.sync_keys(held_outputs);
-                    }
-                    "dpad_left" => {
-                        self.tap(123);
-                        self.repeat =
-                            Some((key.clone(), Instant::now() + Duration::from_millis(450)));
-                    }
-                    "dpad_right" => {
-                        self.tap(124);
-                        self.repeat =
-                            Some((key.clone(), Instant::now() + Duration::from_millis(450)));
-                    }
-                    _ => {}
-                }
-            } else if let Some(Action::Shortcut(shortcut)) = actions.get(key) {
-                let before = self.outputs.clone();
-                let mut wanted = before.clone();
-                wanted.extend(shortcut.modifiers.iter().filter_map(|s| key_code(s)));
-                self.sync_keys(wanted);
-                if let Some(code) = key_code(&shortcut.key) {
-                    self.tap(code);
-                }
-                self.sync_keys(before);
+                continue;
             }
-        }
-        if self
-            .repeat
-            .as_ref()
-            .is_some_and(|(key, _)| !next.contains(key))
-            || self.switcher.is_none()
-            || self.cancelled
-        {
-            self.repeat = None;
+            if self.chord_inputs.contains(key) {
+                if chord {
+                    let (code, modifiers, rumble) = match key.as_str() {
+                        "a" => (36, &[][..], false),
+                        "y" => (51, &[][..], false),
+                        "dpad_left" | "dpad_up" => (33, &[55, 56][..], true),
+                        "dpad_right" | "dpad_down" => (30, &[55, 56][..], true),
+                        _ => continue,
+                    };
+                    self.behaviors
+                        .broker()
+                        .tap(LEGACY, code, modifiers.iter().copied().collect());
+                    if rumble && let Some(tx) = ADAPTER_COMMANDS.get() {
+                        let _ = tx.send(crate::network::Command::Rumble {
+                            left: 32,
+                            right: 32,
+                            duration_ms: 55,
+                        });
+                    }
+                }
+            } else if let Some(Action::Shortcut(shortcut)) = actions.get(key)
+                && let Some(code) = key_code(&shortcut.key)
+            {
+                self.behaviors.broker().tap(
+                    LEGACY,
+                    code,
+                    shortcut
+                        .modifiers
+                        .iter()
+                        .filter_map(|modifier| key_code(modifier))
+                        .collect(),
+                );
+            }
         }
         self.held = next;
         self.flush();
+    }
+    fn update_switcher_stick(&mut self, held: &BTreeSet<String>) {
+        let [x, y, _, _] = self.axes;
+        if self.switcher.is_none() {
+            self.repeat = None;
+            if velocity(x, y, self.config.deadzone) == (0.0, 0.0) {
+                self.suppress_pointer = false;
+            }
+            return;
+        }
+        if self.cancelled {
+            return;
+        }
+        if y <= -20_000 {
+            self.tap(53);
+            self.cancelled = true;
+            self.repeat = None;
+            self.sync_held(held);
+            return;
+        }
+        let code = match x {
+            ..=-18_000 => 123,
+            18_000.. => 124,
+            _ => {
+                self.repeat = None;
+                return;
+            }
+        };
+        let now = Instant::now();
+        let delay = match self.repeat {
+            Some((previous, deadline)) if previous == code => {
+                if now < deadline {
+                    return;
+                }
+                100
+            }
+            _ => 450,
+        };
+        self.tap(code);
+        self.repeat = Some((code, now + Duration::from_millis(delay)));
+    }
+    fn right_stick_shortcut(&mut self) -> bool {
+        const ACTIVATE: i32 = 22_000;
+        const REARM: i32 = 11_000;
+        let [_, _, x, y] = self.frame.axes;
+        let magnitude = x.abs().max(y.abs());
+        if magnitude <= REARM {
+            self.right_stick_latched = false;
+        }
+        let chord = self.held.contains("r1") && self.switcher.is_none();
+        if chord
+            && !self.right_stick_latched
+            && !self.blocked.contains("right_stick")
+            && magnitude >= ACTIVATE
+        {
+            let (code, control) = if x.abs() >= y.abs() {
+                (if x < 0 { 123 } else { 124 }, true)
+            } else if y > 0 {
+                (126, true)
+            } else {
+                (103, false)
+            };
+            self.behaviors
+                .broker()
+                .tap(LEGACY, code, control.then_some(59).into_iter().collect());
+            self.right_stick_latched = true;
+        }
+        chord || self.right_stick_latched
     }
     fn tick(&mut self, now: Instant) {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
@@ -853,14 +960,16 @@ impl Engine {
         self.held.retain(|input| !self.blocked.contains(input));
         let held = self.held.clone();
         self.sync_held(&held);
-        if let Some((key, deadline)) = self.repeat.clone()
-            && now >= deadline
-        {
-            self.tap(if key == "dpad_left" { 123 } else { 124 });
-            self.repeat = Some((key, now + Duration::from_millis(100)));
+        self.update_switcher_stick(&held);
+        let suppress_scroll = self.right_stick_shortcut();
+        if suppress_scroll {
+            self.scroll = [0.0; 2];
         }
         let multiplier = speed_multiplier(&self.config, self.triggers);
         for (index, name) in [(0, "left_stick"), (2, "right_stick")] {
+            if (index == 0 && self.suppress_pointer) || (index == 2 && suppress_scroll) {
+                continue;
+            }
             let (x, y) = velocity(self.axes[index], self.axes[index + 1], self.config.deadzone);
             match self.config.bindings.get(name) {
                 Some(Action::Pointer) => output::mapping_move(
@@ -870,11 +979,11 @@ impl Engine {
                 ),
                 Some(Action::Scroll) => {
                     let sign = if self.config.reverse_scroll {
-                        1.0
-                    } else {
                         -1.0
+                    } else {
+                        1.0
                     };
-                    self.scroll[0] += x * self.config.scroll_speed * dt * multiplier * sign;
+                    self.scroll[0] -= x * self.config.scroll_speed * dt * multiplier;
                     self.scroll[1] += y * self.config.scroll_speed * dt * multiplier * sign;
                     let dx = self.scroll[0].trunc() as i32;
                     let dy = self.scroll[1].trunc() as i32;
@@ -1181,13 +1290,15 @@ mod tests {
             );
             assert!(!events.iter().any(|(key, down, _)| *key == 55 && !down));
         });
-        send(&mut engine, &["l1", "dpad_left"]);
+        engine.axes[0] = -24_000;
+        send(&mut engine, &["l1"]);
         assert!(engine.repeat.is_some());
         send(&mut engine, &[]);
         assert!(engine.outputs.is_empty());
         assert!(engine.repeat.is_none());
         send(&mut engine, &["l1"]);
-        send(&mut engine, &["l1", "dpad_down"]);
+        engine.axes[1] = -24_000;
+        send(&mut engine, &["l1"]);
         assert!(engine.outputs.is_empty());
         assert!(engine.cancelled);
     }
@@ -1225,16 +1336,95 @@ mod tests {
     #[test]
     fn mouse_buttons_release_independently_and_on_voice() {
         let mut engine = active();
-        send(&mut engine, &["x", "y"]);
-        assert_eq!(engine.mouse, [true, true]);
-        send(&mut engine, &["y"]);
+        send(&mut engine, &["x"]);
+        assert_eq!(engine.mouse, [true, false]);
+        send(&mut engine, &[]);
+        send(&mut engine, &["r1", "x"]);
         assert_eq!(engine.mouse, [false, true]);
-        engine.input(&["y".into()], true, true);
+        engine.input(&["r1".into(), "x".into()], true, true);
         assert_eq!(engine.mouse, [false, false]);
         output::MOUSE.with_borrow(|events| {
-            assert_eq!(*events, vec![(0, true), (1, true), (0, false), (1, false)])
+            assert_eq!(*events, vec![(0, true), (0, false), (1, true), (1, false)])
         });
     }
+    #[test]
+    fn default_remote_shortcuts_emit_only_their_expected_keys() {
+        assert!(Config::default().enabled);
+        for (input, code, modifiers) in [
+            ("dpad_left", 33, &[55, 56][..]),
+            ("dpad_right", 30, &[55, 56][..]),
+            ("a", 36, &[][..]),
+            ("y", 51, &[][..]),
+            ("dpad_up", 33, &[55, 56][..]),
+            ("dpad_down", 30, &[55, 56][..]),
+        ] {
+            let mut engine = active();
+            send(&mut engine, &["r1", input]);
+            send(&mut engine, &[input]);
+            output::KEYS.with_borrow(|events| {
+                let taps: Vec<_> = events
+                    .iter()
+                    .filter(|(key, down, _)| *down && !(55..=59).contains(key))
+                    .collect();
+                assert_eq!(taps.len(), 1);
+                assert_eq!(taps[0].0, code);
+                assert!(
+                    modifiers
+                        .iter()
+                        .all(|modifier| taps[0].2.contains(modifier))
+                );
+            });
+        }
+        let mut engine = active();
+        send(&mut engine, &["y"]);
+        output::KEYS.with_borrow(|events| {
+            assert!(events.iter().any(|(key, down, _)| *key == 117 && *down))
+        });
+    }
+
+    #[test]
+    fn r1_right_stick_selects_a_dominant_direction_once_until_recentered() {
+        let mut engine = active();
+        send(&mut engine, &["r1"]);
+        for (x, y, expected) in [
+            (-25_000, 0, 123),
+            (25_000, 0, 124),
+            (4_000, 25_000, 126),
+            (0, -25_000, 103),
+        ] {
+            engine.frame.axes = [0, 0, 20_000, 0];
+            assert!(engine.right_stick_shortcut());
+            assert!(engine.behaviors.drain().is_empty());
+            engine.frame.axes = [0, 0, x, y];
+            assert!(engine.right_stick_shortcut());
+            let count = engine.behaviors.drain().iter().filter(|output| {
+                matches!(output, Output::Key { code, down: true, held } if *code == expected && held.contains(&59) == (expected != 103))
+            }).count();
+            assert_eq!(count, 1);
+            assert!(engine.right_stick_shortcut());
+            assert!(engine.behaviors.drain().is_empty());
+            engine.frame.axes = [0; 4];
+            engine.right_stick_shortcut();
+        }
+    }
+
+    #[test]
+    fn scroll_inversion_only_changes_vertical_direction() {
+        let scroll = |reverse_scroll| {
+            let mut engine = active();
+            engine.config.reverse_scroll = reverse_scroll;
+            engine.frame.axes = [0, 0, 22000, 22000];
+            let now = Instant::now();
+            engine.last_tick = now - Duration::from_millis(100);
+            engine.tick(now);
+            output::SCROLL.with_borrow(|events| events[0])
+        };
+        let (x, y) = scroll(false);
+        assert_ne!(x, 0);
+        assert_ne!(y, 0);
+        assert_eq!(scroll(true), (x, -y));
+    }
+
     #[test]
     fn voice_confirmation_cannot_leak_into_enter_or_escape() {
         for (input, code) in [("a", 36), ("b", 53)] {
@@ -1274,7 +1464,7 @@ mod tests {
         assert!(config.enabled);
         upgrade(&mut custom);
         assert_eq!(custom.bindings, previous);
-        assert_eq!(custom.version, 2);
+        assert_eq!(custom.version, 4);
     }
     #[test]
     fn triggers_scale_right_stick_scrolling_with_precision_priority() {

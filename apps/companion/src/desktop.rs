@@ -183,10 +183,168 @@ fn mac_keycode_to_hid_usage(code: u16) -> Option<u8> {
     Some(usage)
 }
 
+/// Resolve the display of the foreground window without activating Companion.
+pub fn focused_display(
+    displays: &[nsh_core::desktop::Display],
+) -> Option<&nsh_core::desktop::Display> {
+    #[cfg(target_os = "macos")]
+    {
+        let rect = focused_window_bounds()?;
+        displays
+            .iter()
+            .filter_map(|display| {
+                let bounds = display.bounds;
+                let left = f64::from(bounds.origin.x.0);
+                let top = f64::from(bounds.origin.y.0);
+                let right = left + f64::from(bounds.size.width.0);
+                let bottom = top + f64::from(bounds.size.height.0);
+                let width = right.min(rect.origin.x + rect.size.width) - left.max(rect.origin.x);
+                let height = bottom.min(rect.origin.y + rect.size.height) - top.max(rect.origin.y);
+                (width > 0.0 && height > 0.0).then_some((display, width * height))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(display, _)| display)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use nsh_core::desktop::DisplayId;
+        use windows_sys::Win32::Graphics::Gdi::{
+            DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, MONITOR_DEFAULTTONULL,
+            MONITORINFOEXW, MonitorFromWindow,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EDD_GET_DEVICE_INTERFACE_NAME, GetForegroundWindow,
+        };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: Windows initializes the monitor and device structures whose sizes are set above.
+        let name = unsafe {
+            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL);
+            if monitor.is_null() || GetMonitorInfoW(monitor, &mut info.monitorInfo) == 0 {
+                return None;
+            }
+            if EnumDisplayDevicesW(
+                info.szDevice.as_ptr(),
+                0,
+                &mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            ) != 0
+                && device.DeviceID[0] != 0
+            {
+                &device.DeviceID[..]
+            } else {
+                &info.szDevice[..]
+            }
+        };
+        let id = DisplayId::from_name(
+            String::from_utf16_lossy(name.split(|c| *c == 0).next()?).as_bytes(),
+        );
+        displays.iter().find(|display| display.id == id)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = displays;
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn focused_window_bounds() -> Option<objc2_core_foundation::CGRect> {
+    use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFString, CFType, CGRect};
+    use objc2_core_graphics::{
+        CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
+        kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
+    };
+    let pid = autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|app| app.processIdentifier())
+            .filter(|pid| *pid > 0)
+    })?;
+    if let Some(bounds) = ax_focused_window_bounds(pid) {
+        return Some(bounds);
+    }
+    let windows = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )?;
+    // SAFETY: Window Server returns an array of dictionaries with CFString keys and CFType values.
+    let windows = unsafe { windows.cast_unchecked::<CFDictionary<CFString, CFType>>() };
+    CFArray::iter(windows).find_map(|window| {
+        let number = |key: &CFString| {
+            CFDictionary::get(&window, key)?
+                .downcast::<CFNumber>()
+                .ok()?
+                .as_i32()
+        };
+        // SAFETY: These Window Server keys are immutable framework constants.
+        if number(unsafe { kCGWindowOwnerPID })? != pid || number(unsafe { kCGWindowLayer })? != 0 {
+            return None;
+        }
+        let bounds = CFDictionary::get(&window, unsafe { kCGWindowBounds })?
+            .downcast::<CFDictionary>()
+            .ok()?;
+        let mut rect = CGRect::default();
+        // SAFETY: The dictionary is the Window Server's bounds dictionary and rect is writable.
+        unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds), &mut rect) }.then_some(rect)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn ax_focused_window_bounds(pid: i32) -> Option<objc2_core_foundation::CGRect> {
+    use objc2_core_foundation::{CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+    use std::ptr::NonNull;
+
+    // SAFETY: Accessibility returns owned CF objects from the create and copy functions.
+    unsafe {
+        if !AXIsProcessTrusted() {
+            return None;
+        }
+        let app = CFRetained::from_raw(NonNull::new(AXUIElementCreateApplication(pid))?);
+        let attribute = |element: &CFType, name: &str| {
+            let name = CFString::from_str(name);
+            let mut value = std::ptr::null_mut();
+            (AXUIElementCopyAttributeValue(element, &name, &mut value) == 0)
+                .then(|| NonNull::new(value).map(|value| CFRetained::from_raw(value)))
+                .flatten()
+        };
+        let window = attribute(&app, "AXFocusedWindow")?;
+        let position = attribute(&window, "AXPosition")?;
+        let size = attribute(&window, "AXSize")?;
+        let mut origin = CGPoint::default();
+        let mut dimensions = CGSize::default();
+        // AXValueType 1 is CGPoint and 2 is CGSize.
+        if !AXValueGetValue(&position, 1, (&mut origin as *mut CGPoint).cast())
+            || !AXValueGetValue(&size, 2, (&mut dimensions as *mut CGSize).cast())
+        {
+            return None;
+        }
+        Some(CGRect {
+            origin,
+            size: dimensions,
+        })
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXUIElementCreateApplication(pid: i32) -> *mut objc2_core_foundation::CFType;
+    fn AXUIElementCopyAttributeValue(
+        element: &objc2_core_foundation::CFType,
+        attribute: &objc2_core_foundation::CFString,
+        value: *mut *mut objc2_core_foundation::CFType,
+    ) -> i32;
+    fn AXValueGetValue(
+        value: &objc2_core_foundation::CFType,
+        value_type: u32,
+        output: *mut std::ffi::c_void,
+    ) -> bool;
 }
 
 #[derive(Clone, Debug, PartialEq)]

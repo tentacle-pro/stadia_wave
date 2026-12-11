@@ -106,3 +106,15 @@ Remote 模式复用 ESP32-S3 已验证的 **4 IN / 3 OUT** 硬件端点上限（
 - **Step 3（`Wave Companion` 接入与模式开关）**：在 NSH 概览页增加「连接 StadiaWave Adapter」与「手柄模式 ↔ 遥控模式」一键开关（正常退出自动切回 Gamepad），取代旧版 `Wave Bridge` 连接入口。
 - **Step 4（衔接既有能力）**：把新的 Remote 原始事件流（含 `Assistant` 键精准边沿 + 本地 `StadiaWave Mic` 录音）无缝对接到现有 `dictation.rs` / `asr.rs`（Qwen3-ASR / OpenAI 语音草稿粘贴）、`mapping.rs` 与 `crates/behavior` 编排引擎。
 - **Step 5（清理与跨平台打包）**：归档或移除不再需要的 `apps/bridge` 与 `stadiacast` 强依赖，完成 macOS 签名打包与 Windows 编译验证。
+
+### 更新检查调度
+
+Companion 应用与适配器固件各自只允许一项更新检查在途。自动检查遇到正在运行的手动检查时跳过本轮。手动检查线程启动失败时恢复可重试状态。
+
+## 基础遥控默认预设与浮窗定位
+
+基础遥控随首次运行配置启用，并在 Remote 手柄中立后接管输入。基础映射配置升级到 v3，保留用户启停、滚动设置与自定义绑定。语音浮窗打开时按前台窗口选择屏幕。
+
+## 基础遥控预设 v4
+
+A 换行，R1 + A 发送 Enter，R1 + Y 向后删除。R1 + 十字键切换页签，R1 + 右摇杆按主轴触发桌面快捷键，触发后回中才可再次触发。详见 [按键映射](../button-mapping.md)。

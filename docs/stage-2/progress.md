@@ -29,6 +29,10 @@
 
 ## 3. 决策与变更日志
 
+- **基础遥控与语音浮窗**：首次运行默认启用基础遥控。改用左摇杆选择和取消应用切换，更新 Y 与 R1 组合键，并新增独立的垂直滚动反转开关。macOS 和 Windows 的语音浮窗跟随前台窗口所在屏。
+
+- **更新检查**：Companion 应用与适配器固件的自动、手动检查分别共用同一进行中状态，避免并发请求覆盖结果。手动检查线程启动失败时会释放检查状态并记录可重试的错误。
+
 - **2026-12-08**：
   - 概览页遥控模式「麦克风」行改造为系统输入设备下拉选择框（`nsh_base::select()`），默认仍为 `StadiaWave Mic`，支持实时枚举并选择系统内其他外接麦克风（如 DJI Mic Mini 等）持久化托管给 `VoxtMini`（`voxtmini-ctl --device`）以及本地 `cpal` 流式/上传录音使用，插拔外设自动热刷新列表。
   - 落地「随口录 → Obsidian 今日日记」语音闭环：
@@ -61,3 +65,7 @@
   - 确立三态产品架构：接充电头预留「智能家居语音中控」（持久化 NVS）；接电脑默认「Gamepad 免驱模式」；打开 Companion 后可一键切换为「Remote 遥控模式」（不持久化 NVS，方案 A：正常退出切回 Gamepad，异常闪退重新插拔或重启 Companion 恢复）。
   - 确立 Remote 模式采用 **Vendor HID（`0xFF00`, `1209:57A2`）+ 双 UAC 2.0**；macOS 走 DS4 Feature Report `0xF0` 唤切，Windows XInput 模式通过 Interface 5（0 端点 WinUSB）唤切。
   - 确认彻底淘汰远程/本地软件转发实体（`wave-bridge` / `stadiacast`），由 `Wave Companion` 直接对接硬件适配器。
+
+## 基础遥控预设 v4
+
+A 换行，R1 + A 发送 Enter，R1 + Y 向后删除。R1 + 十字键切换页签，R1 + 右摇杆按主轴触发桌面快捷键，触发后回中才可再次触发。详见 [按键映射](../button-mapping.md)。

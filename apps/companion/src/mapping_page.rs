@@ -126,10 +126,12 @@ fn button_guide(locale: Locale, id: &str) -> (&'static str, &'static str, &'stat
 }
 
 fn mini_switch(
+    label: impl Fn() -> String + 'static,
     checked: impl Fn() -> bool + 'static,
     on_change: impl Fn(&bool) + 'static,
 ) -> impl IntoElement {
     switch()
+        .accessibility_label(move || Some(label().into()))
         .checked(checked)
         .on_change(on_change)
         .track_style(|s| {
@@ -755,6 +757,7 @@ pub fn page(
                                                                         )),
                                                                 )
                                                                 .child(mini_switch(
+                                                                    move || i18n::tr(locale, "plugins.basic_remote_btn").to_owned(),
                                                                     move || master_on,
                                                                     move |&on: &bool| {
                                                                         let (mut c, _) =
@@ -767,10 +770,31 @@ pub fn page(
                                                                 )),
                                                         ),
                                                 )
+                                                .child(
+                                                    view().flex_row().items_center().justify_between().gap_2()
+                                                        .child(text(move || i18n::tr(locale, "mapping.invert_scroll"))
+                                                            .text_size(px(11.0)))
+                                                        .child(mini_switch(
+                                                            move || i18n::tr(locale, "mapping.invert_scroll").to_owned(),
+                                                            move || cfg.reverse_scroll,
+                                                            move |&on| {
+                                                                let (mut config, _) = mapping::load();
+                                                                config.reverse_scroll = on;
+                                                                if let Err(error) = mapping::save(config) {
+                                                                    log::warn!("Could not save scroll direction: {error:#}");
+                                                                }
+                                                                base_ver.set(base_ver.get() + 1);
+                                                            },
+                                                        )),
+                                                )
+                                                .child(text(move || i18n::tr(locale, "mapping.r1_chords"))
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(pages::MUTED)))
                                                 .children(l1_rows.into_iter().map(
                                                     |(key_id, key_label, act_label, is_on)| {
                                                         let k_click = key_id.clone();
                                                         let k_toggle = key_id.clone();
+                                                        let switch_key = key_id.clone();
                                                         view()
                                                             .flex_row()
                                                             .items_center()
@@ -821,6 +845,7 @@ pub fn page(
                                                                     ),
                                                             )
                                                             .child(mini_switch(
+                                                                move || mapping::input_label(&switch_key).to_owned(),
                                                                 move || is_on,
                                                                 move |&on: &bool| {
                                                                     let (mut c, _) =
@@ -1118,6 +1143,7 @@ pub fn page(
                                             };
                                             let is_enabled = def.enabled;
                                             let def_name_for_rename = def.name.clone();
+                                            let switch_label = def.name.clone();
                                             let id_sw = id.clone();
                                             let id_del = id.clone();
                                             let keys_text = if def.inputs.is_empty() {
@@ -1181,6 +1207,7 @@ pub fn page(
                                                         .items_center()
                                                         .gap_2()
                                                         .child(mini_switch(
+                                                            move || switch_label.clone(),
                                                             move || is_enabled,
                                                             move |&on: &bool| {
                                                                 if !on {
@@ -2557,27 +2584,23 @@ fn base_mapping_view(
                                 .on_change(move |value: &str| scroll_speed.set(value.into()))
                                 .w_full(),
                         ),
-                )
-                .child(small_button_tr(
-                    locale,
-                    "mapping.invert_scroll",
-                    move || {
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(text(move || i18n::tr(locale, "mapping.invert_scroll")).text_size(px(12.0)))
+                .child(mini_switch(
+                    move || i18n::tr(locale, "mapping.invert_scroll").to_owned(),
+                    move || draft.get().reverse_scroll,
+                    move |&on| {
                         let mut config = draft.get();
-                        config.reverse_scroll = !config.reverse_scroll;
+                        config.reverse_scroll = on;
                         draft.set(config);
                     },
                 )),
-        )
-        .child(
-            text(move || {
-                if draft.get().reverse_scroll {
-                    i18n::tr(locale, "mapping.scroll_inverted")
-                } else {
-                    i18n::tr(locale, "mapping.scroll_default")
-                }
-            })
-            .text_size(px(12.0))
-            .text_color(rgb(pages::MUTED)),
         )
         .child(behavior_panel(locale))
         .child(
