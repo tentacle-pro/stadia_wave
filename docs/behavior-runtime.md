@@ -94,7 +94,7 @@ time_ms 是当前输入会话的相对毫秒时间，dt_ms 是本次 tick 的间
 
 ## R1 右摇杆组合键
 
-A 换行，R1 + A 发送 Enter，R1 + Y 向后删除。R1 + 十字键切换页签，R1 + 右摇杆按主轴触发桌面快捷键，触发后回中才可再次触发。详见 [按键映射](./button-mapping.md)。
+A 换行，R1 + A 发送 Enter，Y 模拟 Mac 键盘上的 Delete，R1 + Y 模拟 Fn + Delete。R1 + 十字键切换页签，R1 + 右摇杆按主轴触发桌面快捷键，触发后回中才可再次触发。详见 [按键映射](./button-mapping.md)。
 
 ## 基础遥控独立开关
 

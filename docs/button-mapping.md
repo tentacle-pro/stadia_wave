@@ -32,12 +32,12 @@
 | 输入 | 动作 |
 | --- | --- |
 | Assistant | 按住录音、松开转写 |
-| X / Y | 鼠标左键（按住保持）/ Delete（前向删除） |
+| X / Y | 鼠标左键（按住保持）/ Mac 键盘 Delete（向后删除） |
 | R1 + X | 鼠标右键（按住保持） |
 | A / B | 普通状态 Shift + Enter / Escape，有待处理草稿时确认粘贴 / 丢弃 |
 | R1 + A | Enter |
 | R1 + B | Command + Q，退出当前应用 |
-| R1 + Y | Backspace（向后删除） |
+| R1 + Y | Fn + Delete（向前删除） |
 | R1 + 十字键左或上 / 右或下 | Shift + Command + [ / ]，切换页签并轻震一次 |
 | R1 + 右摇杆左 / 右 | Control + 左 / 右，切换桌面空间 |
 | R1 + 右摇杆上 / 下 | Control + 上 / F11，打开调度中心 / 显示桌面 |
@@ -121,8 +121,4 @@ L2 使倍率从 1 连续提高至 3。R2 使倍率从 1 连续降低至 0.2。�
 
 插件页的 R1 + A、R1 + X、R1 + Y 紧跟对应单键，各自保留独立开关。
 
-旧版 v2 配置的 Y 右键默认映射会单独升级为 Delete（向前删除），即使用户修改过其他按键。
-
-配置 v6 也会修复已保存到新版配置的 Y 右键绑定，将其迁移为 Delete（向前删除）。
-
-Y 发送独立的 Forward Delete，删除光标右侧字符。R1 + Y 发送 Backspace，删除光标左侧字符。macOS 软件输出直接发送对应的删除键码。
+配置 v7 将旧配置中 Y 的右键或无修饰键的 Forward Delete 绑定迁移为 Mac 键盘 Delete（Backspace）。R1 + Y 发送标准 Forward Delete 键码，在 macOS 上等效于 Fn + Delete。

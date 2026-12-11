@@ -43,6 +43,9 @@ impl Shortcut {
             "Space" => crate::i18n::t("mapping.key_space"),
             "Enter" => "↩",
             "Escape" => "Esc",
+            #[cfg(target_os = "macos")]
+            "Backspace" => crate::i18n::t("mapping.key_mac_delete"),
+            #[cfg(not(target_os = "macos"))]
             "Backspace" => "⌫",
             "Delete" => crate::i18n::t("mapping.key_forward_delete"),
             key => key
@@ -133,7 +136,7 @@ pub const INPUTS: &[(&str, &str)] = &[
 
 pub const R1_SHORTCUTS: &[(&str, &str, &str)] = &[
     ("x", "X", "mapping.label.mouse_right"),
-    ("y", "Y", "mapping.r1_backspace"),
+    ("y", "Y", "mapping.r1_forward_delete"),
     ("a", "A", "mapping.r1_enter"),
     ("b", "B", "mapping.r1_quit_app"),
     ("dpad_left", "dpad_left", "mapping.r1_previous_tab"),
@@ -189,7 +192,7 @@ impl Default for Config {
             (
                 "y",
                 Action::Shortcut(Shortcut {
-                    key: "Delete".into(),
+                    key: "Backspace".into(),
                     modifiers: vec![],
                 }),
             ),
@@ -243,7 +246,7 @@ impl Default for Config {
             bindings.insert(input.into(), action);
         }
         Self {
-            version: 6,
+            version: 7,
             disabled_r1_shortcuts: BTreeSet::new(),
             bindings,
             deadzone: 0.15,
@@ -283,21 +286,24 @@ pub fn load() -> (Config, String) {
     }
 }
 fn upgrade(config: &mut Config) {
-    if matches!(config.version, 4 | 5) {
-        config
-            .bindings
-            .entry("options".into())
-            .or_insert_with(|| Config::default().bindings.remove("options").unwrap());
-        if config.bindings.get("y") == Some(&Action::RightMouseHold) {
-            config.bindings.insert(
-                "y".into(),
-                Action::Shortcut(Shortcut {
-                    key: "Delete".into(),
-                    modifiers: vec![],
-                }),
-            );
+    if matches!(config.version, 4..=6) {
+        let mut defaults = Config::default().bindings;
+        if config.version < 6 {
+            config
+                .bindings
+                .entry("options".into())
+                .or_insert_with(|| defaults.remove("options").unwrap());
         }
-        config.version = 6;
+        let y = config.bindings.get("y");
+        if y == Some(&Action::RightMouseHold)
+            || matches!(y, Some(Action::Shortcut(shortcut))
+                if shortcut.key == "Delete" && shortcut.modifiers.is_empty())
+        {
+            config
+                .bindings
+                .insert("y".into(), defaults.remove("y").unwrap());
+        }
+        config.version = 7;
         return;
     }
     if matches!(config.version, 2 | 3) {
@@ -306,9 +312,15 @@ fn upgrade(config: &mut Config) {
         if let Some(Action::Shortcut(action)) = previous.get_mut("a") {
             action.modifiers.clear();
         }
-        if config.version == 2 {
-            previous.insert("y".into(), Action::RightMouseHold);
-        }
+        let old_y = if config.version == 2 {
+            Action::RightMouseHold
+        } else {
+            Action::Shortcut(Shortcut {
+                key: "Delete".into(),
+                modifiers: vec![],
+            })
+        };
+        previous.insert("y".into(), old_y);
         if config.bindings == previous {
             config.bindings = Config::default().bindings;
         }
@@ -359,7 +371,7 @@ fn upgrade(config: &mut Config) {
 
 fn validate(config: &Config) -> Result<()> {
     ensure!(
-        config.version == 6,
+        config.version == 7,
         "{}",
         crate::i18n::t("mapping.err_version")
     );
@@ -903,7 +915,8 @@ impl Engine {
                     let (code, modifiers, rumble) = match key.as_str() {
                         "a" => (36, &[][..], false),
                         "b" => (12, &[55][..], false),
-                        "y" => (51, &[][..], false),
+                        // Fn + Delete is represented by the standard Forward Delete usage.
+                        "y" => (117, &[][..], false),
                         "dpad_left" | "dpad_up" => (33, &[55, 56][..], true),
                         "dpad_right" | "dpad_down" => (30, &[55, 56][..], true),
                         _ => continue,
@@ -1424,7 +1437,7 @@ mod tests {
             ("dpad_right", 30, &[55, 56][..]),
             ("a", 36, &[][..]),
             ("b", 12, &[55][..]),
-            ("y", 51, &[][..]),
+            ("y", 117, &[][..]),
             ("dpad_up", 33, &[55, 56][..]),
             ("dpad_down", 30, &[55, 56][..]),
         ] {
@@ -1447,9 +1460,8 @@ mod tests {
         }
         let mut engine = active();
         send(&mut engine, &["y"]);
-        output::KEYS.with_borrow(|events| {
-            assert!(events.iter().any(|(key, down, _)| *key == 117 && *down))
-        });
+        output::KEYS
+            .with_borrow(|events| assert!(events.iter().any(|(key, down, _)| *key == 51 && *down)));
     }
 
     #[test]
@@ -1534,13 +1546,21 @@ mod tests {
         }
     }
     #[test]
-    fn legacy_y_becomes_forward_delete_with_other_custom_bindings() {
-        for version in [2, 4, 5] {
+    fn legacy_y_becomes_mac_delete_with_other_custom_bindings() {
+        for version in 2..=6 {
             let mut config = Config {
                 version,
                 ..Config::default()
             };
-            config.bindings.insert("y".into(), Action::RightMouseHold);
+            let old_y = if version == 2 {
+                Action::RightMouseHold
+            } else {
+                Action::Shortcut(Shortcut {
+                    key: "Delete".into(),
+                    modifiers: vec![],
+                })
+            };
+            config.bindings.insert("y".into(), old_y);
             config.bindings.insert("b".into(), Action::None);
             upgrade(&mut config);
             assert_eq!(
@@ -1580,7 +1600,7 @@ mod tests {
         assert_eq!(config.bindings, Config::default().bindings);
         upgrade(&mut custom);
         assert_eq!(custom.bindings, previous);
-        assert_eq!(custom.version, 6);
+        assert_eq!(custom.version, 7);
     }
     #[test]
     fn triggers_scale_right_stick_scrolling_with_precision_priority() {

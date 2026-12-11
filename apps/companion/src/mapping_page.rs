@@ -384,9 +384,6 @@ pub fn page(
                 let sessions_ctrl = sessions.clone();
                 let send_btn = send_prompt.clone();
                 let send_conflict = send_prompt.clone();
-                let send_chip1 = send_prompt.clone();
-                let send_chip2 = send_prompt.clone();
-                let send_chip3 = send_prompt.clone();
                 let uri = controller_uri();
 
                 let llm_ready = llm::is_provider_configured(llm::provider_by_id(
@@ -1453,12 +1450,8 @@ pub fn page(
                                                 .get(&key)
                                                 .cloned()
                                                 .unwrap_or_default();
-                                            let send_c1 = send_chip1.clone();
-                                            let send_c2 = send_chip2.clone();
-                                            let send_c3 = send_chip3.clone();
 
                                             if msgs.is_empty() {
-                                                let is_new = key.is_none();
                                                 let intro = match key
                                                     .as_deref()
                                                     .and_then(mapping::behavior_definition)
@@ -1481,9 +1474,6 @@ pub fn page(
                                                     }
                                                     None => i18n::tr(locale, "plugins.welcome_new"),
                                                 };
-                                                let c1 = send_c1.clone();
-                                                let c2 = send_c2.clone();
-                                                let c3 = send_c3.clone();
                                                 return view().p_1().child(
                                                     view()
                                                         .p_3()
@@ -1493,84 +1483,15 @@ pub fn page(
                                                         .border_1()
                                                         .border_color(rgb(0xdde8e4))
                                                         .child(
-                                                            view()
-                                                                .flex_row()
-                                                                .items_center()
-                                                                .justify_between()
-                                                                .child(
-                                                                    text(i18n::tr(locale, "plugins.ai_assistant"))
-                                                                        .text_size(px(10.5))
-                                                                        .font_weight(
-                                                                            FontWeight::SEMIBOLD,
-                                                                        )
-                                                                        .text_color(rgb(
-                                                                            pages::MINT,
-                                                                        )),
-                                                                )
-                                                                .child(
-                                                                    text(i18n::tr(locale, "plugins.quick_start"))
-                                                                        .text_size(px(9.5))
-                                                                        .text_color(rgb(
-                                                                            pages::MUTED,
-                                                                        )),
-                                                                ),
+                                                            text(i18n::tr(locale, "plugins.ai_assistant"))
+                                                                .text_size(px(10.5))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(rgb(pages::MINT)),
                                                         )
                                                         .child(
                                                             text(intro)
                                                                 .text_size(px(12.0))
                                                                 .text_color(rgb(pages::INK)),
-                                                        )
-                                                        .child(
-                                                            view()
-                                                                .p_2()
-                                                                .gap_1()
-                                                                .rounded_md()
-                                                                .bg(rgb(0xf4f9f7))
-                                                                .border_1()
-                                                                .border_color(rgb(0xdcece6))
-                                                                .child(
-                                                                    text(if is_new {
-                                                                        i18n::tr(locale, "plugins.prompt_label_new")
-                                                                    } else {
-                                                                        i18n::tr(locale, "plugins.prompt_label_existing")
-                                                                    })
-                                                                    .text_size(px(10.5))
-                                                                    .text_color(rgb(pages::MUTED)),
-                                                                )
-                                                                .child(
-                                                                    view()
-                                                                        .flex_row()
-                                                                        .gap_1()
-                                                                        .flex_wrap()
-                                                                        .child(starter_chip(
-                                                                            locale,
-                                                                            if is_new {
-                                                                                "plugins.prompt_1_new"
-                                                                            } else {
-                                                                                "plugins.prompt_1_existing"
-                                                                            },
-                                                                            c1,
-                                                                        ))
-                                                                        .child(starter_chip(
-                                                                            locale,
-                                                                            if is_new {
-                                                                                "plugins.prompt_2_new"
-                                                                            } else {
-                                                                                "plugins.prompt_2_existing"
-                                                                            },
-                                                                            c2,
-                                                                        ))
-                                                                        .child(when(
-                                                                            move || !is_new,
-                                                                            move || {
-                                                                                starter_chip(
-                                                                                    locale,
-                                                                                    "plugins.prompt_3_existing",
-                                                                                    c3.clone(),
-                                                                                )
-                                                                            },
-                                                                        )),
-                                                                ),
                                                         ),
                                                 );
                                             }
@@ -1910,33 +1831,6 @@ pub fn page(
                     )
             },
         ))
-}
-
-fn starter_chip(
-    locale: Signal<Locale>,
-    key: &'static str,
-    on_send: impl Fn(String) + 'static,
-) -> impl IntoElement {
-    button()
-        .group()
-        .on_press(move || on_send(i18n::tr(locale, key)))
-        .child(
-            view()
-                .px_3()
-                .py_1()
-                .rounded_full()
-                .bg(rgb(0xedf7f4))
-                .border_1()
-                .border_color(rgb(0xc8e4dc))
-                .group_hover(|s| s.bg(rgb(pages::MINT)).border_color(rgb(pages::MINT)))
-                .group_active(|s| s.bg(rgb(0x178a74)))
-                .child(
-                    text(move || i18n::tr(locale, key))
-                        .text_size(px(11.0))
-                        .text_color(rgb(pages::MINT))
-                        .group_hover(|s| s.text_color(rgb(0xffffff))),
-                ),
-        )
 }
 
 fn base_mapping_view(
