@@ -893,12 +893,12 @@ pub fn page(
                                                         view().gap_2()
                                                             .child(row)
                                                             .children(mapping::R1_SHORTCUTS.iter()
-                                                                .filter(|&&(id, _, _)| matches!(id, "a" | "x" | "y") && id == key_id)
+                                                                .filter(|&&(id, _, _)| matches!(id, "a" | "b" | "x" | "y") && id == key_id)
                                                                 .map(chord_row))
                                                     },
                                                 ))
                                                 .children(mapping::R1_SHORTCUTS.iter()
-                                                    .filter(|&&(id, _, _)| !matches!(id, "a" | "x" | "y"))
+                                                    .filter(|&&(id, _, _)| !matches!(id, "a" | "b" | "x" | "y"))
                                                     .map(chord_row))
                                         })),
                                     ),

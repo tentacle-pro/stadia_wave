@@ -44,6 +44,7 @@ impl Shortcut {
             "Enter" => "↩",
             "Escape" => "Esc",
             "Backspace" => "⌫",
+            "Delete" => crate::i18n::t("mapping.key_forward_delete"),
             key => key
                 .strip_prefix("Key")
                 .or_else(|| key.strip_prefix("Digit"))
@@ -134,6 +135,7 @@ pub const R1_SHORTCUTS: &[(&str, &str, &str)] = &[
     ("x", "X", "mapping.label.mouse_right"),
     ("y", "Y", "mapping.r1_backspace"),
     ("a", "A", "mapping.r1_enter"),
+    ("b", "B", "mapping.r1_quit_app"),
     ("dpad_left", "dpad_left", "mapping.r1_previous_tab"),
     ("dpad_up", "dpad_up", "mapping.r1_previous_tab"),
     ("dpad_right", "dpad_right", "mapping.r1_next_tab"),
@@ -300,6 +302,14 @@ fn upgrade(config: &mut Config) {
         }
         if config.bindings == previous {
             config.bindings = Config::default().bindings;
+        } else if config.version == 2 && config.bindings.get("y") == Some(&Action::RightMouseHold) {
+            config.bindings.insert(
+                "y".into(),
+                Action::Shortcut(Shortcut {
+                    key: "Delete".into(),
+                    modifiers: vec![],
+                }),
+            );
         }
         config.version = 4;
         upgrade(config);
@@ -872,7 +882,7 @@ impl Engine {
                 pressed
                     .iter()
                     .filter(|key| {
-                        matches!(key.as_str(), "a" | "x" | "y") || key.starts_with("dpad_")
+                        matches!(key.as_str(), "a" | "b" | "x" | "y") || key.starts_with("dpad_")
                     })
                     .cloned(),
             );
@@ -891,6 +901,7 @@ impl Engine {
                 if chord && !self.config.disabled_r1_shortcuts.contains(key) {
                     let (code, modifiers, rumble) = match key.as_str() {
                         "a" => (36, &[][..], false),
+                        "b" => (12, &[55][..], false),
                         "y" => (51, &[][..], false),
                         "dpad_left" | "dpad_up" => (33, &[55, 56][..], true),
                         "dpad_right" | "dpad_down" => (30, &[55, 56][..], true),
@@ -1411,6 +1422,7 @@ mod tests {
             ("dpad_left", 33, &[55, 56][..]),
             ("dpad_right", 30, &[55, 56][..]),
             ("a", 36, &[][..]),
+            ("b", 12, &[55][..]),
             ("y", 51, &[][..]),
             ("dpad_up", 33, &[55, 56][..]),
             ("dpad_down", 30, &[55, 56][..]),
@@ -1520,6 +1532,22 @@ mod tests {
             });
         }
     }
+    #[test]
+    fn legacy_y_becomes_forward_delete_with_other_custom_bindings() {
+        let mut config = Config {
+            version: 2,
+            ..Config::default()
+        };
+        config.bindings.insert("y".into(), Action::RightMouseHold);
+        config.bindings.insert("b".into(), Action::None);
+        upgrade(&mut config);
+        assert_eq!(
+            config.bindings.get("y"),
+            Config::default().bindings.get("y")
+        );
+        assert_eq!(config.bindings.get("b"), Some(&Action::None));
+    }
+
     #[test]
     fn previous_default_layout_migrates_but_custom_bindings_survive() {
         let mut config = Config {
