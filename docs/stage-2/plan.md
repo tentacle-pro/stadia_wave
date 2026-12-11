@@ -130,3 +130,9 @@ macOS 的 Companion ChatBot 输入区通过 NSH 焦点事件登记为应用内�
 基础遥控新增 R1 + B（Command + Q），显示在 B 键下方并可独立开关。
 
 配置 v6 也会修复已保存到新版配置的 Y 右键绑定，将其迁移为 Delete（向前删除）。
+
+Y 发送独立的 Forward Delete，删除光标右侧字符。R1 + Y 发送 Backspace，删除光标左侧字符。macOS 软件输出直接发送对应的删除键码。
+
+## Companion 模式偏好
+
+由 Companion 持久化最近一次手动选择的模式，USB 工作线程发现适配器后恢复遥控偏好。适配器默认模式和 NVS 协议沿用既有实现。模式切换通过概览页提供。

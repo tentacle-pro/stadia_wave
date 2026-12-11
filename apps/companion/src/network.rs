@@ -84,6 +84,7 @@ impl Default for ViewState {
 
 pub enum Command {
     SwitchToRemote,
+    RestoreRemote,
     SwitchToGamepad,
     Rumble {
         left: u8,
@@ -131,6 +132,57 @@ pub(crate) fn start_for_desktop(dictation: Option<Dictation>) -> Worker {
     Worker {
         state,
         commands: tx,
+    }
+}
+
+fn mode_preference_path() -> Option<PathBuf> {
+    ProjectDirs::from("dev", "stadiawave", "companion")
+        .map(|dirs| dirs.data_dir().join("adapter-mode"))
+}
+
+fn save_mode_preference(remote: bool) -> std::io::Result<()> {
+    let Some(path) = mode_preference_path() else {
+        return Err(std::io::Error::other(
+            "Companion data directory is unavailable",
+        ));
+    };
+    std::fs::create_dir_all(path.parent().expect("mode preference directory"))?;
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, if remote { "remote" } else { "gamepad" })?;
+    std::fs::rename(temporary, path)
+}
+
+#[derive(Default)]
+struct ModeRestore {
+    prefer_remote: bool,
+    attempted: bool,
+    disconnected_since: Option<Instant>,
+}
+
+impl ModeRestore {
+    fn select(&mut self, remote: bool) {
+        self.prefer_remote = remote;
+        self.attempted = true;
+        if let Err(error) = save_mode_preference(remote) {
+            log::warn!("Could not save adapter mode preference: {error}");
+        }
+    }
+
+    fn observe(&mut self, mode: AdapterMode, now: Instant) -> bool {
+        if mode == AdapterMode::Disconnected {
+            let since = *self.disconnected_since.get_or_insert(now);
+            // A failed switch may briefly disappear during USB re-enumeration.
+            if now.duration_since(since) >= Duration::from_secs(2) {
+                self.attempted = false;
+            }
+            return false;
+        }
+        self.disconnected_since = None;
+        if !mode.is_gamepad() || self.attempted || !self.prefer_remote {
+            return false;
+        }
+        self.attempted = true;
+        true
     }
 }
 
@@ -227,11 +279,29 @@ fn run_usb_worker(
     let mut last_poll = Instant::now() - Duration::from_secs(1);
     let mut last_gp_tel = Instant::now() - Duration::from_secs(2);
 
+    let mut restore = ModeRestore {
+        prefer_remote: mode_preference_path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .is_some_and(|value| value.trim() == "remote"),
+        ..ModeRestore::default()
+    };
+    let mut restore_pending = false;
+
     loop {
         // 1. Drain any pending UI commands
-        while let Ok(cmd) = commands.try_recv() {
+        while let Some(cmd) = commands
+            .try_recv()
+            .ok()
+            .or_else(|| std::mem::take(&mut restore_pending).then_some(Command::RestoreRemote))
+        {
             match cmd {
-                Command::SwitchToRemote => {
+                Command::SwitchToRemote | Command::RestoreRemote => {
+                    if matches!(cmd, Command::SwitchToRemote) {
+                        restore.select(true);
+                        restore_pending = false;
+                    } else if !restore.prefer_remote {
+                        continue;
+                    }
                     if conn.is_some() {
                         continue;
                     }
@@ -290,6 +360,8 @@ fn run_usb_worker(
                     }
                 }
                 Command::SwitchToGamepad => {
+                    restore.select(false);
+                    restore_pending = false;
                     if let Some((rec_id, rec, is_streaming)) = active_rec.take() {
                         drop(rec);
                         if let Some(d) = &dictation {
@@ -467,6 +539,8 @@ fn run_usb_worker(
                     state.lock().unwrap().command_result = msg;
                 }
                 Command::EnterBootloader => {
+                    restore_pending = false;
+                    restore.attempted = true;
                     let res = if let Some(remote) = conn.take() {
                         let r = remote.enter_bootloader();
                         drop(remote);
@@ -966,6 +1040,9 @@ fn run_usb_worker(
                     }
                     conn = None;
                     let mode = wave_adapter::detect_mode(&mut api);
+                    if mode != AdapterMode::Remote {
+                        restore.attempted = false;
+                    }
                     clear_remote_session(&state, mode);
                 }
             }
@@ -976,6 +1053,10 @@ fn run_usb_worker(
         if last_poll.elapsed() >= Duration::from_millis(300) {
             last_poll = Instant::now();
             let mode = wave_adapter::detect_mode(&mut api);
+            if restore.observe(mode, last_poll) {
+                restore_pending = true;
+                continue;
+            }
             if mode == AdapterMode::Remote {
                 gp_conn = None;
                 // Adapter is already in Remote mode (e.g. Companion restarted) -> attach automatically
@@ -1070,5 +1151,29 @@ fn run_usb_worker(
             }
         }
         std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restores_remote_once_per_attachment_when_preferred() {
+        let now = Instant::now();
+        let mut restore = ModeRestore::default();
+        assert!(!restore.observe(AdapterMode::GamepadDs4, now));
+
+        restore.prefer_remote = true;
+        assert!(restore.observe(AdapterMode::GamepadDs4, now));
+        assert!(!restore.observe(AdapterMode::GamepadDs4, now));
+        assert!(!restore.observe(AdapterMode::Disconnected, now));
+        assert!(!restore.observe(AdapterMode::GamepadDs4, now + Duration::from_millis(500)));
+
+        let unplugged = now + Duration::from_secs(1);
+        assert!(!restore.observe(AdapterMode::Disconnected, unplugged));
+        let reconnected = unplugged + Duration::from_secs(2);
+        assert!(!restore.observe(AdapterMode::Disconnected, reconnected));
+        assert!(restore.observe(AdapterMode::GamepadXInput, reconnected));
     }
 }

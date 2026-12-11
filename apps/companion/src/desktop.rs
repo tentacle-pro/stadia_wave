@@ -101,7 +101,6 @@ fn mac_keycode_to_hid_modifier(code: u16) -> u8 {
     }
 }
 
-#[cfg(not(test))]
 fn mac_keycode_to_hid_usage(code: u16) -> Option<u8> {
     let usage = match code {
         0 => 0x04,   // A
@@ -594,7 +593,7 @@ pub fn mapping_key(code: u16, down: bool, held: &std::collections::BTreeSet<u16>
             let mut flags = CGEventFlags::empty();
             // AppKit identifies arrow/navigation keys with the secondary Fn flag.
             // System symbolic shortcuts include that flag when matching arrows.
-            if matches!(code, 115..=117 | 119 | 121 | 123..=126) {
+            if matches!(code, 115 | 116 | 119 | 121 | 123..=126) {
                 flags |= CGEventFlags::MaskSecondaryFn;
             }
             for (key, flag) in [
@@ -916,6 +915,12 @@ fn executable_of(_pid: i32) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn usb_keyboard_distinguishes_forward_delete_from_backspace() {
+        assert_eq!(super::mac_keycode_to_hid_usage(117), Some(0x4c));
+        assert_eq!(super::mac_keycode_to_hid_usage(51), Some(0x2a));
+    }
+
     use super::*;
 
     #[test]
