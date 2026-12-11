@@ -356,12 +356,21 @@ pub struct Target {
     pub name: String,
 }
 
+static COMPOSER_FOCUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_composer_focused(focused: bool) {
+    COMPOSER_FOCUSED.store(focused, std::sync::atomic::Ordering::Release);
+}
+
 #[cfg(target_os = "macos")]
 pub fn frontmost_target() -> Option<Target> {
     autoreleasepool(|_| {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
         let pid = app.processIdentifier();
-        if pid <= 0 || pid as u32 == std::process::id() {
+        if pid <= 0
+            || (pid as u32 == std::process::id()
+                && !COMPOSER_FOCUSED.load(std::sync::atomic::Ordering::Acquire))
+        {
             return None;
         }
         Some(Target {
@@ -453,6 +462,19 @@ pub fn copy(text: &str) -> Result<()> {
 }
 
 impl Target {
+    #[cfg(test)]
+    pub(crate) fn companion_test_target() -> Self {
+        Self {
+            pid: std::process::id() as i32,
+            launched: 0.0,
+            name: "StadiaWave Companion".into(),
+        }
+    }
+
+    pub fn is_companion(&self) -> bool {
+        self.pid as u32 == std::process::id()
+    }
+
     pub fn prepare(&self) -> Result<()> {
         #[cfg(target_os = "macos")]
         {

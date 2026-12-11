@@ -686,10 +686,9 @@ impl Dictation {
                         let allow_fallback = obsidian_enabled
                             && state.draft.as_ref().is_some_and(|d| {
                                 !d.manual_delivery
-                                    && !d
-                                        .target
-                                        .as_ref()
-                                        .is_some_and(|t| obsidian::is_known_editable_app(&t.name))
+                                    && !d.target.as_ref().is_some_and(|t| {
+                                        t.is_companion() || obsidian::is_known_editable_app(&t.name)
+                                    })
                             });
                         let fallback_to_obsidian = allow_fallback
                             && state.draft.as_ref().is_some_and(|d| d.target.is_none());
@@ -766,7 +765,7 @@ fn resolve_delivery(
     }
     if target
         .as_ref()
-        .is_some_and(|t| obsidian::is_known_editable_app(&t.name))
+        .is_some_and(|t| t.is_companion() || obsidian::is_known_editable_app(&t.name))
     {
         return DeliveryTarget::Paste;
     }
@@ -823,6 +822,23 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn focused_plugin_composer_stays_a_paste_target_when_external_focus_check_disagrees() {
+        let target = Some(desktop::Target::companion_test_target());
+        assert_eq!(
+            resolve_delivery(VoiceIntent::Auto, Some(false), &target, true),
+            DeliveryTarget::Paste,
+        );
+        assert_eq!(
+            resolve_delivery(VoiceIntent::ObsidianDaily, Some(true), &target, true),
+            DeliveryTarget::Obsidian,
+        );
+        assert_eq!(
+            resolve_delivery(VoiceIntent::Auto, Some(false), &None, true),
+            DeliveryTarget::Obsidian,
+        );
+    }
 
     #[test]
     fn only_originating_controller_can_discard_and_failed_paste_keeps_draft() {

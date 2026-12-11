@@ -130,11 +130,41 @@ pub const INPUTS: &[(&str, &str)] = &[
     ("capture", "Capture"),
 ];
 
+pub const R1_SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("x", "X", "mapping.label.mouse_right"),
+    ("y", "Y", "mapping.r1_backspace"),
+    ("a", "A", "mapping.r1_enter"),
+    ("dpad_left", "dpad_left", "mapping.r1_previous_tab"),
+    ("dpad_up", "dpad_up", "mapping.r1_previous_tab"),
+    ("dpad_right", "dpad_right", "mapping.r1_next_tab"),
+    ("dpad_down", "dpad_down", "mapping.r1_next_tab"),
+    (
+        "stick_left",
+        "mapping.r1_stick_left",
+        "mapping.r1_previous_desktop",
+    ),
+    (
+        "stick_right",
+        "mapping.r1_stick_right",
+        "mapping.r1_next_desktop",
+    ),
+    (
+        "stick_up",
+        "mapping.r1_stick_up",
+        "mapping.r1_mission_control",
+    ),
+    (
+        "stick_down",
+        "mapping.r1_stick_down",
+        "mapping.r1_show_desktop",
+    ),
+];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub version: u32,
-    pub enabled: bool,
+    pub disabled_r1_shortcuts: BTreeSet<String>,
     pub bindings: BTreeMap<String, Action>,
     pub deadzone: f64,
     pub speed: f64,
@@ -146,6 +176,13 @@ impl Default for Config {
         let mut bindings = BTreeMap::new();
         for (input, action) in [
             ("l1", Action::AppSwitcher),
+            (
+                "options",
+                Action::Shortcut(Shortcut {
+                    key: "Comma".into(),
+                    modifiers: vec!["cmd".into()],
+                }),
+            ),
             ("x", Action::MouseHold),
             (
                 "y",
@@ -204,8 +241,8 @@ impl Default for Config {
             bindings.insert(input.into(), action);
         }
         Self {
-            version: 4,
-            enabled: true,
+            version: 5,
+            disabled_r1_shortcuts: BTreeSet::new(),
             bindings,
             deadzone: 0.15,
             speed: 900.0,
@@ -244,8 +281,17 @@ pub fn load() -> (Config, String) {
     }
 }
 fn upgrade(config: &mut Config) {
+    if config.version == 4 {
+        config
+            .bindings
+            .entry("options".into())
+            .or_insert_with(|| Config::default().bindings.remove("options").unwrap());
+        config.version = 5;
+        return;
+    }
     if matches!(config.version, 2 | 3) {
         let mut previous = Config::default().bindings;
+        previous.remove("options");
         if let Some(Action::Shortcut(action)) = previous.get_mut("a") {
             action.modifiers.clear();
         }
@@ -256,6 +302,7 @@ fn upgrade(config: &mut Config) {
             config.bindings = Config::default().bindings;
         }
         config.version = 4;
+        upgrade(config);
         return;
     }
     if config.version != 1 {
@@ -266,10 +313,12 @@ fn upgrade(config: &mut Config) {
     for key in ["x", "y", "a", "b"] {
         old_bindings.remove(key);
     }
+    old_bindings.remove("options");
     old_bindings.insert("r1".into(), Action::MouseHold);
     // Upgrade the previous preset as a whole. Custom mappings retain their
     // existing actions, and can opt into the new layout with Restore preset.
     let mut legacy_ctrl_dpad = defaults.bindings.clone();
+    legacy_ctrl_dpad.remove("options");
     legacy_ctrl_dpad.insert("y".into(), Action::RightMouseHold);
     if let Some(Action::Shortcut(action)) = legacy_ctrl_dpad.get_mut("a") {
         action.modifiers.clear();
@@ -294,11 +343,12 @@ fn upgrade(config: &mut Config) {
         config.bindings = defaults.bindings;
     }
     config.version = 4;
+    upgrade(config);
 }
 
 fn validate(config: &Config) -> Result<()> {
     ensure!(
-        config.version == 4,
+        config.version == 5,
         "{}",
         crate::i18n::t("mapping.err_version")
     );
@@ -370,7 +420,7 @@ pub fn save(config: Config) -> Result<()> {
     std::fs::rename(temporary, path)?;
     let mut engine = engine().lock().unwrap();
     engine.reset();
-    log::info!("MAPPING configuration saved, enabled={}", config.enabled);
+    log::info!("MAPPING configuration saved");
     engine.config = config;
     Ok(())
 }
@@ -742,7 +792,11 @@ impl Engine {
     fn sync_held(&mut self, held: &BTreeSet<String>) {
         let mut keys = BTreeSet::new();
         let mut mouse = [false; 2];
-        if held.contains("r1") && held.contains("x") && self.chord_inputs.contains("x") {
+        if held.contains("r1")
+            && held.contains("x")
+            && self.chord_inputs.contains("x")
+            && !self.config.disabled_r1_shortcuts.contains("x")
+        {
             mouse[1] = true;
         }
         for input in held {
@@ -771,8 +825,7 @@ impl Engine {
                 next.insert((*key).into());
             }
         }
-        if !self.config.enabled || self.paused || voice || next.contains("assistant") || !authorized
-        {
+        if self.paused || voice || next.contains("assistant") || !authorized {
             self.reset();
             return;
         }
@@ -835,7 +888,7 @@ impl Engine {
                 continue;
             }
             if self.chord_inputs.contains(key) {
-                if chord {
+                if chord && !self.config.disabled_r1_shortcuts.contains(key) {
                     let (code, modifiers, rumble) = match key.as_str() {
                         "a" => (36, &[][..], false),
                         "y" => (51, &[][..], false),
@@ -925,16 +978,24 @@ impl Engine {
             && !self.blocked.contains("right_stick")
             && magnitude >= ACTIVATE
         {
-            let (code, control) = if x.abs() >= y.abs() {
-                (if x < 0 { 123 } else { 124 }, true)
+            let (id, code, control) = if x.abs() >= y.abs() {
+                if x < 0 {
+                    ("stick_left", 123, true)
+                } else {
+                    ("stick_right", 124, true)
+                }
             } else if y > 0 {
-                (126, true)
+                ("stick_up", 126, true)
             } else {
-                (103, false)
+                ("stick_down", 103, false)
             };
-            self.behaviors
-                .broker()
-                .tap(LEGACY, code, control.then_some(59).into_iter().collect());
+            if !self.config.disabled_r1_shortcuts.contains(id) {
+                self.behaviors.broker().tap(
+                    LEGACY,
+                    code,
+                    control.then_some(59).into_iter().collect(),
+                );
+            }
             self.right_stick_latched = true;
         }
         chord || self.right_stick_latched
@@ -946,7 +1007,7 @@ impl Engine {
             self.reset();
             return;
         }
-        if !self.armed || self.paused || !self.config.enabled {
+        if !self.armed || self.paused {
             return;
         }
         self.frame.kind = EventKind::Tick;
@@ -1259,10 +1320,7 @@ mod output {
 mod tests {
     use super::*;
     fn active() -> Engine {
-        let config = Config {
-            enabled: true,
-            ..Config::default()
-        };
+        let config = Config::default();
         let mut engine = Engine::new(config);
         engine.input(&[], false, true);
         output::KEYS.with_borrow_mut(Vec::clear);
@@ -1349,7 +1407,6 @@ mod tests {
     }
     #[test]
     fn default_remote_shortcuts_emit_only_their_expected_keys() {
-        assert!(Config::default().enabled);
         for (input, code, modifiers) in [
             ("dpad_left", 33, &[55, 56][..]),
             ("dpad_right", 30, &[55, 56][..]),
@@ -1379,6 +1436,30 @@ mod tests {
         send(&mut engine, &["y"]);
         output::KEYS.with_borrow(|events| {
             assert!(events.iter().any(|(key, down, _)| *key == 117 && *down))
+        });
+    }
+
+    #[test]
+    fn disabled_r1_shortcuts_do_not_emit_or_fall_through() {
+        let mut engine = active();
+        engine
+            .config
+            .disabled_r1_shortcuts
+            .extend(["x".into(), "a".into(), "stick_down".into()]);
+        send(&mut engine, &["r1", "x", "a"]);
+        assert_eq!(engine.mouse, [false; 2]);
+        output::KEYS.with_borrow(|events| assert!(events.is_empty()));
+        engine.frame.axes[3] = -25_000;
+        assert!(engine.right_stick_shortcut());
+        assert!(engine.behaviors.drain().is_empty());
+        send(&mut engine, &[]);
+        send(&mut engine, &["options"]);
+        output::KEYS.with_borrow(|events| {
+            assert!(
+                events
+                    .iter()
+                    .any(|(key, down, held)| *key == 43 && *down && held.contains(&55))
+            );
         });
     }
 
@@ -1448,8 +1529,8 @@ mod tests {
         for key in ["x", "y", "a", "b"] {
             config.bindings.remove(key);
         }
+        config.bindings.remove("options");
         config.bindings.insert("r1".into(), Action::MouseHold);
-        config.enabled = true;
         let mut custom = config.clone();
         custom.bindings.insert(
             "x".into(),
@@ -1458,13 +1539,16 @@ mod tests {
                 modifiers: vec!["cmd".into()],
             }),
         );
-        let previous = custom.bindings.clone();
+        let mut previous = custom.bindings.clone();
+        previous.insert(
+            "options".into(),
+            Config::default().bindings.remove("options").unwrap(),
+        );
         upgrade(&mut config);
         assert_eq!(config.bindings, Config::default().bindings);
-        assert!(config.enabled);
         upgrade(&mut custom);
         assert_eq!(custom.bindings, previous);
-        assert_eq!(custom.version, 4);
+        assert_eq!(custom.version, 5);
     }
     #[test]
     fn triggers_scale_right_stick_scrolling_with_precision_priority() {

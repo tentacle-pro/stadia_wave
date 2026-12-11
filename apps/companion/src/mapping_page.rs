@@ -225,6 +225,7 @@ pub fn page(
     let renaming = signal(false);
     let rename_draft = signal(String::new());
     let composer = signal(String::new());
+    cleanup(|| crate::desktop::set_composer_focused(false));
     let sending = signal(false);
     let stage_text = signal(String::new());
     let chat_error = signal(String::new());
@@ -651,7 +652,7 @@ pub fn page(
                                             let _ = base_ver.get();
                                             let (cfg, _) = mapping::load();
                                             let defaults = Config::default();
-                                            let master_on = cfg.enabled;
+                                            let reverse_scroll = cfg.reverse_scroll;
 
                                             // Order Layer 1 bindings cleanly
                                             let l1_order: Vec<&str> = vec![
@@ -705,6 +706,51 @@ pub fn page(
                                                     })
                                                     .collect();
 
+                                            let chord_row = |&(id, input, action): &(&'static str, &'static str, &'static str)| {
+                                                    let enabled = !cfg.disabled_r1_shortcuts.contains(id);
+                                                    let input_label = move || {
+                                                        let name = if input.starts_with("mapping.") {
+                                                            i18n::tr(locale, input).to_owned()
+                                                        } else if input.starts_with("dpad_") {
+                                                            mapping::input_label(input).to_owned()
+                                                        } else {
+                                                            input.to_owned()
+                                                        };
+                                                        format!("R1 + {name}")
+                                                    };
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .bg(rgb(if enabled { 0xffffff } else { 0xf6f8f7 }))
+                                                        .border_1()
+                                                        .border_color(rgb(0xe3ebe8))
+                                                        .child(text(input_label).text_size(px(11.0)).font_weight(FontWeight::MEDIUM))
+                                                        .child(text(move || i18n::tr(locale, action))
+                                                            .flex_1()
+                                                            .text_size(px(10.5))
+                                                            .text_color(rgb(pages::MUTED)))
+                                                        .child(mini_switch(
+                                                            move || format!("{} · {}", input_label(), i18n::tr(locale, action)),
+                                                            move || enabled,
+                                                            move |&on| {
+                                                                let (mut config, _) = mapping::load();
+                                                                if on {
+                                                                    config.disabled_r1_shortcuts.remove(id);
+                                                                } else {
+                                                                    config.disabled_r1_shortcuts.insert(id.into());
+                                                                }
+                                                                if let Err(error) = mapping::save(config) {
+                                                                    log::warn!("Could not save shortcut setting: {error:#}");
+                                                                }
+                                                                base_ver.set(base_ver.get() + 1);
+                                                            },
+                                                        ))
+                                            };
+
                                             view()
                                                 .gap_2()
                                                 .pr_1()
@@ -735,74 +781,25 @@ pub fn page(
                                                         ),
                                                 )
                                                 .child(
-                                                    // Base remote header + Master Switch
-                                                    view()
-                                                        .flex_row()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .pt_1()
-                                                        .child(
-                                                            view()
-                                                                .flex_row()
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .child(
-                                                                    text(move || i18n::tr(locale, "plugins.basic_remote_btn"))
-                                                                        .text_size(px(11.5))
-                                                                        .font_weight(
-                                                                            FontWeight::SEMIBOLD,
-                                                                        )
-                                                                        .text_color(rgb(
-                                                                            pages::INK,
-                                                                        )),
-                                                                )
-                                                                .child(mini_switch(
-                                                                    move || i18n::tr(locale, "plugins.basic_remote_btn").to_owned(),
-                                                                    move || master_on,
-                                                                    move |&on: &bool| {
-                                                                        let (mut c, _) =
-                                                                            mapping::load();
-                                                                        c.enabled = on;
-                                                                        let _ = mapping::save(c);
-                                                                        base_ver
-                                                                            .set(base_ver.get() + 1);
-                                                                    },
-                                                                )),
-                                                        ),
+                                                    text(move || i18n::tr(locale, "plugins.basic_remote_btn"))
+                                                        .text_size(px(11.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(pages::INK)),
                                                 )
-                                                .child(
-                                                    view().flex_row().items_center().justify_between().gap_2()
-                                                        .child(text(move || i18n::tr(locale, "mapping.invert_scroll"))
-                                                            .text_size(px(11.0)))
-                                                        .child(mini_switch(
-                                                            move || i18n::tr(locale, "mapping.invert_scroll").to_owned(),
-                                                            move || cfg.reverse_scroll,
-                                                            move |&on| {
-                                                                let (mut config, _) = mapping::load();
-                                                                config.reverse_scroll = on;
-                                                                if let Err(error) = mapping::save(config) {
-                                                                    log::warn!("Could not save scroll direction: {error:#}");
-                                                                }
-                                                                base_ver.set(base_ver.get() + 1);
-                                                            },
-                                                        )),
-                                                )
-                                                .child(text(move || i18n::tr(locale, "mapping.r1_chords"))
-                                                    .text_size(px(10.5))
-                                                    .text_color(rgb(pages::MUTED)))
                                                 .children(l1_rows.into_iter().map(
                                                     |(key_id, key_label, act_label, is_on)| {
                                                         let k_click = key_id.clone();
                                                         let k_toggle = key_id.clone();
                                                         let switch_key = key_id.clone();
-                                                        view()
+                                                        let is_right_stick = key_id == "right_stick";
+                                                        let row = view()
                                                             .flex_row()
                                                             .items_center()
                                                             .justify_between()
                                                             .px_2()
                                                             .py_1()
                                                             .rounded_md()
-                                                            .bg(rgb(if is_on && master_on {
+                                                            .bg(rgb(if is_on {
                                                                 0xffffff
                                                             } else {
                                                                 0xf6f8f7
@@ -844,6 +841,25 @@ pub fn page(
                                                                             ),
                                                                     ),
                                                             )
+                                                            .child(when(
+                                                                move || is_right_stick,
+                                                                move || view().flex_row().items_center().gap_1().pr_2()
+                                                                    .child(mini_switch(
+                                                                        move || i18n::tr(locale, "mapping.invert_scroll").to_owned(),
+                                                                        move || reverse_scroll,
+                                                                        move |&on| {
+                                                                            let (mut config, _) = mapping::load();
+                                                                            config.reverse_scroll = on;
+                                                                            if let Err(error) = mapping::save(config) {
+                                                                                log::warn!("Could not save scroll direction: {error:#}");
+                                                                            }
+                                                                            base_ver.set(base_ver.get() + 1);
+                                                                        },
+                                                                    ))
+                                                                    .child(text(move || i18n::tr(locale, "mapping.invert_vertical_short"))
+                                                                        .text_size(px(10.5))
+                                                                        .text_color(rgb(pages::MUTED))),
+                                                            ))
                                                             .child(mini_switch(
                                                                 move || mapping::input_label(&switch_key).to_owned(),
                                                                 move || is_on,
@@ -873,9 +889,17 @@ pub fn page(
                                                                     base_ver
                                                                         .set(base_ver.get() + 1);
                                                                 },
-                                                            ))
+                                                            ));
+                                                        view().gap_2()
+                                                            .child(row)
+                                                            .children(mapping::R1_SHORTCUTS.iter()
+                                                                .filter(|&&(id, _, _)| matches!(id, "a" | "x" | "y") && id == key_id)
+                                                                .map(chord_row))
                                                     },
                                                 ))
+                                                .children(mapping::R1_SHORTCUTS.iter()
+                                                    .filter(|&&(id, _, _)| !matches!(id, "a" | "x" | "y"))
+                                                    .map(chord_row))
                                         })),
                                     ),
                             )
@@ -1750,6 +1774,8 @@ pub fn page(
                                                     .value(move || composer.get())
                                                     .placeholder(move || i18n::tr(locale, "plugins.input_placeholder"))
                                                     .multiline(true)
+                                                    .on_focus(|| crate::desktop::set_composer_focused(true))
+                                                    .on_blur(|| crate::desktop::set_composer_focused(false))
                                                     .on_change(move |v: &str| {
                                                         composer.set(v.to_owned());
                                                     })
@@ -2092,81 +2118,17 @@ fn base_mapping_view(
                 ),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(
-                    switch()
-                        .checked(move || saved.get().enabled)
-                        .on_change(move |enabled: &bool| {
-                            let mut config = saved.get();
-                            config.enabled = *enabled;
-                            match mapping::save(config.clone()) {
-                                Ok(()) => {
-                                    saved.set(config);
-                                    let mut pending = draft.get();
-                                    pending.enabled = *enabled;
-                                    draft.set(pending);
-                                    notice.set(if dirty() {
-                                        i18n::t("mapping.toggle_saved_dirty").into()
-                                    } else {
-                                        String::new()
-                                    });
-                                }
-                                Err(error) => notice.set(error.to_string()),
-                            }
-                        })
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .p_3()
-                        .rounded_lg()
-                        .bg(move || {
-                            rgb(if saved.get().enabled {
-                                0xe0f0ed
-                            } else {
-                                0xe8ecea
-                            })
-                        })
-                        .track_style(|style| {
-                            style
-                                .w(px(52.0))
-                                .p(px(3.0))
-                                .rounded_full()
-                                .bg(rgb(0x889b94))
-                                .checked(|style| style.bg(rgb(pages::MINT)))
-                        })
-                        .thumb_style(|style| {
-                            style
-                                .size(px(24.0))
-                                .rounded_full()
-                                .bg(rgb(0xffffff))
-                                .shadow_sm()
-                                .checked(|style| style.translate_x(px(22.0)))
-                        })
-                        .child(
-                            text(move || {
-                                if saved.get().enabled {
-                                    i18n::tr(locale, "mapping.enabled")
-                                } else {
-                                    i18n::tr(locale, "mapping.disabled")
-                                }
-                            })
-                            .font_weight(FontWeight::SEMIBOLD),
-                        ),
-                )
-                .child(
-                    text(move || {
-                        if dirty() {
-                            i18n::tr(locale, "mapping.editing_paused")
-                        } else {
-                            i18n::tr(locale, "mapping.config_saved")
-                        }
-                    })
-                    .text_color(rgb(pages::MUTED))
-                    .text_size(px(12.0)),
-                ),
+            view().flex_row().items_center().gap_3().child(
+                text(move || {
+                    if dirty() {
+                        i18n::tr(locale, "mapping.editing_paused")
+                    } else {
+                        i18n::tr(locale, "mapping.config_saved")
+                    }
+                })
+                .text_color(rgb(pages::MUTED))
+                .text_size(px(12.0)),
+            ),
         )
         .child(
             view()

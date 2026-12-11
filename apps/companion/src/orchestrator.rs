@@ -270,22 +270,20 @@ pub fn check_enable_conflicts(plugin_id: &str) -> Vec<String> {
     // Also check active Layer 1 base mapping if the plugin is global
     if target_global {
         let (cfg, _) = mapping::load();
-        if cfg.enabled {
-            let overlap: Vec<String> = target_inputs
-                .iter()
-                .filter(|k| {
-                    cfg.bindings
-                        .get(*k)
-                        .is_some_and(|a| !matches!(a, mapping::Action::None))
-                })
-                .cloned()
-                .collect();
-            if !overlap.is_empty() {
-                reasons.push(crate::i18n::tf(
-                    "orchestrator.conflict_layer1",
-                    &[("keys", &overlap.join(", "))],
-                ));
-            }
+        let overlap: Vec<String> = target_inputs
+            .iter()
+            .filter(|k| {
+                cfg.bindings
+                    .get(*k)
+                    .is_some_and(|a| !matches!(a, mapping::Action::None))
+            })
+            .cloned()
+            .collect();
+        if !overlap.is_empty() {
+            reasons.push(crate::i18n::tf(
+                "orchestrator.conflict_layer1",
+                &[("keys", &overlap.join(", "))],
+            ));
         }
     }
     reasons
