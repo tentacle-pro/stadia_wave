@@ -3,7 +3,14 @@
   "id": "dev.stadiawave.companion",
   "version": "0.2.3",
   "build": 16,
-  "icon": "assets/icon.png",
+  "icon": {
+    "macos": "assets/icon.png",
+    "windows": "assets/icon-windows.png",
+    "linux": "assets/icon.png",
+    "ios": "assets/icon.png",
+    "android": "assets/icon.png",
+    "web": "assets/icon.png"
+  },
   "singleInstance": true,
   "macos": {
     "infoPlistStrings": {

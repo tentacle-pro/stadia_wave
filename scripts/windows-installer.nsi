@@ -6,6 +6,7 @@ OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Wave Companion"
 InstallDirRegKey HKCU "Software\WaveCompanion" "InstallDir"
 RequestExecutionLevel user
+Var AppIcon
 
 !define MUI_ABORTWARNING
 !ifdef ICON_FILE
@@ -27,13 +28,17 @@ RequestExecutionLevel user
 
 Section "Wave Companion" SecMain
   SetOutPath "$INSTDIR"
-  File /r "${SOURCE_DIR}/*"
+  !cd "${SOURCE_DIR}"
+  File /r "*"
+  StrCpy $AppIcon "$INSTDIR\${EXE_NAME}"
+  IfFileExists "$INSTDIR\nsh\icon.ico" 0 +2
+  StrCpy $AppIcon "$INSTDIR\nsh\icon.ico"
 
   WriteRegStr HKCU "Software\WaveCompanion" "InstallDir" "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "DisplayName" "StadiaWave Companion"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "DisplayIcon" "$INSTDIR\${EXE_NAME},0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "DisplayIcon" "$AppIcon,0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "Publisher" "StadiaWave"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "UninstallString" '"$INSTDIR\uninstall.exe"'
@@ -41,9 +46,9 @@ Section "Wave Companion" SecMain
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WaveCompanion" "NoRepair" 1
 
   CreateDirectory "$SMPROGRAMS\StadiaWave Companion"
-  CreateShortcut "$SMPROGRAMS\StadiaWave Companion\StadiaWave Companion.lnk" "$INSTDIR\${EXE_NAME}"
+  CreateShortcut "$SMPROGRAMS\StadiaWave Companion\StadiaWave Companion.lnk" "$INSTDIR\${EXE_NAME}" "" "$AppIcon" 0
   CreateShortcut "$SMPROGRAMS\StadiaWave Companion\Uninstall.lnk" "$INSTDIR\uninstall.exe"
-  CreateShortcut "$DESKTOP\StadiaWave Companion.lnk" "$INSTDIR\${EXE_NAME}"
+  CreateShortcut "$DESKTOP\StadiaWave Companion.lnk" "$INSTDIR\${EXE_NAME}" "" "$AppIcon" 0
 SectionEnd
 
 Section "Uninstall"

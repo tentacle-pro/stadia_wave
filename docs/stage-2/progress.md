@@ -1,7 +1,8 @@
 # Stage 2 开发进度追踪看板（已结项）
 
 > **当前状态**：**Stage 2 已正式结项**，下一阶段进入 **Stage 2.5（[flasher-plan.md](./flasher-plan.md)）**。  
-> **锚定目标**：为 ESP32-S3 适配器新增 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0）**，并在 `StadiaWave Companion`（NSH `0.7.2`）中实现 USB 直连与「Gamepad ↔ Remote」一键切换，彻底取代 `Wave Bridge + Stadiacast`，无缝衔接按键编排与 Vibe Coding 语音工作流。  
+> **锚定目标**：为 ESP32-S3 适配器新增 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0）**，并在 `StadiaWave Companion`（NSH `0.9.0`）中实现 USB 直连与「Gamepad ↔ Remote」一键切换，彻底取代 `Wave Bridge + Stadiacast`，无缝衔接按键编排与 Vibe Coding 语音工作流。
+>
 > 详细技术方案见同目录 [plan.md](./plan.md)。
 
 ---
@@ -87,3 +88,15 @@ Companion 新增模式偏好记忆。用户选择遥控后，后续启动与适�
 修复在线更新成功后停在「正在重启应用」的问题。安装线程将重启请求交给界面运行时，新版本从安装器返回的路径启动，浮层支持重试重启。
 
 基础遥控按运行平台选择预设。Windows 提供系统设置、文件资源管理器、截图、窗口切换和虚拟桌面操作。关闭窗口、窗口贴靠和复制粘贴作为独立开关，默认关闭。macOS 沿用原有映射。
+
+新增 Parallels 本地 Windows 原生打包入口。macOS 可用 `release.sh --dry-run --macos-only` 单独准备发布包；Windows 构建验证应用图标和更新 ZIP，并使用随包 ICO 创建安装后的快捷方式。
+
+Companion 的 Rust 依赖升级到 NSH 0.9.0，解决 Parallels 使用新版 CLI 打包时的版本冲突，并补齐 macOS 打包使用的上游许可证。macOS 发布脚本关闭 NSH `runner` 构建配置的符号剥离，避免编译时找不到 Rust 过程宏。
+
+在 ARM Windows 上，ARM64 NSH 搭配 x64 Rust 可产生架构混搭的包。脚本在编译前拦截不匹配的工具链，并核对应用 EXE、随包的 `dxcompiler.dll` 和更新 ZIP 的架构标识。
+
+Windows 应用、桌面快捷方式和 NSIS 安装器使用统一的透明圆角图标。
+
+macOS 一键发版接入 Parallels。`scripts/package-windows-parallels.sh` 先核对共享仓库、工具链和架构，再调用 Windows 打包脚本并读取该次构建的产物。Windows 失败时发布流程中止。
+
+修复原生 Windows NSIS 安装器找不到应用文件的问题。安装脚本进入产物目录后按相对路径收集文件；生成安装包失败时，Windows 打包脚本保留已验证的应用 EXE 和更新 ZIP。

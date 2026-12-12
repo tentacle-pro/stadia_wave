@@ -8,7 +8,7 @@
   - 基于 `ESP32-S3-N16R8`（ESP-IDF v6.1.1）的物理无线接收器（Mode 1）。
   - 无需修改 Stadia 手柄原厂固件，通过 USB-OTG 复合设备免驱向 macOS（DS4 HID + 双 UAC 2.0）与 Windows 10/11（MS OS 1.0 `XUSB10` XInput + 双 UAC 2.0）提供：**按键/摇杆/线性扳机、双马达震动、48kHz 真立体声耳机、Assistant 键 PTT 麦克风**。
 - **Stage 2（桌面客户端与 Remote 遥控模式）**：[apps/companion](apps/companion/)、`crates/`（详见 [docs/stage-2/plan.md](docs/stage-2/plan.md)）
-  - 基于 Rust Workspace（Rust `1.97`，`edition = "2024"`）构建 `StadiaWave Companion` 桌面客户端（NSH `0.7.2` 框架），通过物理 USB 直连 ESP32-S3 适配器，支持在界面一键将适配器从默认 Gamepad 切入 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0，不持久化 NVS）**，承接全量 17 键事件编排、脚本化行为、ASR 语音转写与 Vibe Coding 工作流。
+  - 基于 Rust Workspace（Rust `1.97`，`edition = "2024"`）构建 `StadiaWave Companion` 桌面客户端（NSH `0.9.0` 框架），通过物理 USB 直连 ESP32-S3 适配器，支持在界面一键将适配器从默认 Gamepad 切入 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0，不持久化 NVS）**，承接全量 17 键事件编排、脚本化行为、ASR 语音转写与 Vibe Coding 工作流。
 
 ## 2. 文档同步铁律（必做）
 

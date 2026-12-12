@@ -27,6 +27,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      nsh_version: ${{ steps.nsh.outputs.version }}
     steps:
       - name: Resolve tag & version
         id: meta
@@ -51,9 +52,14 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install NSH CLI 0.7.2
+      - name: Install NSH CLI matching the checked-out app
+        id: nsh
         shell: bash
-        run: cargo install nsh-cli --version 0.7.2 --locked
+        run: |
+          NSH_VERSION=$(sed -nE 's/^nsh-core = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' apps/companion/Cargo.toml)
+          test -n "$NSH_VERSION"
+          cargo install nsh-cli --version "$NSH_VERSION" --locked
+          echo "version=$NSH_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Package Wave Companion (windows)
         shell: bash
@@ -121,8 +127,10 @@ jobs:
             --dir dist || true
           ls -lh dist
 
-      - name: Install NSH CLI 0.7.2
-        run: cargo install nsh-cli --version 0.7.2 --locked
+      - name: Install NSH CLI used to package the app
+        env:
+          NSH_VERSION: ${{ needs.build-windows.outputs.nsh_version }}
+        run: cargo install nsh-cli --version "$NSH_VERSION" --locked
 
       - name: Re-sign latest.json manifest
         env:

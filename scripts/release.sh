@@ -4,11 +4,12 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  ./scripts/release.sh [--dry-run] app v<X.Y.Z> [changelog | -F notes.md]
+  ./scripts/release.sh [--dry-run] [--macos-only] app v<X.Y.Z> [changelog | -F notes.md]
   ./scripts/release.sh [--dry-run] firmware v<X.Y.Z> [changelog | -F notes.md]
 
 Options:
   --dry-run   Bump version files and build/package locally without git commit, tag, push, or GitHub Release.
+  --macos-only  Skip Parallels Windows packaging when building the app on macOS.
 
 Examples:
   ./scripts/release.sh app v0.1.5 "- feat: auto update"
@@ -20,11 +21,16 @@ EOF
 }
 
 DRY_RUN=0
+MACOS_ONLY=0
 POSITIONAL=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)
       DRY_RUN=1
+      shift
+      ;;
+    --macos-only)
+      MACOS_ONLY=1
       shift
       ;;
     -h|--help)
@@ -37,7 +43,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ "${#POSITIONAL[@]}" -ge 2 ] || usage
+[ -n "${POSITIONAL[1]:-}" ] || usage
 set -- "${POSITIONAL[@]}"
 
 KIND="$1"
@@ -62,6 +68,11 @@ case "$KIND" in
     ;;
 esac
 
+if [ "$MACOS_ONLY" -eq 1 ] && { [ "$KIND" != "app" ] || [ "$(uname -s)" != "Darwin" ]; }; then
+  echo "Error: --macos-only is for app builds on macOS." >&2
+  exit 1
+fi
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
@@ -71,7 +82,8 @@ if [ "$DRY_RUN" -eq 0 ]; then
     exit 1
   fi
 
-  if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || [ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+  REMOTE_TAG=$(git ls-remote --tags origin "refs/tags/${TAG}")
+  if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || [ -n "$REMOTE_TAG" ]; then
     echo "Error: tag '${TAG}' already exists locally or on origin." >&2
     exit 1
   fi
@@ -100,6 +112,40 @@ else
 fi
 
 if [ "$KIND" = "app" ]; then
+  case "$(uname -s)" in
+    Darwin) NSH_TARGET="macos" ;;
+    Linux) NSH_TARGET="linux" ;;
+    MINGW*|MSYS*|CYGWIN*) NSH_TARGET="windows" ;;
+    *) echo "Error: unsupported OS '$(uname -s)' for nsh package" >&2; exit 1 ;;
+  esac
+
+  if ! command -v nsh >/dev/null 2>&1; then
+    echo "Error: 'nsh' CLI is required to package Wave Companion." >&2
+    exit 1
+  fi
+
+  UPDATE_KEY_PATH="${NSH_UPDATE_KEY_PATH:-$HOME/.config/stadiawave/update.secret}"
+  if [ "$DRY_RUN" -eq 0 ] && [ ! -r "$UPDATE_KEY_PATH" ]; then
+    echo "Error: update signing key is unreadable at $UPDATE_KEY_PATH." >&2
+    exit 1
+  fi
+
+  SIGN_ARGS=()
+  if [ "$NSH_TARGET" = "macos" ]; then
+    if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+      APPLE_SIGNING_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)
+    fi
+    if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+      SIGN_ARGS=(--sign "$APPLE_SIGNING_IDENTITY")
+    elif [ "$DRY_RUN" -eq 0 ]; then
+      echo 'Error: a Developer ID Application signing identity is required for the macOS release.' >&2
+      exit 1
+    fi
+    if [ "$MACOS_ONLY" -eq 0 ]; then
+      "$ROOT_DIR/scripts/package-windows-parallels.sh" --check
+    fi
+  fi
+
   python3 - "$VERSION" <<'PY'
 import json, pathlib, re, sys
 
@@ -147,28 +193,6 @@ PY
 
   cargo check -p wave-companion
 
-  case "$(uname -s)" in
-    Darwin) NSH_TARGET="macos" ;;
-    Linux)  NSH_TARGET="linux" ;;
-    MINGW*|MSYS*|CYGWIN*) NSH_TARGET="windows" ;;
-    *) echo "Error: unsupported OS '$(uname -s)' for nsh package" >&2; exit 1 ;;
-  esac
-
-  if ! command -v nsh >/dev/null 2>&1; then
-    echo "Error: 'nsh' CLI is required to package Wave Companion." >&2
-    exit 1
-  fi
-
-  SIGN_ARGS=()
-  if [ "$NSH_TARGET" = "macos" ]; then
-    if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-      APPLE_SIGNING_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)
-    fi
-    if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-      SIGN_ARGS=(--sign "$APPLE_SIGNING_IDENTITY")
-    fi
-  fi
-
   APP_NAME=$(python3 -c 'import json; print(json.load(open("apps/companion/nsh.json", encoding="utf-8"))["name"])')
   APP_SLUG="${APP_NAME// /-}"
 
@@ -176,9 +200,11 @@ PY
     cd apps/companion
     rm -rf .nsh/out/*.app
     if [ "$NSH_TARGET" = "macos" ]; then
-      CARGO_PROFILE_RELEASE_STRIP=none nsh package --target "$NSH_TARGET" --app-version "$VERSION" "${SIGN_ARGS[@]}"
+      # NSH 0.9 builds its macOS runner with a separate Cargo profile.
+      CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RUNNER_STRIP=none \
+        nsh package --target "$NSH_TARGET" --app-version "$VERSION" ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"}
     else
-      nsh package --target "$NSH_TARGET" --app-version "$VERSION" "${SIGN_ARGS[@]}"
+      nsh package --target "$NSH_TARGET" --app-version "$VERSION"
     fi
   )
 
@@ -188,9 +214,11 @@ PY
   WIN_SETUP_EXE=""
   if [ "$NSH_TARGET" = "macos" ]; then
     APP_BUNDLE="apps/companion/.nsh/out/${APP_NAME}.app"
-    MAC_ARCHIVE=$(find apps/companion/.nsh/out -maxdepth 1 -name "*-${VERSION}-macos-*.tar.gz" | head -n 1)
-    if [ -z "$MAC_ARCHIVE" ] || [ ! -d "$APP_BUNDLE" ]; then
-      echo "Error: expected ${APP_BUNDLE} and *-${VERSION}-macos-*.tar.gz in apps/companion/.nsh/out/" >&2
+    MAC_ARCH=$(uname -m)
+    [ "$MAC_ARCH" != arm64 ] || MAC_ARCH=aarch64
+    MAC_ARCHIVE="apps/companion/.nsh/out/${APP_SLUG}-${VERSION}-macos-${MAC_ARCH}.tar.gz"
+    if [ ! -s "$MAC_ARCHIVE" ] || [ ! -d "$APP_BUNDLE" ]; then
+      echo "Error: expected $APP_BUNDLE and $MAC_ARCHIVE." >&2
       exit 1
     fi
 
@@ -225,7 +253,7 @@ PY
         fi
       }
 
-      if [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
+      if [ -n "${NOTARY_ARGS[0]:-}" ]; then
         echo "Notarizing & stapling ${APP_NAME}.app..."
         APP_ZIP="$(mktemp -u /tmp/stadiawave-app-XXXXXX).zip"
         ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
@@ -269,7 +297,7 @@ PY
       echo "Signing DMG: $DMG_PATH"
       codesign --force --verify --verbose --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_PATH"
 
-      if [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
+      if [ -n "${NOTARY_ARGS[0]:-}" ]; then
         echo "Notarizing & stapling DMG: $DMG_PATH"
         notarize_and_check "$DMG_PATH"
         xcrun stapler staple "$DMG_PATH"
@@ -277,48 +305,25 @@ PY
       fi
     fi
 
-    # Cross-compile Windows release & NSIS installer locally via cargo-xwin + makensis
-    if command -v cargo-xwin >/dev/null 2>&1; then
-      echo "Cross-compiling Windows release on macOS (cargo-xwin)..."
-      WIN_PATH="$PATH"
-      [ -d "/opt/homebrew/opt/llvm/bin" ] && WIN_PATH="/opt/homebrew/opt/llvm/bin:$WIN_PATH"
-      [ -d "/opt/homebrew/opt/lld@22/bin" ] && WIN_PATH="/opt/homebrew/opt/lld@22/bin:$WIN_PATH"
-      [ -d "/opt/homebrew/opt/lld/bin" ] && WIN_PATH="/opt/homebrew/opt/lld/bin:$WIN_PATH"
-      (
-        export PATH="$WIN_PATH"
-        export XWIN_SDK_VERSION="${XWIN_SDK_VERSION:-10.0.22621}"
-        cd apps/companion
-        rm -rf ".nsh/out/${APP_NAME}"
-        nsh package --target windows --app-version "$VERSION"
-      )
-      WIN_ARCHIVE=$(find apps/companion/.nsh/out -maxdepth 1 -name "*-${VERSION}-windows-*.zip" | head -n 1)
-      WIN_DIR="$ROOT_DIR/apps/companion/.nsh/out/${APP_NAME}"
-      WIN_EXE=$(find "$WIN_DIR" -maxdepth 1 -name "*.exe" -print -quit | xargs -I{} basename "{}")
-      if [ -n "$WIN_EXE" ] && command -v makensis >/dev/null 2>&1; then
-        WIN_SETUP_EXE="apps/companion/.nsh/out/${APP_SLUG}-${VERSION}-windows-x86_64-setup.exe"
-        rm -f "$WIN_SETUP_EXE"
-        NSIS_ICON_ARGS=()
-        [ -f "$ROOT_DIR/apps/companion/assets/icon.ico" ] && NSIS_ICON_ARGS=("-DICON_FILE=$ROOT_DIR/apps/companion/assets/icon.ico")
-        makensis -DVERSION="$VERSION" "-DEXE_NAME=$WIN_EXE" "${NSIS_ICON_ARGS[@]}" \
-          "-DSOURCE_DIR=$WIN_DIR" "-DOUT_FILE=$ROOT_DIR/$WIN_SETUP_EXE" \
-          scripts/windows-installer.nsi
-      else
-        echo "Note: makensis not found or .exe missing; skipping NSIS installer."
-      fi
+    if [ "$MACOS_ONLY" -eq 1 ]; then
+      echo "Building macOS only. Use scripts/package-windows.cmd inside Windows for a separate Windows build."
     else
-      echo "Note: cargo-xwin not found; skipping local Windows cross-build."
+      echo "Packaging Windows natively in Parallels..."
+      WIN_DIR=$("$ROOT_DIR/scripts/package-windows-parallels.sh")
+      WIN_STEM="${APP_SLUG}-${VERSION}-windows-${STADIA_WINDOWS_ARCH:-x86_64}"
+      WIN_ARCHIVE="$WIN_DIR/$WIN_STEM.zip"
+      WIN_SETUP_EXE="$WIN_DIR/$WIN_STEM-setup.exe"
     fi
   fi
 
   # Generate signed updater manifest (latest.json + latest.json.sig)
-  UPDATE_KEY_PATH="${NSH_UPDATE_KEY_PATH:-$HOME/.config/stadiawave/update.secret}"
   UPDATE_ARCHIVES=()
   [ -n "$MAC_ARCHIVE" ] && [ -f "$MAC_ARCHIVE" ] && UPDATE_ARCHIVES+=("$MAC_ARCHIVE")
   [ -n "$WIN_ARCHIVE" ] && [ -f "$WIN_ARCHIVE" ] && UPDATE_ARCHIVES+=("$WIN_ARCHIVE")
 
   MANIFEST_JSON=""
   MANIFEST_SIG=""
-  if [ "${#UPDATE_ARCHIVES[@]}" -gt 0 ] && [ -f "$UPDATE_KEY_PATH" ]; then
+  if [ -n "${UPDATE_ARCHIVES[0]:-}" ] && [ -r "$UPDATE_KEY_PATH" ]; then
     REPO_SLUG="${GITHUB_REPOSITORY:-tentacle-pro/stadia_wave}"
     echo "Signing latest.json with $UPDATE_KEY_PATH..."
     nsh update-manifest "${UPDATE_ARCHIVES[@]}" \
@@ -329,6 +334,10 @@ PY
       -o apps/companion/.nsh/out
     MANIFEST_JSON="apps/companion/.nsh/out/latest.json"
     MANIFEST_SIG="apps/companion/.nsh/out/latest.json.sig"
+    if [ ! -s "$MANIFEST_JSON" ] || [ ! -s "$MANIFEST_SIG" ]; then
+      echo 'Error: NSH did not write a signed update manifest.' >&2
+      exit 1
+    fi
   else
     echo "Note: update key not found at $UPDATE_KEY_PATH; skipping latest.json signing."
   fi
