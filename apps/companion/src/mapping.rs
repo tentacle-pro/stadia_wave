@@ -20,6 +20,33 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub fn label(&self) -> String {
+        if cfg!(target_os = "windows") {
+            let key = self
+                .key
+                .strip_prefix("Key")
+                .or_else(|| self.key.strip_prefix("Digit"))
+                .unwrap_or(&self.key);
+            let mut label = self
+                .modifiers
+                .iter()
+                .map(|modifier| match modifier.as_str() {
+                    "cmd" => "Win",
+                    "alt" => "Alt",
+                    "ctrl" => "Ctrl",
+                    "shift" => "Shift",
+                    other => other,
+                })
+                .collect::<Vec<_>>();
+            label.push(match key {
+                "ArrowLeft" => "←",
+                "ArrowRight" => "→",
+                "ArrowUp" => "↑",
+                "ArrowDown" => "↓",
+                "Escape" => "Esc",
+                _ => key,
+            });
+            return label.join(" + ");
+        }
         let prefix = self
             .modifiers
             .iter()
@@ -83,7 +110,12 @@ impl Action {
             Self::None => crate::i18n::t("mapping.label.none").into(),
             Self::Shortcut(s) => s.label(),
             Self::Hold(s) => crate::i18n::tf("mapping.label.hold", &[("key", &s.label())]),
-            Self::AppSwitcher => crate::i18n::t("mapping.label.app_switcher").into(),
+            Self::AppSwitcher => crate::i18n::t(if cfg!(target_os = "windows") {
+                "mapping.label.window_switcher"
+            } else {
+                "mapping.label.app_switcher"
+            })
+            .into(),
             Self::MouseHold => crate::i18n::t("mapping.label.mouse_left").into(),
             Self::RightMouseHold => crate::i18n::t("mapping.label.mouse_right").into(),
             Self::Pointer => crate::i18n::t("mapping.label.pointer").into(),
@@ -134,36 +166,167 @@ pub const INPUTS: &[(&str, &str)] = &[
     ("capture", "Capture"),
 ];
 
-pub const R1_SHORTCUTS: &[(&str, &str, &str)] = &[
-    ("x", "X", "mapping.label.mouse_right"),
-    ("y", "Y", "mapping.r1_forward_delete"),
-    ("a", "A", "mapping.r1_enter"),
-    ("b", "B", "mapping.r1_quit_app"),
-    ("dpad_left", "dpad_left", "mapping.r1_previous_tab"),
-    ("dpad_up", "dpad_up", "mapping.r1_previous_tab"),
-    ("dpad_right", "dpad_right", "mapping.r1_next_tab"),
-    ("dpad_down", "dpad_down", "mapping.r1_next_tab"),
-    (
-        "stick_left",
-        "mapping.r1_stick_left",
-        "mapping.r1_previous_desktop",
-    ),
-    (
-        "stick_right",
-        "mapping.r1_stick_right",
-        "mapping.r1_next_desktop",
-    ),
-    (
-        "stick_up",
-        "mapping.r1_stick_up",
-        "mapping.r1_mission_control",
-    ),
-    (
-        "stick_down",
-        "mapping.r1_stick_down",
-        "mapping.r1_show_desktop",
-    ),
+#[derive(Clone, Copy)]
+pub(crate) enum RemoteAction {
+    RightClick(&'static str),
+    Key(&'static str, u16, &'static [u16]),
+}
+
+impl RemoteAction {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::RightClick(label) | Self::Key(label, ..) => label,
+        }
+    }
+}
+
+struct R1Shortcut {
+    id: &'static str,
+    input: &'static str,
+    mac: Option<RemoteAction>,
+    windows: Option<RemoteAction>,
+    windows_opt_in: bool,
+}
+
+const R1_STICK_ACTIVATE: i32 = 22_000;
+const R1_STICK_REARM: i32 = 11_000;
+
+const R1_SHORTCUTS: &[R1Shortcut] = &[
+    R1Shortcut {
+        id: "x",
+        input: "X",
+        mac: Some(RemoteAction::RightClick("mapping.label.mouse_right")),
+        windows: Some(RemoteAction::RightClick("mapping.label.mouse_right")),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "y",
+        input: "Y",
+        mac: Some(RemoteAction::Key("mapping.r1_forward_delete", 117, &[])),
+        windows: Some(RemoteAction::Key("mapping.r1_windows_delete", 117, &[])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "a",
+        input: "A",
+        mac: Some(RemoteAction::Key("mapping.r1_enter", 36, &[])),
+        windows: Some(RemoteAction::Key("mapping.r1_enter", 36, &[])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "b",
+        input: "B",
+        mac: Some(RemoteAction::Key("mapping.r1_quit_app", 12, &[55])),
+        windows: Some(RemoteAction::Key("mapping.r1_close_window", 118, &[58])),
+        windows_opt_in: true,
+    },
+    R1Shortcut {
+        id: "dpad_left",
+        input: "dpad_left",
+        mac: Some(RemoteAction::Key("mapping.r1_previous_tab", 33, &[55, 56])),
+        windows: Some(RemoteAction::Key("mapping.r1_previous_tab", 48, &[59, 56])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "dpad_up",
+        input: "dpad_up",
+        mac: Some(RemoteAction::Key("mapping.r1_previous_tab", 33, &[55, 56])),
+        windows: Some(RemoteAction::Key("mapping.r1_previous_tab", 48, &[59, 56])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "dpad_right",
+        input: "dpad_right",
+        mac: Some(RemoteAction::Key("mapping.r1_next_tab", 30, &[55, 56])),
+        windows: Some(RemoteAction::Key("mapping.r1_next_tab", 48, &[59])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "dpad_down",
+        input: "dpad_down",
+        mac: Some(RemoteAction::Key("mapping.r1_next_tab", 30, &[55, 56])),
+        windows: Some(RemoteAction::Key("mapping.r1_next_tab", 48, &[59])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "stick_left",
+        input: "mapping.r1_stick_left",
+        mac: Some(RemoteAction::Key("mapping.r1_previous_desktop", 123, &[59])),
+        windows: Some(RemoteAction::Key(
+            "mapping.r1_previous_desktop",
+            123,
+            &[55, 59],
+        )),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "stick_right",
+        input: "mapping.r1_stick_right",
+        mac: Some(RemoteAction::Key("mapping.r1_next_desktop", 124, &[59])),
+        windows: Some(RemoteAction::Key("mapping.r1_next_desktop", 124, &[55, 59])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "stick_up",
+        input: "mapping.r1_stick_up",
+        mac: Some(RemoteAction::Key("mapping.r1_mission_control", 126, &[59])),
+        windows: Some(RemoteAction::Key("mapping.r1_task_view", 48, &[55])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "stick_down",
+        input: "mapping.r1_stick_down",
+        mac: Some(RemoteAction::Key("mapping.r1_show_desktop", 103, &[])),
+        windows: Some(RemoteAction::Key("mapping.r1_toggle_desktop", 2, &[55])),
+        windows_opt_in: false,
+    },
+    R1Shortcut {
+        id: "left_stick_left",
+        input: "mapping.r1_left_stick_left",
+        mac: None,
+        windows: Some(RemoteAction::Key("mapping.r1_snap_left", 123, &[55])),
+        windows_opt_in: true,
+    },
+    R1Shortcut {
+        id: "left_stick_right",
+        input: "mapping.r1_left_stick_right",
+        mac: None,
+        windows: Some(RemoteAction::Key("mapping.r1_snap_right", 124, &[55])),
+        windows_opt_in: true,
+    },
+    R1Shortcut {
+        id: "l3",
+        input: "L3",
+        mac: None,
+        windows: Some(RemoteAction::Key("mapping.r1_copy", 8, &[59])),
+        windows_opt_in: true,
+    },
+    R1Shortcut {
+        id: "r3",
+        input: "R3",
+        mac: None,
+        windows: Some(RemoteAction::Key("mapping.r1_paste", 9, &[59])),
+        windows_opt_in: true,
+    },
 ];
+
+fn platform_r1_shortcuts(
+    windows: bool,
+) -> impl Iterator<Item = (&'static R1Shortcut, RemoteAction)> {
+    R1_SHORTCUTS.iter().filter_map(move |shortcut| {
+        let action = if windows {
+            shortcut.windows
+        } else {
+            shortcut.mac
+        };
+        action.map(|action| (shortcut, action))
+    })
+}
+
+pub(crate) fn r1_shortcuts() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    platform_r1_shortcuts(cfg!(target_os = "windows"))
+        .map(|(shortcut, action)| (shortcut.id, shortcut.input, action.label()))
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -178,6 +341,12 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
+        Self::platform_default(cfg!(target_os = "windows"))
+    }
+}
+
+impl Config {
+    fn platform_default(windows: bool) -> Self {
         let mut bindings = BTreeMap::new();
         for (input, action) in [
             ("l1", Action::AppSwitcher),
@@ -245,9 +414,27 @@ impl Default for Config {
         ] {
             bindings.insert(input.into(), action);
         }
+        if windows {
+            for (input, key, modifiers) in [
+                ("options", "KeyI", vec!["cmd".into()]),
+                ("menu", "KeyE", vec!["cmd".into()]),
+                ("capture", "KeyS", vec!["cmd".into(), "shift".into()]),
+            ] {
+                bindings.insert(
+                    input.into(),
+                    Action::Shortcut(Shortcut {
+                        key: key.into(),
+                        modifiers,
+                    }),
+                );
+            }
+        }
         Self {
-            version: 7,
-            disabled_r1_shortcuts: BTreeSet::new(),
+            version: 8,
+            disabled_r1_shortcuts: platform_r1_shortcuts(windows)
+                .filter(|(shortcut, _)| windows && shortcut.windows_opt_in)
+                .map(|(shortcut, _)| shortcut.id.to_owned())
+                .collect(),
             bindings,
             deadzone: 0.15,
             speed: 900.0,
@@ -286,8 +473,32 @@ pub fn load() -> (Config, String) {
     }
 }
 fn upgrade(config: &mut Config) {
+    upgrade_for_platform(config, cfg!(target_os = "windows"));
+}
+
+fn upgrade_for_platform(config: &mut Config, windows: bool) {
+    if config.version == 7 {
+        if windows {
+            let mac = Config::platform_default(false);
+            let windows = Config::platform_default(true);
+            for key in ["options", "menu", "capture"] {
+                if config.bindings.get(key).is_none()
+                    || config.bindings.get(key) == mac.bindings.get(key)
+                {
+                    config
+                        .bindings
+                        .insert(key.into(), windows.bindings[key].clone());
+                }
+            }
+            config
+                .disabled_r1_shortcuts
+                .extend(windows.disabled_r1_shortcuts);
+        }
+        config.version = 8;
+        return;
+    }
     if matches!(config.version, 4..=6) {
-        let mut defaults = Config::default().bindings;
+        let mut defaults = Config::platform_default(false).bindings;
         if config.version < 6 {
             config
                 .bindings
@@ -304,10 +515,11 @@ fn upgrade(config: &mut Config) {
                 .insert("y".into(), defaults.remove("y").unwrap());
         }
         config.version = 7;
+        upgrade_for_platform(config, windows);
         return;
     }
     if matches!(config.version, 2 | 3) {
-        let mut previous = Config::default().bindings;
+        let mut previous = Config::platform_default(false).bindings;
         previous.remove("options");
         if let Some(Action::Shortcut(action)) = previous.get_mut("a") {
             action.modifiers.clear();
@@ -322,16 +534,16 @@ fn upgrade(config: &mut Config) {
         };
         previous.insert("y".into(), old_y);
         if config.bindings == previous {
-            config.bindings = Config::default().bindings;
+            config.bindings = Config::platform_default(false).bindings;
         }
         config.version = 4;
-        upgrade(config);
+        upgrade_for_platform(config, windows);
         return;
     }
     if config.version != 1 {
         return;
     }
-    let defaults = Config::default();
+    let defaults = Config::platform_default(false);
     let mut old_bindings = defaults.bindings.clone();
     for key in ["x", "y", "a", "b"] {
         old_bindings.remove(key);
@@ -366,12 +578,12 @@ fn upgrade(config: &mut Config) {
         config.bindings = defaults.bindings;
     }
     config.version = 4;
-    upgrade(config);
+    upgrade_for_platform(config, windows);
 }
 
 fn validate(config: &Config) -> Result<()> {
     ensure!(
-        config.version == 7,
+        config.version == 8,
         "{}",
         crate::i18n::t("mapping.err_version")
     );
@@ -586,6 +798,7 @@ struct Engine {
     repeat: Option<(u16, Instant)>,
     chord_inputs: BTreeSet<String>,
     suppress_pointer: bool,
+    left_stick_latched: bool,
     right_stick_latched: bool,
     behaviors: Runtime,
     behavior_paths: BTreeMap<String, PathBuf>,
@@ -671,6 +884,7 @@ impl Engine {
             repeat: None,
             chord_inputs: BTreeSet::new(),
             suppress_pointer: false,
+            left_stick_latched: false,
             right_stick_latched: false,
             behaviors: Runtime::new(key_code),
             behavior_paths: BTreeMap::new(),
@@ -693,13 +907,17 @@ impl Engine {
         self.behaviors.reset();
         self.outputs.clear();
         self.mouse = [false; 2];
-        self.frame = Frame::default();
+        self.frame = Frame {
+            os: std::mem::take(&mut self.frame.os),
+            ..Frame::default()
+        };
         self.blocked.clear();
         self.epoch = Instant::now();
         self.flush();
         self.held.clear();
         self.chord_inputs.clear();
         self.suppress_pointer = false;
+        self.left_stick_latched = false;
         self.right_stick_latched = false;
         self.switcher = None;
         self.cancelled = false;
@@ -812,11 +1030,17 @@ impl Engine {
             self.repeat = None;
         }
     }
+    fn r1_action(&self, id: &str) -> Option<RemoteAction> {
+        platform_r1_shortcuts(self.frame.os == "windows")
+            .find_map(|(shortcut, action)| (shortcut.id == id).then_some(action))
+    }
+
     fn sync_held(&mut self, held: &BTreeSet<String>) {
         let mut keys = BTreeSet::new();
         let mut mouse = [false; 2];
         if held.contains("r1")
             && held.contains("x")
+            && matches!(self.r1_action("x"), Some(RemoteAction::RightClick(_)))
             && self.chord_inputs.contains("x")
             && !self.config.disabled_r1_shortcuts.contains("x")
         {
@@ -834,7 +1058,7 @@ impl Engine {
             }
         }
         if self.switcher.is_some() && !self.cancelled {
-            keys.insert(app_switcher_modifier_code_for(std::env::consts::OS));
+            keys.insert(app_switcher_modifier_code_for(&self.frame.os));
         }
         self.sync_keys(keys);
         self.behaviors.broker().set_mouse(LEGACY, mouse);
@@ -891,14 +1115,11 @@ impl Engine {
             .retain(|input| self.frame.held.contains(input));
         let chord = next.contains("r1") && self.switcher.is_none();
         if chord {
-            self.chord_inputs.extend(
-                pressed
-                    .iter()
-                    .filter(|key| {
-                        matches!(key.as_str(), "a" | "b" | "x" | "y") || key.starts_with("dpad_")
-                    })
-                    .cloned(),
-            );
+            for key in &pressed {
+                if self.r1_action(key).is_some() {
+                    self.chord_inputs.insert(key.clone());
+                }
+            }
         }
         self.sync_held(&next);
         if entering_switcher {
@@ -911,20 +1132,16 @@ impl Engine {
                 continue;
             }
             if self.chord_inputs.contains(key) {
-                if chord && !self.config.disabled_r1_shortcuts.contains(key) {
-                    let (code, modifiers, rumble) = match key.as_str() {
-                        "a" => (36, &[][..], false),
-                        "b" => (12, &[55][..], false),
-                        // Fn + Delete is represented by the standard Forward Delete usage.
-                        "y" => (117, &[][..], false),
-                        "dpad_left" | "dpad_up" => (33, &[55, 56][..], true),
-                        "dpad_right" | "dpad_down" => (30, &[55, 56][..], true),
-                        _ => continue,
-                    };
+                if chord
+                    && !self.config.disabled_r1_shortcuts.contains(key)
+                    && let Some(RemoteAction::Key(_, code, modifiers)) = self.r1_action(key)
+                {
                     self.behaviors
                         .broker()
                         .tap(LEGACY, code, modifiers.iter().copied().collect());
-                    if rumble && let Some(tx) = ADAPTER_COMMANDS.get() {
+                    if key.starts_with("dpad_")
+                        && let Some(tx) = ADAPTER_COMMANDS.get()
+                    {
                         let _ = tx.send(crate::network::Command::Rumble {
                             left: 32,
                             right: 32,
@@ -986,45 +1203,79 @@ impl Engine {
             }
             _ => 450,
         };
-        self.tap(code);
+        if self.frame.os == "windows" {
+            self.behaviors.broker().tap(
+                LEGACY,
+                48,
+                (code == 123).then_some(56).into_iter().collect(),
+            );
+            self.flush();
+        } else {
+            self.tap(code);
+        }
         self.repeat = Some((code, now + Duration::from_millis(delay)));
     }
     fn right_stick_shortcut(&mut self) -> bool {
-        const ACTIVATE: i32 = 22_000;
-        const REARM: i32 = 11_000;
         let [_, _, x, y] = self.frame.axes;
         let magnitude = x.abs().max(y.abs());
-        if magnitude <= REARM {
+        if magnitude <= R1_STICK_REARM {
             self.right_stick_latched = false;
         }
         let chord = self.held.contains("r1") && self.switcher.is_none();
         if chord
             && !self.right_stick_latched
             && !self.blocked.contains("right_stick")
-            && magnitude >= ACTIVATE
+            && magnitude >= R1_STICK_ACTIVATE
         {
-            let (id, code, control) = if x.abs() >= y.abs() {
-                if x < 0 {
-                    ("stick_left", 123, true)
-                } else {
-                    ("stick_right", 124, true)
-                }
+            let id = if x.abs() >= y.abs() {
+                if x < 0 { "stick_left" } else { "stick_right" }
             } else if y > 0 {
-                ("stick_up", 126, true)
+                "stick_up"
             } else {
-                ("stick_down", 103, false)
+                "stick_down"
             };
-            if !self.config.disabled_r1_shortcuts.contains(id) {
-                self.behaviors.broker().tap(
-                    LEGACY,
-                    code,
-                    control.then_some(59).into_iter().collect(),
-                );
-            }
+            self.tap_r1_stick(id);
             self.right_stick_latched = true;
         }
         chord || self.right_stick_latched
     }
+    fn tap_r1_stick(&mut self, id: &str) {
+        if !self.config.disabled_r1_shortcuts.contains(id)
+            && let Some(RemoteAction::Key(_, code, modifiers)) = self.r1_action(id)
+        {
+            self.behaviors
+                .broker()
+                .tap(LEGACY, code, modifiers.iter().copied().collect());
+        }
+    }
+
+    fn left_stick_shortcut(&mut self) -> bool {
+        if self.frame.os != "windows" {
+            return false;
+        }
+        let [x, y, _, _] = self.frame.axes;
+        if x.abs().max(y.abs()) <= R1_STICK_REARM {
+            self.left_stick_latched = false;
+        }
+        let chord = self.held.contains("r1") && self.switcher.is_none();
+        let id = if x < 0 {
+            "left_stick_left"
+        } else {
+            "left_stick_right"
+        };
+        if chord
+            && !self.left_stick_latched
+            && !self.blocked.contains("left_stick")
+            && !self.config.disabled_r1_shortcuts.contains(id)
+            && x.abs() >= R1_STICK_ACTIVATE
+            && x.abs() >= y.abs()
+        {
+            self.tap_r1_stick(id);
+            self.left_stick_latched = true;
+        }
+        self.left_stick_latched
+    }
+
     fn tick(&mut self, now: Instant) {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
@@ -1047,13 +1298,15 @@ impl Engine {
         let held = self.held.clone();
         self.sync_held(&held);
         self.update_switcher_stick(&held);
+        let snap_window = self.left_stick_shortcut();
+        let suppress_pointer = self.suppress_pointer || snap_window;
         let suppress_scroll = self.right_stick_shortcut();
         if suppress_scroll {
             self.scroll = [0.0; 2];
         }
         let multiplier = speed_multiplier(&self.config, self.triggers);
         for (index, name) in [(0, "left_stick"), (2, "right_stick")] {
-            if (index == 0 && self.suppress_pointer) || (index == 2 && suppress_scroll) {
+            if (index == 0 && suppress_pointer) || (index == 2 && suppress_scroll) {
                 continue;
             }
             let (x, y) = velocity(self.axes[index], self.axes[index + 1], self.config.deadzone);
@@ -1345,8 +1598,13 @@ mod output {
 mod tests {
     use super::*;
     fn active() -> Engine {
-        let config = Config::default();
+        active_on("macos")
+    }
+
+    fn active_on(os: &str) -> Engine {
+        let config = Config::platform_default(os == "windows");
         let mut engine = Engine::new(config);
+        engine.frame.os = os.into();
         engine.input(&[], false, true);
         output::KEYS.with_borrow_mut(Vec::clear);
         output::MOUSE.with_borrow_mut(Vec::clear);
@@ -1465,6 +1723,115 @@ mod tests {
     }
 
     #[test]
+    fn windows_defaults_use_windows_keys_and_keep_optional_actions_disabled() {
+        for (input, code, modifiers) in [
+            ("options", 34, &[55][..]),
+            ("menu", 14, &[55][..]),
+            ("capture", 1, &[55, 56][..]),
+        ] {
+            let mut engine = active_on("windows");
+            send(&mut engine, &[input]);
+            output::KEYS.with_borrow(|events| {
+                assert!(events.iter().any(|(key, down, held)| {
+                    *key == code
+                        && *down
+                        && modifiers.iter().all(|modifier| held.contains(modifier))
+                }))
+            });
+        }
+        for (input, code, modifiers) in [
+            ("dpad_left", 48, &[59, 56][..]),
+            ("dpad_right", 48, &[59][..]),
+            ("b", 118, &[58][..]),
+            ("l3", 8, &[59][..]),
+            ("r3", 9, &[59][..]),
+        ] {
+            let mut engine = active_on("windows");
+            if matches!(input, "b" | "l3" | "r3") {
+                assert!(engine.config.disabled_r1_shortcuts.remove(input));
+            }
+            send(&mut engine, &["r1", input]);
+            output::KEYS.with_borrow(|events| {
+                assert!(events.iter().any(|(key, down, held)| {
+                    *key == code
+                        && *down
+                        && modifiers.iter().all(|modifier| held.contains(modifier))
+                }))
+            });
+        }
+        let mut engine = active_on("windows");
+        send(&mut engine, &["r1", "b", "l3", "r3"]);
+        output::KEYS.with_borrow(|events| assert!(events.is_empty()));
+        engine.frame.axes = [25_000, 0, 0, 25_000];
+        assert!(!engine.left_stick_shortcut());
+        assert!(engine.right_stick_shortcut());
+        engine.flush();
+        output::KEYS.with_borrow(|events| {
+            assert!(
+                events
+                    .iter()
+                    .any(|(key, down, held)| *key == 48 && *down && held.contains(&55))
+            );
+        });
+    }
+
+    #[test]
+    fn windows_snap_waits_for_neutral_and_switcher_cycles_with_alt_tab() {
+        let mut engine = active_on("windows");
+        engine
+            .config
+            .disabled_r1_shortcuts
+            .remove("left_stick_left");
+        send(&mut engine, &["r1"]);
+        engine.frame.axes[0] = -25_000;
+        assert!(engine.left_stick_shortcut());
+        assert!(engine.left_stick_shortcut());
+        engine.flush();
+        output::KEYS.with_borrow(|events| {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|(key, down, held)| *key == 123 && *down && held.contains(&55))
+                    .count(),
+                1
+            );
+        });
+        send(&mut engine, &[]);
+        assert!(engine.left_stick_shortcut());
+        engine.frame.axes[0] = 0;
+        assert!(!engine.left_stick_shortcut());
+        engine.reset();
+        send(&mut engine, &[]);
+        send(&mut engine, &["l1"]);
+        engine.axes[0] = -25_000;
+        send(&mut engine, &["l1"]);
+        output::KEYS.with_borrow(|events| {
+            assert!(events.iter().any(|(key, down, held)| *key == 48
+                && *down
+                && held.contains(&58)
+                && held.contains(&56)));
+        });
+    }
+
+    #[test]
+    fn windows_migration_replaces_stock_shortcuts_but_preserves_custom_bindings() {
+        let mut config = Config {
+            version: 7,
+            ..Config::platform_default(false)
+        };
+        config.bindings.insert("menu".into(), Action::None);
+        config.disabled_r1_shortcuts.insert("x".into());
+        upgrade_for_platform(&mut config, true);
+        let defaults = Config::platform_default(true);
+        assert_eq!(config.version, defaults.version);
+        assert_eq!(config.bindings["options"], defaults.bindings["options"]);
+        assert_eq!(config.bindings["capture"], defaults.bindings["capture"]);
+        assert_eq!(config.bindings["menu"], Action::None);
+        assert!(config.disabled_r1_shortcuts.contains("b"));
+        assert!(config.disabled_r1_shortcuts.contains("x"));
+    }
+
+    #[test]
     fn disabled_r1_shortcuts_do_not_emit_or_fall_through() {
         let mut engine = active();
         engine
@@ -1550,7 +1917,7 @@ mod tests {
         for version in 2..=6 {
             let mut config = Config {
                 version,
-                ..Config::default()
+                ..Config::platform_default(false)
             };
             let old_y = if version == 2 {
                 Action::RightMouseHold
@@ -1562,10 +1929,10 @@ mod tests {
             };
             config.bindings.insert("y".into(), old_y);
             config.bindings.insert("b".into(), Action::None);
-            upgrade(&mut config);
+            upgrade_for_platform(&mut config, false);
             assert_eq!(
                 config.bindings.get("y"),
-                Config::default().bindings.get("y")
+                Config::platform_default(false).bindings.get("y")
             );
             assert_eq!(config.bindings.get("b"), Some(&Action::None));
             assert!(validate(&config).is_ok());
@@ -1576,7 +1943,7 @@ mod tests {
     fn previous_default_layout_migrates_but_custom_bindings_survive() {
         let mut config = Config {
             version: 1,
-            ..Config::default()
+            ..Config::platform_default(false)
         };
         for key in ["x", "y", "a", "b"] {
             config.bindings.remove(key);
@@ -1594,13 +1961,16 @@ mod tests {
         let mut previous = custom.bindings.clone();
         previous.insert(
             "options".into(),
-            Config::default().bindings.remove("options").unwrap(),
+            Config::platform_default(false)
+                .bindings
+                .remove("options")
+                .unwrap(),
         );
-        upgrade(&mut config);
-        assert_eq!(config.bindings, Config::default().bindings);
-        upgrade(&mut custom);
+        upgrade_for_platform(&mut config, false);
+        assert_eq!(config.bindings, Config::platform_default(false).bindings);
+        upgrade_for_platform(&mut custom, false);
         assert_eq!(custom.bindings, previous);
-        assert_eq!(custom.version, 7);
+        assert_eq!(custom.version, 8);
     }
     #[test]
     fn triggers_scale_right_stick_scrolling_with_precision_priority() {
@@ -1705,7 +2075,7 @@ mod tests {
                 1
             )
         });
-        let expected_mod = app_switcher_modifier_code_for(std::env::consts::OS);
+        let expected_mod = app_switcher_modifier_code_for("macos");
         engine.input(&["l1".into()], true, true);
         output::KEYS.with_borrow(|events| {
             assert!(events.iter().any(|(key, down, _)| *key == 53 && *down));

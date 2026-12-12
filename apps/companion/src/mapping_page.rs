@@ -679,17 +679,29 @@ pub fn page(
                                                     .filter_map(|k| {
                                                         let def_act = defaults.bindings.get(k);
                                                         let cur_act = cfg.bindings.get(k);
+                                                        let action_label = |action: &Action| {
+                                                            if cfg!(target_os = "windows") && Some(action) == def_act {
+                                                                let key = match k {
+                                                                    "options" => "mapping.windows_settings",
+                                                                    "menu" => "mapping.windows_explorer",
+                                                                    "capture" => "mapping.windows_snip",
+                                                                    _ => return action.label(),
+                                                                };
+                                                                return i18n::tr(locale, key);
+                                                            }
+                                                            action.label()
+                                                        };
                                                         // Show all keys that have a default mapping or a custom mapping
                                                         let display_act = match (cur_act, def_act) {
                                                             (Some(a), _)
                                                                 if !matches!(a, Action::None) =>
                                                             {
-                                                                (a.label(), true)
+                                                                (action_label(a), true)
                                                             }
                                                             (_, Some(d))
                                                                 if !matches!(d, Action::None) =>
                                                             {
-                                                                (d.label(), false)
+                                                                (action_label(d), false)
                                                             }
                                                             _ => return None,
                                                         };
@@ -889,14 +901,14 @@ pub fn page(
                                                             ));
                                                         view().gap_2()
                                                             .child(row)
-                                                            .children(mapping::R1_SHORTCUTS.iter()
-                                                                .filter(|&&(id, _, _)| matches!(id, "a" | "b" | "x" | "y") && id == key_id)
-                                                                .map(chord_row))
+                                                            .children(mapping::r1_shortcuts()
+                                                                .filter(|&(id, _, _)| matches!(id, "a" | "b" | "x" | "y") && id == key_id)
+                                                                .map(|shortcut| chord_row(&shortcut)))
                                                     },
                                                 ))
-                                                .children(mapping::R1_SHORTCUTS.iter()
-                                                    .filter(|&&(id, _, _)| !matches!(id, "a" | "b" | "x" | "y"))
-                                                    .map(chord_row))
+                                                .children(mapping::r1_shortcuts()
+                                                    .filter(|&(id, _, _)| !matches!(id, "a" | "b" | "x" | "y"))
+                                                    .map(|shortcut| chord_row(&shortcut)))
                                         })),
                                     ),
                             )

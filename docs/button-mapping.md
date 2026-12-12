@@ -52,6 +52,26 @@
 
 未设置的输入默认无桌面动作。A、B 在没有草稿时可以配置普通映射。Assistant 及草稿确认键在界面明确标注语音用途。
 
+## Windows 基础遥控预设
+
+Windows 的基础遥控使用 Windows 按键和文案。没有列出的映射沿用通用操作。
+
+| 输入 | Windows 动作 |
+| --- | --- |
+| Y / R1 + Y | Backspace（向后删除）/ Delete（向前删除） |
+| Options | Win + I，打开 Windows 设置 |
+| Menu | Win + E，打开文件资源管理器 |
+| Capture | Win + Shift + S，区域截图 |
+| L1 | Alt + Tab，保持 Alt。左摇杆左右循环选择，向下取消，松开 L1 确认 |
+| R1 + 十字键左或上 / 右或下 | Ctrl + Shift + Tab / Ctrl + Tab，切换页签并轻震 |
+| R1 + 右摇杆左右 | Win + Ctrl + 左右方向键，切换虚拟桌面 |
+| R1 + 右摇杆上 / 下 | Win + Tab / Win + D，任务视图 / 显示或还原桌面 |
+| R1 + B | Alt + F4，关闭当前窗口，默认关闭 |
+| R1 + 左摇杆左右 | Win + 左右方向键，贴靠窗口，默认关闭 |
+| R1 + L3 / R3 | Ctrl + C / Ctrl + V，复制或粘贴，默认关闭 |
+
+窗口贴靠沿用约 67% 触发和 34% 回中阈值，触发后回中前暂停指针移动。配置 v8 在 Windows 上替换旧预设中的默认 Options 绑定，补上 Menu 和 Capture，并保留自定义按键和已有的关闭状态。
+
 ## 应用切换模式
 
 按下 L1 时，先按下 Command，再按下和释放 Tab，保持 Command。期间左摇杆左右推过约 55% 分别发送左右方向键，持续推住时重复。松开 L1 后释放 Command，由 macOS 确认所选应用。
