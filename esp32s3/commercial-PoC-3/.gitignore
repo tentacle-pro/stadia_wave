@@ -1,0 +1,4 @@
+keys/*.secret
+dist/
+host-verifier/target/
+plugin/.nsh/
