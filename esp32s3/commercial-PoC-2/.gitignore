@@ -1,0 +1,4 @@
+tools/devices_db.json
+tools/__pycache__/
+*.pyc
+sdkconfig.old

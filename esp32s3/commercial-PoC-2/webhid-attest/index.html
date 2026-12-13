@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StadiaWave Commercial PoC-2 — eFuse HMAC_UP 硬件防伪验签台</title>
+  <style>
+    :root {
+      --bg: #0e1015;
+      --panel: #161a23;
+      --border: #262c3a;
+      --text: #eef1f7;
+      --muted: #8b95a7;
+      --accent: #ff5b2e;
+      --ok: #2ecc71;
+      --warn: #f1c40f;
+      --err: #e74c3c;
+      --blue: #4ea1ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 20px; }
+    .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    button {
+      background: #232938;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #2d3548; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #232938;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .badge.ok { background: rgba(46, 204, 113, 0.16); color: var(--ok); }
+    .badge.warn { background: rgba(241, 196, 15, 0.16); color: var(--warn); }
+    .badge.err { background: rgba(231, 76, 60, 0.16); color: var(--err); }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    input[type="text"], select {
+      width: 100%;
+      background: #10131a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+    .meta {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      background: #10131a;
+      padding: 12px;
+      border-radius: 8px;
+      margin-top: 12px;
+    }
+    .meta strong { color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      background: #0b0d12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      height: 180px;
+      overflow-y: auto;
+      color: #b4bfd1;
+      white-space: pre-wrap;
+      margin-top: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>StadiaWave Commercial PoC-2 — 硬件防伪验签台</h1>
+      <div class="subtitle">WebHID Feature Report 0xF0 Challenge-Response · 零损耗模拟密钥演练 &amp; 物理 eFuse HMAC_UP 真机验签</div>
+    </div>
+    <div class="actions">
+      <button id="btnConnect" class="primary">1. 连接适配器 (0xFF00)</button>
+      <button id="btnGenKey">生成随机 32B 密钥</button>
+      <button id="btnSetMock" disabled>2A. 注入 RAM Mock 密钥（零损耗）</button>
+      <button id="btnClearMock" disabled>2B. 清除 Mock（测物理 eFuse）</button>
+      <button id="btnVerify" disabled>3. 发起 Challenge-Response 验签</button>
+      <button id="btnNegTest" disabled>4. 篡改 Nonce 负向测试</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <h2>
+        密钥与槽位配置（模拟 builderclub.io 后台）
+        <span id="connBadge" class="badge">未连接</span>
+      </h2>
+      <label for="slotSelect">目标 eFuse 槽位（默认 BLOCK_KEY0）</label>
+      <select id="slotSelect">
+        <option value="0">Slot 0 (BLOCK_KEY0 / HMAC_KEY0)</option>
+        <option value="1">Slot 1 (BLOCK_KEY1 / HMAC_KEY1)</option>
+        <option value="2">Slot 2 (BLOCK_KEY2 / HMAC_KEY2)</option>
+        <option value="3">Slot 3 (BLOCK_KEY3 / HMAC_KEY3)</option>
+        <option value="4">Slot 4 (BLOCK_KEY4 / HMAC_KEY4)</option>
+        <option value="5">Slot 5 (BLOCK_KEY5 / HMAC_KEY5)</option>
+      </select>
+
+      <label for="keyHexInput">K_device（64 位十六进制 / 32 字节，来自 devices_db.json 或随机生成）</label>
+      <input id="keyHexInput" type="text" spellcheck="false" />
+
+      <div class="meta">
+        <div>说明: <strong>① 零损耗演练</strong>先点「2A. 注入 RAM Mock」再点「3. 发起验签」；<strong>② 物理真机</strong>先点「2B. 清除 Mock」，填入 <code>devices_db.json</code> 里的 <code>key_hex</code>，再点「3. 发起验签」。</div>
+      </div>
+
+      <div class="log" id="logBox">等待连接 StadiaWave 适配器...\n</div>
+    </section>
+
+    <section class="card">
+      <h2>
+        验签结果与权益凭证（Entitlement）
+        <span id="attestBadge" class="badge">待验证</span>
+      </h2>
+      <div class="meta">
+        <div>出厂芯片 MAC: <strong id="resMac">-</strong></div>
+        <div>认证引擎模式: <strong id="resMode">-</strong></div>
+        <div>挑战随机数 (Nonce): <strong id="resNonce">-</strong></div>
+        <div>固件返回 HMAC: <strong id="resDeviceHmac">-</strong></div>
+        <div>本地期望 HMAC: <strong id="resExpectedHmac">-</strong></div>
+        <div>验签判定: <strong id="resVerdict">-</strong></div>
+        <div>签发离线权益凭证 (Preview): <strong id="resToken">-</strong></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const connBadge = document.getElementById('connBadge');
+    const attestBadge = document.getElementById('attestBadge');
+    const keyHexInput = document.getElementById('keyHexInput');
+    const slotSelect = document.getElementById('slotSelect');
+    const logBox = document.getElementById('logBox');
+
+    const btnConnect = document.getElementById('btnConnect');
+    const btnGenKey = document.getElementById('btnGenKey');
+    const btnSetMock = document.getElementById('btnSetMock');
+    const btnClearMock = document.getElementById('btnClearMock');
+    const btnVerify = document.getElementById('btnVerify');
+    const btnNegTest = document.getElementById('btnNegTest');
+
+    let hidDevice = null;
+
+    function log(msg) {
+      const t = new Date().toLocaleTimeString();
+      logBox.textContent = `[${t}] ${msg}\n` + logBox.textContent.slice(0, 5000);
+    }
+
+    function toHex(bytes) {
+      return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function fromHex(hex) {
+      const clean = hex.trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(clean)) {
+        throw new Error('密钥必须是精确 64 位十六进制字符（32 字节）');
+      }
+      const out = new Uint8Array(32);
+      for (let i = 0; i < 32; i++) {
+        out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      }
+      return out;
+    }
+
+    function genRandomKey() {
+      const k = new Uint8Array(32);
+      crypto.getRandomValues(k);
+      keyHexInput.value = toHex(k);
+      log(`已生成随机 32B K_device: ${keyHexInput.value}`);
+    }
+    genRandomKey();
+
+    async function webCryptoHmacSha256(keyBytes, msgBytes) {
+      const cryptoKey = await crypto.subtle.importKey(
+        'raw',
+        keyBytes,
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign']
+      );
+      const sig = await crypto.subtle.sign('HMAC', cryptoKey, msgBytes);
+      return new Uint8Array(sig);
+    }
+
+    function extractFeaturePayload(dv) {
+      // Chrome WebHID may return 64 bytes (leading 0xF0 reportId) or 63 bytes (payload only)
+      const u8 = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+      if (u8.length === 64 && u8[0] === 0xF0) {
+        return u8.slice(1);
+      }
+      if (u8.length >= 63) {
+        return u8.slice(0, 63);
+      }
+      throw new Error(`Feature Report 0xF0 长度异常: ${u8.length}`);
+    }
+
+    async function connect() {
+      try {
+        const devices = await navigator.hid.requestDevice({
+          filters: [
+            { vendorId: 0x054C, productId: 0x09CC, usagePage: 0xFF00 },
+            { vendorId: 0x1209, productId: 0x57A1, usagePage: 0xFF00 },
+            { vendorId: 0x1209, productId: 0x57A2, usagePage: 0xFF00 },
+          ]
+        });
+        if (!devices.length) return;
+        hidDevice = devices[0];
+        if (!hidDevice.opened) await hidDevice.open();
+        connBadge.textContent = `已连接 (${hidDevice.vendorId.toString(16)}:${hidDevice.productId.toString(16)})`;
+        connBadge.className = 'badge ok';
+        btnSetMock.disabled = false;
+        btnClearMock.disabled = false;
+        btnVerify.disabled = false;
+        btnNegTest.disabled = false;
+        log(`已连接 ${hidDevice.productName}`);
+      } catch (err) {
+        log(`连接失败: ${err.message}`);
+      }
+    }
+
+    async function setMockKey(enable) {
+      if (!hidDevice || !hidDevice.opened) return;
+      try {
+        const keyBytes = enable ? fromHex(keyHexInput.value) : new Uint8Array(32);
+        const payload = new Uint8Array(63);
+        payload.set([0x53, 0x57, 0x41, 0x56, 0x0E, enable ? 1 : 0], 0); // SWAV + 0x0E
+        payload.set(keyBytes, 6);
+        await hidDevice.sendFeatureReport(0xF0, payload);
+        log(enable ? '已向固件注入 RAM Mock 密钥（物理 eFuse 未触碰）' : '已清除固件 RAM Mock 密钥，将测试真实 eFuse 槽位');
+      } catch (err) {
+        log(`设置 Mock 失败: ${err.message}`);
+      }
+    }
+
+    async function runChallenge(tamperExpectedNonce = false) {
+      if (!hidDevice || !hidDevice.opened) return;
+      try {
+        const keyBytes = fromHex(keyHexInput.value);
+        const slot = parseInt(slotSelect.value, 10) & 0xFF;
+        const nonce = new Uint8Array(32);
+        crypto.getRandomValues(nonce);
+
+        const challenge = new Uint8Array(63);
+        challenge.set([0x53, 0x57, 0x41, 0x56, 0x0D, slot], 0); // SWAV + 0x0D
+        challenge.set(nonce, 6);
+        await hidDevice.sendFeatureReport(0xF0, challenge);
+
+        const dv = await hidDevice.receiveFeatureReport(0xF0);
+        const resp = extractFeaturePayload(dv);
+        const magic = String.fromCharCode(resp[0], resp[1], resp[2], resp[3]);
+        if (magic !== 'SWAV' || resp[4] !== 0x0D) {
+          throw new Error(`响应帧头异常: magic=${magic}, cmd=0x${resp[4].toString(16)}`);
+        }
+
+        const status = resp[5];
+        const mode = resp[6];
+        const respSlot = resp[7];
+        const macBytes = resp.slice(8, 14);
+        const macStr = Array.from(macBytes, b => b.toString(16).padStart(2, '0')).join(':');
+        const deviceHmac = resp.slice(14, 46);
+
+        const modeText =
+          mode === 1 ? '1 · Hardware eFuse HMAC_UP (官方物理防伪)' :
+          mode === 2 ? '2 · RAM Mock SW (零损耗演练)' :
+          '0 · 未烧录/未配置';
+
+        document.getElementById('resMac').textContent = macStr;
+        document.getElementById('resMode').textContent = `${modeText} (slot=${respSlot})`;
+        document.getElementById('resNonce').textContent = toHex(nonce);
+
+        if (status !== 0) {
+          attestBadge.textContent = status === 2 ? '未烧录密钥' : 'HMAC 计算异常';
+          attestBadge.className = 'badge warn';
+          document.getElementById('resDeviceHmac').textContent = '-';
+          document.getElementById('resExpectedHmac').textContent = '-';
+          document.getElementById('resVerdict').textContent = `FAILED (status=${status})`;
+          document.getElementById('resToken').textContent = '拒绝签发';
+          log(`固件返回状态 ${status} (mode=${mode}, mac=${macStr})`);
+          return;
+        }
+
+        const verifyNonce = new Uint8Array(nonce);
+        if (tamperExpectedNonce) {
+          verifyNonce[0] ^= 0xFF;
+        }
+        const expectedHmac = await webCryptoHmacSha256(keyBytes, verifyNonce);
+        const devHex = toHex(deviceHmac);
+        const expHex = toHex(expectedHmac);
+        const match = devHex === expHex;
+
+        document.getElementById('resDeviceHmac').textContent = devHex;
+        document.getElementById('resExpectedHmac').textContent = expHex;
+
+        if (match) {
+          attestBadge.textContent = mode === 1 ? '官方硬件验签通过' : 'Mock 验签通过';
+          attestBadge.className = mode === 1 ? 'badge ok' : 'badge warn';
+          document.getElementById('resVerdict').textContent =
+            mode === 1 ? 'PASS · 正版硬件身份确认' : 'PASS (Mock Drill) · 通道与算法闭环验证通过';
+          const previewToken = {
+            iss: 'builderclub.io',
+            mac: macStr,
+            tier: mode === 1 ? 'official_hardware' : 'poc_mock_drill',
+            entitlements: ['obs-deck-pro', 'roadshow-pack'],
+            sig_prefix: devHex.slice(0, 16) + '...'
+          };
+          document.getElementById('resToken').textContent = JSON.stringify(previewToken);
+          log(`✅ 验签通过！mode=${mode}, mac=${macStr}`);
+        } else {
+          attestBadge.textContent = '验签失败 (拦截)';
+          attestBadge.className = 'badge err';
+          document.getElementById('resVerdict').textContent =
+            tamperExpectedNonce ? 'REJECTED (符合预期：篡改 Nonce 被成功拦截)' : 'REJECTED · HMAC 不匹配';
+          document.getElementById('resToken').textContent = '拒绝签发';
+          log(tamperExpectedNonce ? '✅ 负向测试通过：篡改 Nonce 后 HMAC 校验被精准拦截！' : '❌ HMAC 不匹配！');
+        }
+      } catch (err) {
+        log(`验签出错: ${err.message}`);
+      }
+    }
+
+    btnConnect.addEventListener('click', connect);
+    btnGenKey.addEventListener('click', genRandomKey);
+    btnSetMock.addEventListener('click', () => setMockKey(true));
+    btnClearMock.addEventListener('click', () => setMockKey(false));
+    btnVerify.addEventListener('click', () => runChallenge(false));
+    btnNegTest.addEventListener('click', () => runChallenge(true));
+  </script>
+</body>
+</html>
