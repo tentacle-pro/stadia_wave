@@ -9,7 +9,7 @@ use espflash::image_format::Segment;
 use espflash::target::{Chip, ProgressCallbacks};
 use serde::Deserialize;
 use serialport::{SerialPortType, UsbPortInfo};
-use sha2::{Digest, Sha256};
+use wave_flasher::{download::fetch_github, sha256_hex};
 
 use crate::network::Command;
 
@@ -17,6 +17,8 @@ const RELEASES_API_URL: &str =
     "https://api.github.com/repos/tentacle-pro/stadia_wave/releases?per_page=15";
 const FIRMWARE_TAG_PREFIX: &str = "firmware-v";
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const MAX_RELEASES_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FirmwareRelease {
@@ -27,6 +29,7 @@ pub struct FirmwareRelease {
     pub html_url: String,
     pub published_at: String,
     pub manifest_url: String,
+    pub manifest_sha256: Option<String>,
     pub asset_urls: BTreeMap<String, String>,
 }
 
@@ -122,6 +125,7 @@ struct GithubReleaseDto {
 struct GithubAssetDto {
     name: String,
     browser_download_url: String,
+    digest: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -158,7 +162,15 @@ pub fn parse_firmware_releases_json(json_str: &str) -> Result<Option<FirmwareRel
             continue;
         };
         let mut asset_urls = BTreeMap::new();
+        let mut manifest_sha256 = None;
         for a in rel.assets {
+            if a.name == "manifest.json" {
+                manifest_sha256 = a
+                    .digest
+                    .as_deref()
+                    .and_then(|digest| digest.strip_prefix("sha256:"))
+                    .map(str::to_owned);
+            }
             asset_urls.insert(a.name, a.browser_download_url);
         }
         let Some(manifest_url) = asset_urls.get("manifest.json").cloned() else {
@@ -195,6 +207,7 @@ pub fn parse_firmware_releases_json(json_str: &str) -> Result<Option<FirmwareRel
             html_url: rel.html_url,
             published_at: rel.published_at.unwrap_or_default(),
             manifest_url,
+            manifest_sha256,
             asset_urls,
         };
 
@@ -280,8 +293,14 @@ fn run_check_now(shared: &Mutex<AdapterUpdateState>) {
 }
 
 fn build_http_client() -> Result<reqwest::Client> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
+    );
     reqwest::Client::builder()
         .user_agent("StadiaWave-Companion")
+        .default_headers(headers)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(20))
         .build()
@@ -305,26 +324,11 @@ fn fetch_latest_firmware_release() -> Result<Option<FirmwareRelease>> {
         .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
     rt.block_on(async {
         let client = build_http_client()?;
-        let resp = client
-            .get(RELEASES_API_URL)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_request_api").to_string())?;
-        if !resp.status().is_success() {
-            bail!(
-                "{}",
-                crate::i18n::tf(
-                    "app_update.err_api_status",
-                    &[("status", &resp.status().to_string())]
-                )
-            );
-        }
-        let body = resp
-            .text()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_read_response").to_string())?;
-        parse_firmware_releases_json(&body)
+        fetch_github(&client, &[RELEASES_API_URL], MAX_RELEASES_BYTES, |bytes| {
+            parse_firmware_releases_json(std::str::from_utf8(&bytes)?)
+        })
+        .await
+        .with_context(|| crate::i18n::t("app_update.err_request_api").to_string())
     })
 }
 
@@ -386,31 +390,23 @@ fn set_flash_status(
     s.status_text = text.into();
 }
 
-fn run_flash_pipeline(
-    shared: &Arc<Mutex<AdapterUpdateState>>,
-    cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
-    release: &FirmwareRelease,
-) -> Result<()> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
-    let client = build_download_client()?;
-
-    // 1. Download & parse manifest.json
-    let manifest_text = rt.block_on(async {
-        client
-            .get(&release.manifest_url)
-            .send()
-            .await
-            .with_context(|| crate::i18n::t("adapter_update.err_download_manifest").to_string())?
-            .error_for_status()
-            .with_context(|| crate::i18n::t("adapter_update.err_manifest_status").to_string())?
-            .text()
-            .await
-            .with_context(|| crate::i18n::t("adapter_update.err_read_manifest").to_string())
-    })?;
-    let manifest: FirmwareManifest = serde_json::from_str(&manifest_text)
+fn parse_firmware_manifest(bytes: &[u8], release: &FirmwareRelease) -> Result<FirmwareManifest> {
+    if let Some(expected) = &release.manifest_sha256 {
+        let actual = sha256_hex(bytes);
+        anyhow::ensure!(
+            actual.eq_ignore_ascii_case(expected),
+            "{}",
+            crate::i18n::tf(
+                "adapter_update.err_part_sha256",
+                &[
+                    ("path", "manifest.json"),
+                    ("expected", expected),
+                    ("actual", &actual)
+                ]
+            )
+        );
+    }
+    let manifest: FirmwareManifest = serde_json::from_slice(bytes)
         .with_context(|| crate::i18n::t("adapter_update.err_parse_manifest").to_string())?;
     if !manifest.version.is_empty() && manifest.version != release.version {
         bail!(
@@ -436,6 +432,28 @@ fn run_flash_pipeline(
     if manifest.parts.is_empty() {
         bail!("{}", crate::i18n::t("adapter_update.err_no_parts"));
     }
+    Ok(manifest)
+}
+
+fn run_flash_pipeline(
+    shared: &Arc<Mutex<AdapterUpdateState>>,
+    cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
+    release: &FirmwareRelease,
+) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
+    let client = build_download_client()?;
+
+    let manifest = rt
+        .block_on(fetch_github(
+            &client,
+            &[&release.manifest_url],
+            MAX_MANIFEST_BYTES,
+            |bytes| parse_firmware_manifest(&bytes, release),
+        ))
+        .with_context(|| crate::i18n::t("adapter_update.err_download_manifest").to_string())?;
 
     // 2. Download & SHA-256 verify each binary part (never touching NVS 0x9000)
     let mut downloaded: Vec<(u32, Vec<u8>)> = Vec::with_capacity(manifest.parts.len());
@@ -460,74 +478,40 @@ fn run_flash_pipeline(
                 &[("path", &part.path)],
             ),
         );
-        let mut last_dl_err = None;
-        let mut bytes_opt = None;
-        for attempt in 0..2 {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(600));
-            }
-            let res: Result<Vec<u8>> = rt.block_on(async {
-                let raw = client
-                    .get(url)
-                    .send()
-                    .await
-                    .with_context(|| {
-                        crate::i18n::tf("adapter_update.err_download_part", &[("path", &part.path)])
-                    })?
-                    .error_for_status()
-                    .with_context(|| {
-                        crate::i18n::tf("adapter_update.err_part_status", &[("path", &part.path)])
-                    })?
-                    .bytes()
-                    .await
-                    .with_context(|| {
-                        crate::i18n::tf("adapter_update.err_read_part", &[("path", &part.path)])
-                    })?;
-                Ok(raw.to_vec())
-            });
-            match res {
-                Ok(b) => {
-                    bytes_opt = Some(b);
-                    break;
+        let bytes = rt
+            .block_on(fetch_github(&client, &[url], part.size, |bytes| {
+                if bytes.len() != part.size {
+                    bail!(
+                        "{}",
+                        crate::i18n::tf(
+                            "adapter_update.err_part_size",
+                            &[
+                                ("path", &part.path),
+                                ("expected", &part.size.to_string()),
+                                ("actual", &bytes.len().to_string())
+                            ]
+                        )
+                    );
                 }
-                Err(err) => {
-                    log::warn!("下载 {} 第 {} 次失败: {err:#}", part.path, attempt + 1);
-                    last_dl_err = Some(err);
+                let actual_sha = sha256_hex(&bytes);
+                if !actual_sha.eq_ignore_ascii_case(&part.sha256) {
+                    bail!(
+                        "{}",
+                        crate::i18n::tf(
+                            "adapter_update.err_part_sha256",
+                            &[
+                                ("path", &part.path),
+                                ("expected", &part.sha256),
+                                ("actual", &actual_sha)
+                            ]
+                        )
+                    );
                 }
-            }
-        }
-        let bytes = match bytes_opt {
-            Some(b) => b,
-            None => return Err(last_dl_err.unwrap()),
-        };
-
-        if bytes.len() != part.size {
-            bail!(
-                "{}",
-                crate::i18n::tf(
-                    "adapter_update.err_part_size",
-                    &[
-                        ("path", &part.path),
-                        ("expected", &part.size.to_string()),
-                        ("actual", &bytes.len().to_string())
-                    ]
-                )
-            );
-        }
-        let actual_sha = hex::encode(Sha256::digest(&bytes));
-        if !actual_sha.eq_ignore_ascii_case(&part.sha256) {
-            bail!(
-                "{}",
-                crate::i18n::tf(
-                    "adapter_update.err_part_sha256",
-                    &[
-                        ("path", &part.path),
-                        ("expected", &part.sha256),
-                        ("actual", &actual_sha)
-                    ]
-                )
-            );
-        }
+                Ok(bytes)
+            }))
+            .with_context(|| {
+                crate::i18n::tf("adapter_update.err_download_part", &[("path", &part.path)])
+            })?;
         downloaded.push((offset, bytes));
     }
 

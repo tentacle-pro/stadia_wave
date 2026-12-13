@@ -144,31 +144,20 @@ pub async fn fetch_or_load(spec: &ArtifactSpec) -> Result<Vec<u8>> {
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(120))
         .build()
         .context("创建 HTTP 下载客户端失败")?;
 
-    let mut last_err = None;
-    for &url in spec.urls {
-        match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(body) => {
-                    let bytes = body.to_vec();
-                    verify_artifact(spec, &bytes)?;
-                    let _ = fs::create_dir_all(&cache_dir);
-                    let _ = fs::write(&cache_path, &bytes);
-                    return Ok(bytes);
-                }
-                Err(err) => last_err = Some(anyhow::Error::from(err)),
-            },
-            Ok(resp) => {
-                last_err = Some(anyhow::anyhow!("下载 {} 返回 HTTP {}", url, resp.status()));
-            }
-            Err(err) => last_err = Some(anyhow::Error::from(err)),
-        }
-    }
-
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("无法下载镜像 {}", spec.filename)))
+    let bytes = crate::download::fetch_github(&client, spec.urls, spec.expected_size, |bytes| {
+        verify_artifact(spec, &bytes)?;
+        Ok(bytes)
+    })
+    .await
+    .with_context(|| format!("无法下载镜像 {}", spec.filename))?;
+    let _ = fs::create_dir_all(&cache_dir);
+    let _ = fs::write(&cache_path, &bytes);
+    Ok(bytes)
 }
 
 // ============================================================================

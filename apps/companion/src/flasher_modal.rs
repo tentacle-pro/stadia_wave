@@ -6,12 +6,12 @@ use std::{
 
 use nsh_base::{button, dialog, tooltip};
 use nsh_core::element::input;
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 use wave_flasher::{
     FirmwareMode, FirmwareTarget, UsbDeviceState, VerifyReport, classify_build, detect_usb_state,
-    flash_unlocked_controller, load_local_firmware, prepare_local_bundle, prepare_target_bundle,
-    verify_oem_controller,
+    fetch_or_load, flash_unlocked_controller, load_local_firmware, prepare_local_bundle,
+    prepare_target_bundle, verify_oem_controller,
 };
 
 use crate::i18n::{self, Locale};
@@ -38,6 +38,57 @@ struct VerifyWorkerState {
     checking: bool,
     report: Option<VerifyReport>,
     error: Option<String>,
+}
+
+fn download_firmware(target: FirmwareTarget, downloading: Signal<bool>, message: Signal<String>) {
+    if downloading.get() {
+        return;
+    }
+    downloading.set(true);
+    message.set(String::new());
+    spawn(async move {
+        let result: anyhow::Result<bool> = async {
+            let spec = target.entry();
+            let dialog = SaveDialog::new()
+                .file_name(spec.filename)
+                .filter(FileFilter::new(i18n::t("flasher.dialog_filter"), ["bin"]));
+            let Some(path) = pick_save_path(dialog).await.map_err(anyhow::Error::msg)? else {
+                return Ok(false);
+            };
+
+            message.set(i18n::t("flasher.download_in_progress").into());
+            let (mut send, receive) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new().spawn(move || {
+                let result = (|| -> anyhow::Result<()> {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    let bytes = runtime.block_on(async {
+                        tokio::select! {
+                            _ = send.closed() => Ok(None),
+                            result = fetch_or_load(spec) => result.map(Some),
+                        }
+                    })?;
+                    if let Some(bytes) = bytes
+                        && !send.is_closed()
+                    {
+                        std::fs::write(path, bytes)?;
+                    }
+                    Ok(())
+                })();
+                let _ = send.send(result);
+            })?;
+            receive.await??;
+            Ok(true)
+        }
+        .await;
+        message.set(match result {
+            Ok(true) => i18n::t("flasher.download_saved").into(),
+            Ok(false) => String::new(),
+            Err(err) => i18n::tf("flasher.download_failed", &[("err", &format!("{err:#}"))]),
+        });
+        downloading.set(false);
+    });
 }
 
 fn step_pill(idx: usize, label: String, current: usize) -> impl IntoElement {
@@ -102,6 +153,8 @@ pub(crate) fn wizard(
     let flash_percent = signal(0u8);
     let flash_message = signal(String::new());
     let flash_error = signal(String::new());
+    let downloading = signal(false);
+    let download_message = signal(String::new());
 
     // Background poller: only active while modal is open
     let v_poll = verify_shared.clone();
@@ -189,6 +242,8 @@ pub(crate) fn wizard(
             flash_percent.set(0);
             flash_message.set(String::new());
             flash_error.set(String::new());
+            downloading.set(false);
+            download_message.set(String::new());
             *v_reset.lock().unwrap() = VerifyWorkerState::default();
             *f_reset.lock().unwrap() = FlashWorkerState::default();
             let _ = l_reset;
@@ -337,6 +392,12 @@ pub(crate) fn wizard(
                                     }),
                                 )
                                 .child(rule())
+                                .child(when(
+                                    move || !download_message.get().is_empty(),
+                                    move || text(move || download_message.get())
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(INK)),
+                                ))
                                 // Step 0: Target Firmware Selection
                                 .child(when(
                                     move || step.get() == 0,
@@ -504,10 +565,9 @@ pub(crate) fn wizard(
                                                             )
                                                             .child(
                                                                 button()
+                                                                    .disabled(move || downloading.get())
                                                                     .on_press(move || {
-                                                                        spawn(async move {
-                                                                            let _ = open_url("https://github.com/StadiaMemories/firmware/raw/refs/heads/main/ota.282115.stable-channel.gotham-pvt-a.214f6fe20f7b993046c77a9245c5805b056882dc.bin").await;
-                                                                        });
+                                                                        download_firmware(FirmwareTarget::WifiGotham282115, downloading, download_message);
                                                                     })
                                                                     .child(
                                                                         view()
@@ -702,6 +762,7 @@ pub(crate) fn wizard(
                                                     )
                                                     .child(
                                                         button()
+                                                            .disabled(move || downloading.get())
                                                             .on_press(move || {
                                                                 auto_verified.set(false);
                                                                 step.set(1);
@@ -1132,16 +1193,13 @@ pub(crate) fn wizard(
                                                                 .flex_wrap()
                                                                 .child(
                                                                     button()
+                                                                        .disabled(move || downloading.get())
                                                                         .on_press(move || {
-                                                                            let url = match source.get() {
-                                                                                SelectedSource::Bluetooth337784 => {
-                                                                                    FirmwareTarget::BluetoothBruce337784.entry().urls[0]
-                                                                                }
-                                                                                _ => FirmwareTarget::WifiGotham282115.entry().urls[0],
+                                                                            let target = match source.get() {
+                                                                                SelectedSource::Bluetooth337784 => FirmwareTarget::BluetoothBruce337784,
+                                                                                _ => FirmwareTarget::WifiGotham282115,
                                                                             };
-                                                                            spawn(async move {
-                                                                                let _ = open_url(url).await;
-                                                                            });
+                                                                            download_firmware(target, downloading, download_message);
                                                                         })
                                                                         .child(
                                                                             text(move || match source.get() {
@@ -1161,6 +1219,7 @@ pub(crate) fn wizard(
                                                                 .gap_2()
                                                                 .child(
                                                                     button()
+                                                                        .disabled(move || downloading.get())
                                                                         .on_press(move || {
                                                                             flash_error.set(String::new());
                                                                             step.set(0);
@@ -1169,6 +1228,7 @@ pub(crate) fn wizard(
                                                                 )
                                                                 .child(
                                                                     button()
+                                                                        .disabled(move || downloading.get())
                                                                         .on_press(move || {
                                                                             flash_error.set(String::new());
                                                                             step.set(2);
@@ -1177,6 +1237,7 @@ pub(crate) fn wizard(
                                                                 )
                                                                 .child(
                                                                     button()
+                                                                        .disabled(move || downloading.get())
                                                                         .on_press(move || retry())
                                                                         .child(control().child(text(move || i18n::tr(locale, "flasher.retry_now")).text_size(px(11.5)))),
                                                                 ),

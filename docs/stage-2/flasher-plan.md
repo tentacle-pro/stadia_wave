@@ -12,7 +12,8 @@ Google 的 OTA 固件（`ota.282115` / `ota.337784`）与 NXP flashloader 均为
 `crates/flasher` 采用**双源加载 + 强制哈希校验**机制：
 1. **一键拉取社区镜像**：
    - 内置已知可信镜像清单（指向社区归档源如 `StadiaMemories/firmware` 与 `luigimannoni/stadia-controller-flasher`，附带精确字节长度与 SHA-256 校验值）；
-   - 用户点击下载后缓存在本机应用数据目录（`ProjectDirs::cache_dir()/firmware/`），下次复用无需重下。
+   - 下载先尝试已有的 GitHub 归档，再依次经过 `gh-proxy.com` 和 `ghfast.top` 请求相同文件。请求失败、响应体不完整或校验失败时继续尝试下一来源。
+   - 通过校验的文件缓存在本机应用数据目录（`ProjectDirs::cache_dir()/firmware/`），下次复用无需重下。向导的手动下载按钮也复用该流程，按用户选择的位置保存 `.bin`。
 2. **导入本地 `.bin` 文件**：
    - 支持用户手动选择本地固件文件（应对网络受限或自定义版本需求）；
    - 同样强制执行 OTA 头部结构与 reset handler 地址范围校验，拒绝非 Stadia 合法固件。

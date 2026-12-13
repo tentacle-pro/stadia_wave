@@ -7,6 +7,7 @@
 //! - NXP SDP (`1FC9:0135`) flashloader upload & NXP mboot (`15A2:0073`) FlexSPI flash engine
 
 pub mod catalog;
+pub mod download;
 pub mod mboot;
 pub mod probe;
 pub mod sdp;
