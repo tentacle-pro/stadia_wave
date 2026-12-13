@@ -1,0 +1,856 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SONIC RESCUE // StadiaWave 官方 Web 游戏原型 (PoC-4)</title>
+  <style>
+    :root {
+      --bg: #0b0d13;
+      --panel: #141824;
+      --border: #252c3f;
+      --text: #f3f5fa;
+      --muted: #8b95ab;
+      --accent: #ff4e26;
+      --gold: #f5b942;
+      --ok: #2ecc71;
+      --err: #ff3b5c;
+      --blue: #4ea1ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px 24px 36px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top center, #181f33 0%, var(--bg) 65%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    body.gameover {
+      background: radial-gradient(circle at center, #38101b 0%, #0b0d13 70%);
+    }
+    body.revived {
+      background: radial-gradient(circle at center, #34280e 0%, #0b0d13 70%);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 0.4px; }
+    .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      background: #202637;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 13px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #2b3349; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.gold { background: var(--gold); border-color: var(--gold); color: #16130b; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .layout {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: rgba(20, 24, 36, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #23293a;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .badge.ok { background: rgba(46, 204, 113, 0.16); color: var(--ok); }
+    .badge.warn { background: rgba(245, 185, 66, 0.18); color: var(--gold); }
+    .badge.err { background: rgba(255, 59, 92, 0.2); color: var(--err); }
+    .hud {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .stat {
+      background: #0e111a;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      text-align: center;
+    }
+    .stat .k { font-size: 11px; color: var(--muted); }
+    .stat .v { font-size: 20px; font-weight: 800; margin-top: 2px; }
+    .arena {
+      position: relative;
+      min-height: 250px;
+      border-radius: 12px;
+      background: #0c0f17;
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      text-align: center;
+      overflow: hidden;
+    }
+    .arena.pulse {
+      border-color: var(--err);
+      box-shadow: inset 0 0 42px rgba(255, 59, 92, 0.28);
+    }
+    .arena.revive-glow {
+      border-color: var(--gold);
+      box-shadow: inset 0 0 48px rgba(245, 185, 66, 0.35);
+    }
+    .ear-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      width: 100%;
+      max-width: 440px;
+      margin: 14px 0;
+    }
+    .ear-box {
+      padding: 16px 12px;
+      border-radius: 10px;
+      background: #141926;
+      border: 1px solid var(--border);
+      font-weight: 700;
+      font-size: 14px;
+      transition: all 0.1s ease;
+    }
+    .ear-box.lit {
+      border-color: var(--blue);
+      background: rgba(78, 161, 255, 0.18);
+      box-shadow: 0 0 18px rgba(78, 161, 255, 0.3);
+    }
+    .big-prompt { font-size: 22px; font-weight: 800; margin-bottom: 6px; }
+    .sub-prompt { font-size: 13px; color: var(--muted); max-width: 520px; }
+    .countdown {
+      font-size: 46px;
+      font-weight: 900;
+      color: var(--err);
+      margin: 6px 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .transcript-box {
+      margin-top: 10px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: #151a27;
+      border: 1px dashed var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      min-width: 280px;
+      color: #dfe6f5;
+    }
+    .meter-wrap {
+      height: 12px;
+      background: #0d1018;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 8px 0 12px;
+    }
+    .meter-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--ok), var(--gold), var(--accent));
+      transition: width 0.05s linear;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    select {
+      width: 100%;
+      background: #0e111a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-size: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 8px;
+    }
+    th, td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      background: #0a0c11;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px;
+      height: 120px;
+      overflow-y: auto;
+      color: #b5bfd3;
+      white-space: pre-wrap;
+      margin-top: 10px;
+    }
+    canvas {
+      width: 100%;
+      max-width: 420px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      margin-top: 10px;
+      display: none;
+    }
+    canvas.visible { display: block; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>SONIC RESCUE // StadiaWave 官方 Web 游戏双通道音频原型 (PoC-4)</h1>
+      <div class="sub">48kHz 立体声耳机线索定位 · 按住 Assistant 喊出 "Stadia Save Me!" 语音复活 · 按 Capture 生成高光战报卡</div>
+    </div>
+    <div class="toolbar">
+      <button id="btnConnectHid" class="primary">1. 连接手柄 WebHID (0xFF00)</button>
+      <button id="btnInitAudio">2. 初始化音频与麦克风</button>
+      <button id="btnStartGame">3. 开始立体声线索关卡</button>
+      <button id="btnForceOver" class="gold">立即触发 Game Over（测语音复活）</button>
+      <button id="btnCaptureCard">模拟按 Capture 生成高光卡</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- Left: Game Arena -->
+    <section class="card">
+      <h2>
+        实战舞台（戴上手柄 3.5mm 立体声耳机）
+        <span id="gameBadge" class="badge">待开始</span>
+      </h2>
+
+      <div class="hud">
+        <div class="stat"><div class="k">生命 HP</div><div class="v" id="hudHp">3 / 3</div></div>
+        <div class="stat"><div class="k">线索得分</div><div class="v" id="hudScore">0</div></div>
+        <div class="stat"><div class="k">护盾强度</div><div class="v" id="hudShield">0%</div></div>
+        <div class="stat"><div class="k">Assistant 状态</div><div class="v" id="hudAsst">松开</div></div>
+      </div>
+
+      <div class="arena" id="arena">
+        <div class="big-prompt" id="arenaTitle">插上 Stadia 手柄耳机，准备出发</div>
+        <div class="sub-prompt" id="arenaDesc">
+          先点击右上角「1. 连接手柄 WebHID」和「2. 初始化音频与麦克风」。关卡中只有左耳或右耳会发出声呐线索，用十字键 ◀ / ▶（或键盘 ← / →）快速判定方位！
+        </div>
+
+        <div class="ear-row" id="earRow">
+          <div class="ear-box" id="earLeft">◀ 左耳通道 (Left)<br><span style="font-size:11px;color:var(--muted)">按 D-Left / ←</span></div>
+          <div class="ear-box" id="earRight">右耳通道 (Right) ▶<br><span style="font-size:11px;color:var(--muted)">按 D-Right / →</span></div>
+        </div>
+
+        <div class="countdown" id="countdownEl" style="display:none;">5.0s</div>
+        <div class="transcript-box" id="transcriptEl" style="display:none;">按住 Assistant 大喊 "Stadia Save Me!" ...</div>
+      </div>
+
+      <div style="margin-top: 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+        <div style="font-size:12px; color:var(--muted);">
+          按手柄 <strong>Capture</strong> 键可随时生成战报卡片（也可点右上角模拟按钮）
+        </div>
+        <a id="downloadCardLink" style="display:none; color:var(--gold); font-size:12px; font-weight:700;" download="stadiawave-highlight.png">⬇ 下载高光战报 PNG</a>
+      </div>
+      <canvas id="highlightCanvas" width="840" height="440"></canvas>
+    </section>
+
+    <!-- Right: Audio Device Setup & 10-Trial Benchmark -->
+    <section class="card">
+      <h2>
+        双 UAC 2.0 音频通道 &amp; 10 次语音复活压测台
+        <span id="audioBadge" class="badge">未初始化</span>
+      </h2>
+
+      <div class="row">
+        <div>
+          <label for="outSelect">输出耳机（优先 StadiaWave Headphone）</label>
+          <select id="outSelect"></select>
+        </div>
+        <div>
+          <label for="inSelect">输入麦克风（已禁用 Chrome AEC/降噪）</label>
+          <select id="inSelect"></select>
+        </div>
+      </div>
+
+      <div style="font-size:12px; color:var(--muted); display:flex; justify-content:space-between;">
+        <span>麦克风实时音量（决定复活护盾强度）</span>
+        <span id="micPeakText">当前峰值: -∞ dB</span>
+      </div>
+      <div class="meter-wrap"><div class="meter-bar" id="micBar"></div></div>
+
+      <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+        <button id="btnPingLeft">仅播左耳线索</button>
+        <button id="btnPingRight">仅播右耳线索</button>
+        <button id="btnClearStats">清空压测记录</button>
+      </div>
+
+      <div class="meta" style="display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; background:#0e111a; padding:10px; border-radius:8px; font-size:12px; margin-bottom:10px;">
+        <div>测试次数: <strong id="statTotal">0</strong></div>
+        <div>复活成功率: <strong id="statRate">-</strong></div>
+        <div>平均延迟: <strong id="statAvgMs">-</strong></div>
+      </div>
+
+      <div style="max-height:175px; overflow-y:auto;">
+        <table>
+          <thead>
+            <tr><th>#</th><th>触发方式 / 识别词</th><th>端到端耗时</th><th>喊声护盾</th><th>判定</th></tr>
+          </thead>
+          <tbody id="trialBody"></tbody>
+        </table>
+      </div>
+
+      <div class="log" id="logBox">等待连接手柄并初始化音频...\n</div>
+    </section>
+  </div>
+
+  <script>
+    const logBox = document.getElementById('logBox');
+    const gameBadge = document.getElementById('gameBadge');
+    const audioBadge = document.getElementById('audioBadge');
+    const outSelect = document.getElementById('outSelect');
+    const inSelect = document.getElementById('inSelect');
+    const arena = document.getElementById('arena');
+    const arenaTitle = document.getElementById('arenaTitle');
+    const arenaDesc = document.getElementById('arenaDesc');
+    const countdownEl = document.getElementById('countdownEl');
+    const transcriptEl = document.getElementById('transcriptEl');
+    const micBar = document.getElementById('micBar');
+    const micPeakText = document.getElementById('micPeakText');
+    const highlightCanvas = document.getElementById('highlightCanvas');
+    const downloadCardLink = document.getElementById('downloadCardLink');
+
+    let hidDevice = null;
+    let audioCtx = null;
+    let micStream = null;
+    let analyser = null;
+    let micLevelPct = 0;
+    let shoutPeakPct = 0;
+
+    let hp = 3;
+    let score = 0;
+    let shield = 0;
+    let phase = 'idle'; // idle | clue | gameover | revived
+    let expectedSide = null; // 'left' | 'right'
+    let clueTimer = null;
+    let countdownTimer = null;
+    let countdownEndMs = 0;
+
+    let lastButtons = 0;
+    let assistantHeld = false;
+    let assistantPressAtMs = 0;
+    let recognition = null;
+    let recRunning = false;
+    let lastReviveInfo = { latencyMs: 0, shieldPct: 0, phrase: 'STADIA SAVE ME!' };
+
+    const trials = [];
+
+    function log(msg) {
+      const t = new Date().toLocaleTimeString();
+      logBox.textContent = `[${t}] ${msg}\n` + logBox.textContent.slice(0, 4500);
+    }
+
+    function updateHud() {
+      document.getElementById('hudHp').textContent = `${hp} / 3`;
+      document.getElementById('hudScore').textContent = `${score}`;
+      document.getElementById('hudShield').textContent = `${shield}%`;
+      document.getElementById('hudAsst').textContent = assistantHeld ? '🎙️ 按住说话' : '松开';
+    }
+
+    async function sendRumble(left, right, durMs) {
+      if (!hidDevice || !hidDevice.opened) return;
+      const payload = new Uint8Array(63);
+      payload[0] = 0x53; payload[1] = 0x57; payload[2] = 0x41; payload[3] = 0x56;
+      payload[4] = 0x03;
+      payload[5] = left;
+      payload[6] = right;
+      payload[7] = durMs & 0xFF;
+      payload[8] = (durMs >> 8) & 0xFF;
+      try { await hidDevice.sendReport(0x20, payload); } catch (_) {}
+    }
+
+    async function connectWebHID() {
+      if (!('hid' in navigator)) {
+        log('当前浏览器不支持 WebHID，请用桌面版 Chrome / Edge。');
+        return;
+      }
+      try {
+        const devices = await navigator.hid.requestDevice({
+          filters: [
+            { vendorId: 0x054C, productId: 0x09CC, usagePage: 0xFF00 },
+            { vendorId: 0x1209, productId: 0x57A1, usagePage: 0xFF00 },
+            { vendorId: 0x1209, productId: 0x57A2, usagePage: 0xFF00 },
+          ]
+        });
+        if (!devices.length) return;
+        hidDevice = devices[0];
+        if (!hidDevice.opened) await hidDevice.open();
+        document.getElementById('btnConnectHid').textContent = 'WebHID 已连接 ✓';
+        log(`WebHID 已连接: ${hidDevice.productName}`);
+
+        hidDevice.addEventListener('inputreport', (ev) => {
+          if (ev.reportId !== 0x10 || ev.data.byteLength < 19) return;
+          const buttons = ev.data.getUint32(3, true);
+          const rising = buttons & (~lastButtons);
+          const falling = (~buttons) & lastButtons;
+          lastButtons = buttons;
+
+          if (rising & (1 << 2)) handleDirection('left');
+          if (rising & (1 << 3)) handleDirection('right');
+          if (rising & (1 << 11)) renderHighlightCard();
+
+          if (rising & (1 << 10)) onAssistantDown();
+          if (falling & (1 << 10)) onAssistantUp();
+        });
+      } catch (err) {
+        log(`WebHID 连接失败: ${err.message}`);
+      }
+    }
+
+    async function refreshDevices() {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      outSelect.innerHTML = '';
+      inSelect.innerHTML = '';
+      for (const d of devs) {
+        if (d.kind === 'audiooutput') {
+          const opt = document.createElement('option');
+          opt.value = d.deviceId;
+          opt.textContent = d.label || `输出设备 (${d.deviceId.slice(0, 8)})`;
+          if (/stadiawave/i.test(d.label)) opt.selected = true;
+          outSelect.appendChild(opt);
+        } else if (d.kind === 'audioinput') {
+          const opt = document.createElement('option');
+          opt.value = d.deviceId;
+          opt.textContent = d.label || `麦克风 (${d.deviceId.slice(0, 8)})`;
+          if (/stadiawave/i.test(d.label)) opt.selected = true;
+          inSelect.appendChild(opt);
+        }
+      }
+    }
+
+    async function initAudioAndMic() {
+      try {
+        if (!audioCtx) audioCtx = new AudioContext({ sampleRate: 48000 });
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+
+        // First call getUserMedia so device labels become visible
+        const preStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        });
+        preStream.getTracks().forEach(t => t.stop());
+        await refreshDevices();
+
+        await startMicStream(inSelect.value);
+        if (outSelect.value && typeof audioCtx.setSinkId === 'function') {
+          await audioCtx.setSinkId(outSelect.value);
+        }
+        audioBadge.textContent = '双 UAC 音频就绪';
+        audioBadge.className = 'badge ok';
+        log('音频与麦克风已初始化（已强制禁用 AEC/降噪/AGC）。');
+      } catch (err) {
+        log(`音频初始化失败: ${err.message}`);
+      }
+    }
+
+    async function startMicStream(deviceId) {
+      if (micStream) micStream.getTracks().forEach(t => t.stop());
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId: deviceId ? { exact: deviceId } : undefined,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+      });
+      const src = audioCtx.createMediaStreamSource(micStream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const tick = () => {
+        if (!micStream) return;
+        analyser.getByteTimeDomainData(data);
+        let peak = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = Math.abs(data[i] - 128) / 128;
+          if (v > peak) peak = v;
+        }
+        micLevelPct = Math.min(100, Math.round(peak * 220));
+        if (assistantHeld && micLevelPct > shoutPeakPct) {
+          shoutPeakPct = micLevelPct;
+        }
+        micBar.style.width = `${micLevelPct}%`;
+        const db = peak > 0.0005 ? (20 * Math.log10(peak)).toFixed(1) : '-∞';
+        micPeakText.textContent = `当前峰值: ${db} dB (${micLevelPct}%)`;
+        requestAnimationFrame(tick);
+      };
+      tick();
+    }
+
+    inSelect.addEventListener('change', () => initAudioAndMic());
+    outSelect.addEventListener('change', async () => {
+      if (audioCtx && typeof audioCtx.setSinkId === 'function') {
+        await audioCtx.setSinkId(outSelect.value);
+        log('已切换耳机输出设备。');
+      }
+    });
+
+    function playStereoClue(side) {
+      if (!audioCtx) audioCtx = new AudioContext();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const now = audioCtx.currentTime;
+      const panner = audioCtx.createStereoPanner();
+      panner.pan.value = side === 'left' ? -1.0 : 1.0;
+      panner.connect(audioCtx.destination);
+
+      // Two-note sonar chirp for crystal-clear L/R localization
+      [0, 0.16].forEach((offset, idx) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = side === 'left' ? 'triangle' : 'sine';
+        osc.frequency.value = side === 'left' ? (idx === 0 ? 520 : 780) : (idx === 0 ? 880 : 1180);
+        gain.gain.setValueAtTime(0.001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.24, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.14);
+        osc.connect(gain).connect(panner);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.15);
+      });
+    }
+
+    function playHeartbeat(urgent) {
+      if (!audioCtx) return;
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(urgent ? 110 : 75, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.15);
+      gain.gain.setValueAtTime(0.22, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+    }
+
+    function startStereoRound() {
+      if (phase === 'gameover') return;
+      phase = 'clue';
+      document.body.className = '';
+      arena.className = 'arena';
+      countdownEl.style.display = 'none';
+      transcriptEl.style.display = 'none';
+      gameBadge.textContent = '立体声线索战';
+      gameBadge.className = 'badge ok';
+
+      expectedSide = Math.random() < 0.5 ? 'left' : 'right';
+      arenaTitle.textContent = '🎧 闭眼听耳机！危险声呐从哪边传来？';
+      arenaDesc.textContent = '仅有单侧耳机发出声呐！在 3 秒内按下对应方向键（D-Left / D-Right）格挡。';
+      document.getElementById('earLeft').classList.remove('lit');
+      document.getElementById('earRight').classList.remove('lit');
+
+      playStereoClue(expectedSide);
+      clearTimeout(clueTimer);
+      clueTimer = setTimeout(() => {
+        if (phase === 'clue') resolveClue(null);
+      }, 3200);
+    }
+
+    function handleDirection(side) {
+      if (phase !== 'clue') return;
+      clearTimeout(clueTimer);
+      resolveClue(side);
+    }
+
+    function resolveClue(chosen) {
+      if (expectedSide === 'left') document.getElementById('earLeft').classList.add('lit');
+      if (expectedSide === 'right') document.getElementById('earRight').classList.add('lit');
+
+      if (chosen === expectedSide) {
+        score += 100;
+        arenaTitle.textContent = `✅ 精准格挡！（来自${expectedSide === 'left' ? '左耳' : '右耳'}）`;
+        arenaDesc.textContent = '准备迎接下一波声呐袭击...';
+        sendRumble(90, 90, 120);
+        updateHud();
+        setTimeout(() => { if (phase !== 'gameover') startStereoRound(); }, 1100);
+      } else {
+        hp = Math.max(0, hp - 1);
+        arenaTitle.textContent = chosen ? `💥 判断反了！声源在${expectedSide === 'left' ? '左耳' : '右耳'}` : '💥 超时未格挡！';
+        sendRumble(255, 255, 280);
+        updateHud();
+        if (hp <= 0) {
+          setTimeout(triggerGameOver, 550);
+        } else {
+          setTimeout(() => { if (phase !== 'gameover') startStereoRound(); }, 1200);
+        }
+      }
+    }
+
+    function triggerGameOver() {
+      clearTimeout(clueTimer);
+      clearInterval(countdownTimer);
+      phase = 'gameover';
+      hp = 0;
+      updateHud();
+
+      document.body.className = 'gameover';
+      arena.className = 'arena pulse';
+      gameBadge.textContent = '濒死倒计时！';
+      gameBadge.className = 'badge err';
+      arenaTitle.textContent = '💀 GAME OVER — 快按住 Assistant 大喊复活！';
+      arenaDesc.textContent = '在 5 秒内按住手柄 Assistant 键并清晰喊出："Stadia Save Me!"（声音越响护盾越厚）';
+
+      countdownEl.style.display = 'block';
+      transcriptEl.style.display = 'block';
+      transcriptEl.textContent = '等待按住 Assistant 语音施法...';
+
+      countdownEndMs = performance.now() + 5500;
+      let lastBeat = 0;
+      countdownTimer = setInterval(() => {
+        if (phase !== 'gameover') {
+          clearInterval(countdownTimer);
+          return;
+        }
+        const rem = Math.max(0, countdownEndMs - performance.now());
+        countdownEl.textContent = `${(rem / 1000).toFixed(1)}s`;
+        if (performance.now() - lastBeat > 650) {
+          lastBeat = performance.now();
+          playHeartbeat(rem < 2200);
+          sendRumble(160, 160, 80);
+        }
+        if (rem <= 0) {
+          clearInterval(countdownTimer);
+          recordTrial('超时未复活', null, 0, false);
+          arenaTitle.textContent = '☠️ 救援超时！点击「立即触发 Game Over」可再次连测';
+          countdownEl.textContent = '0.0s';
+        }
+      }, 60);
+    }
+
+    function ensureRecognition() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        log('当前浏览器不支持 SpeechRecognition，请用 Chrome 桌面版测试。');
+        return null;
+      }
+      if (!recognition) {
+        recognition = new SR();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = 'en-US';
+
+        recognition.onstart = () => { recRunning = true; };
+        recognition.onend = () => { recRunning = false; };
+        recognition.onerror = (ev) => {
+          recRunning = false;
+          if (ev.error !== 'aborted' && ev.error !== 'no-speech') {
+            log(`语音识别提示: ${ev.error}`);
+          }
+        };
+        recognition.onresult = (ev) => {
+          let combined = '';
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            combined += ev.results[i][0].transcript + ' ';
+          }
+          const clean = combined.trim();
+          transcriptEl.textContent = `🎙️ 听到: "${clean}"`;
+          if (phase === 'gameover' && assistantHeld && isRevivePhrase(clean)) {
+            const latency = Math.round(performance.now() - assistantPressAtMs);
+            triggerVoiceRevive(clean, latency);
+          }
+        };
+      }
+      return recognition;
+    }
+
+    function isRevivePhrase(text) {
+      const t = text.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5 ]/g, ' ');
+      return (
+        t.includes('save me') ||
+        t.includes('stadia') ||
+        t.includes('save') ||
+        t.includes('救救我') ||
+        t.includes('复活')
+      );
+    }
+
+    function onAssistantDown() {
+      if (assistantHeld) return;
+      assistantHeld = true;
+      assistantPressAtMs = performance.now();
+      shoutPeakPct = micLevelPct;
+      updateHud();
+
+      if (phase === 'gameover') {
+        transcriptEl.textContent = '🎙️ 正在聆听... 请大喊 "Stadia Save Me!"';
+      }
+      const sr = ensureRecognition();
+      if (sr && !recRunning) {
+        try { sr.start(); } catch (_) {}
+      }
+    }
+
+    function onAssistantUp() {
+      if (!assistantHeld) return;
+      assistantHeld = false;
+      updateHud();
+      if (recognition && recRunning) {
+        try { recognition.stop(); } catch (_) {}
+      }
+    }
+
+    function triggerVoiceRevive(phrase, latencyMs) {
+      clearInterval(countdownTimer);
+      phase = 'revived';
+      hp = 3;
+      shield = Math.max(25, Math.min(100, shoutPeakPct));
+      score += 500;
+      lastReviveInfo = { latencyMs, shieldPct: shield, phrase: phrase.toUpperCase() };
+      updateHud();
+
+      document.body.className = 'revived';
+      arena.className = 'arena revive-glow';
+      gameBadge.textContent = '语音复活成功！';
+      gameBadge.className = 'badge warn';
+      countdownEl.style.display = 'none';
+      arenaTitle.textContent = `⚡ STADIA SAVE ME! 满血复活 + ${shield}% 护盾`;
+      arenaDesc.textContent = `端到端触发耗时 ${latencyMs} ms（识别词: "${phrase}"）。按 Capture 键立即生成战报卡片！`;
+
+      sendRumble(255, 255, 420);
+      playStereoClue('left');
+      setTimeout(() => playStereoClue('right'), 180);
+      recordTrial(phrase, latencyMs, shield, true);
+      renderHighlightCard();
+      log(`⚡ 语音复活成功！耗时=${latencyMs}ms，音量护盾=${shield}%，识别="${phrase}"`);
+    }
+
+    function recordTrial(phrase, latencyMs, shieldPct, ok) {
+      trials.unshift({
+        idx: trials.length + 1,
+        phrase,
+        latencyMs,
+        shieldPct,
+        ok
+      });
+      const tbody = document.getElementById('trialBody');
+      tbody.innerHTML = trials.slice(0, 12).map(t => `
+        <tr>
+          <td>#${t.idx}</td>
+          <td>${t.phrase}</td>
+          <td>${t.latencyMs !== null ? `${t.latencyMs} ms` : '-'}</td>
+          <td>${t.shieldPct}%</td>
+          <td style="color:${t.ok ? 'var(--ok)' : 'var(--err)'};font-weight:700">${t.ok ? 'PASS' : 'MISS'}</td>
+        </tr>
+      `).join('');
+
+      const total = trials.length;
+      const passed = trials.filter(t => t.ok);
+      document.getElementById('statTotal').textContent = `${total}`;
+      document.getElementById('statRate').textContent = `${Math.round((passed.length / total) * 100)}%`;
+      if (passed.length) {
+        const avg = Math.round(passed.reduce((s, x) => s + x.latencyMs, 0) / passed.length);
+        document.getElementById('statAvgMs').textContent = `${avg} ms`;
+      }
+    }
+
+    function renderHighlightCard() {
+      const ctx = highlightCanvas.getContext('2d');
+      highlightCanvas.classList.add('visible');
+      const w = highlightCanvas.width;
+      const h = highlightCanvas.height;
+
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#14192b');
+      grad.addColorStop(1, '#2d121d');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = '#ff4e26';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(18, 18, w - 36, h - 36);
+
+      ctx.fillStyle = '#ff4e26';
+      ctx.font = 'bold 24px -apple-system, sans-serif';
+      ctx.fillText('BUILDERCLUB.IO // STADIAWAVE OFFICIAL HIGHLIGHT', 48, 72);
+
+      ctx.fillStyle = '#f5b942';
+      ctx.font = '900 54px -apple-system, sans-serif';
+      ctx.fillText('STADIA SAVE ME!', 48, 152);
+
+      ctx.fillStyle = '#eef1f7';
+      ctx.font = '600 26px ui-monospace, monospace';
+      ctx.fillText(`VOICE LATENCY : ${lastReviveInfo.latencyMs} ms`, 48, 224);
+      ctx.fillText(`SHOUT SHIELD  : ${lastReviveInfo.shieldPct}%`, 48, 268);
+      ctx.fillText(`STEREO SCORE  : ${score}`, 48, 312);
+
+      ctx.fillStyle = '#8b95ab';
+      ctx.font = '20px -apple-system, sans-serif';
+      ctx.fillText(`Triggered via Stadia Controller Assistant + Capture · ${new Date().toLocaleString()}`, 48, 386);
+
+      downloadCardLink.href = highlightCanvas.toDataURL('image/png');
+      downloadCardLink.style.display = 'inline-block';
+      log('📸 已捕获 Capture 高光战报卡片！');
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft') handleDirection('left');
+      if (e.key === 'ArrowRight') handleDirection('right');
+    });
+
+    document.getElementById('btnConnectHid').addEventListener('click', connectWebHID);
+    document.getElementById('btnInitAudio').addEventListener('click', initAudioAndMic);
+    document.getElementById('btnStartGame').addEventListener('click', () => {
+      hp = 3; score = 0; shield = 0; updateHud(); startStereoRound();
+    });
+    document.getElementById('btnForceOver').addEventListener('click', triggerGameOver);
+    document.getElementById('btnCaptureCard').addEventListener('click', renderHighlightCard);
+    document.getElementById('btnPingLeft').addEventListener('click', () => playStereoClue('left'));
+    document.getElementById('btnPingRight').addEventListener('click', () => playStereoClue('right'));
+    document.getElementById('btnClearStats').addEventListener('click', () => {
+      trials.length = 0;
+      document.getElementById('trialBody').innerHTML = '';
+      document.getElementById('statTotal').textContent = '0';
+      document.getElementById('statRate').textContent = '-';
+      document.getElementById('statAvgMs').textContent = '-';
+    });
+
+    updateHud();
+  </script>
+</body>
+</html>
