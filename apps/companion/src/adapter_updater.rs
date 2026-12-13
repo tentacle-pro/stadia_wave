@@ -235,6 +235,16 @@ fn parse_hex_offset(raw: &str) -> Result<u32> {
     }
 }
 
+pub fn reset_if_finished(shared: &Arc<Mutex<AdapterUpdateState>>) {
+    let mut s = shared.lock().unwrap();
+    if matches!(s.stage, FlashStage::Done | FlashStage::Failed(_)) {
+        s.stage = FlashStage::Idle;
+        s.progress = 0.0;
+        s.status_text.clear();
+        s.logs.clear();
+    }
+}
+
 pub fn spawn_periodic_checker(shared: Arc<Mutex<AdapterUpdateState>>) {
     std::thread::Builder::new()
         .name("adapter-fw-check".into())

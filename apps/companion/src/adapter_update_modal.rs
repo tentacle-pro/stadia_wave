@@ -19,6 +19,10 @@ pub(crate) fn modal(
     when(
         move || open.get(),
         move || {
+            let shared_cancel = fw_update_shared.clone();
+            let shared_close_x = fw_update_shared.clone();
+            let shared_close_done = fw_update_shared.clone();
+            let shared_close_idle = fw_update_shared.clone();
             let shared_check = fw_update_shared.clone();
             let shared_flash = fw_update_shared.clone();
             let cmd_flash = cmd_tx.clone();
@@ -26,6 +30,7 @@ pub(crate) fn modal(
             dialog()
                 .on_cancel(move || {
                     if !fw_update.get().stage.is_busy() {
+                        adapter_updater::reset_if_finished(&shared_cancel);
                         open.set(false);
                     }
                 })
@@ -59,7 +64,12 @@ pub(crate) fn modal(
                                         .child(
                                             button()
                                                 .disabled(move || fw_update.get().stage.is_busy())
-                                                .on_press(move || open.set(false))
+                                                .on_press(move || {
+                                                    adapter_updater::reset_if_finished(
+                                                        &shared_close_x,
+                                                    );
+                                                    open.set(false);
+                                                })
                                                 .child(
                                                     text("✕")
                                                         .text_size(px(13.0))
@@ -281,13 +291,17 @@ pub(crate) fn modal(
                                     let is_failed = matches!(st.stage, FlashStage::Failed(_));
 
                                     if is_done {
+                                        let s_done = shared_close_done.clone();
                                         return view()
                                             .flex_row()
                                             .items_center()
                                             .justify_end()
                                             .child(
                                                 button()
-                                                    .on_press(move || open.set(false))
+                                                    .on_press(move || {
+                                                        adapter_updater::reset_if_finished(&s_done);
+                                                        open.set(false);
+                                                    })
                                                     .child(
                                                         view()
                                                             .px_4()
@@ -307,6 +321,7 @@ pub(crate) fn modal(
 
                                     let s_chk = shared_check.clone();
                                     let s_fl = shared_flash.clone();
+                                    let s_idle = shared_close_idle.clone();
                                     let tx_fl = cmd_flash.clone();
 
                                     view()
@@ -341,7 +356,12 @@ pub(crate) fn modal(
                                                 .child(
                                                     button()
                                                         .disabled(move || is_busy)
-                                                        .on_press(move || open.set(false))
+                                                        .on_press(move || {
+                                                            adapter_updater::reset_if_finished(
+                                                                &s_idle,
+                                                            );
+                                                            open.set(false);
+                                                        })
                                                         .child(
                                                             control().child(
                                                                 text(i18n::tr(locale, "common.close"))

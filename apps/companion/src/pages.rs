@@ -950,6 +950,7 @@ pub fn overview(
                             move || {
                                 let m = model.get();
                                 let st = fw_update.get();
+                                let has_fw_ver = m.firmware_version.is_some();
                                 let cur_label = m
                                     .firmware_version
                                     .as_deref()
@@ -957,11 +958,7 @@ pub fn overview(
                                     .unwrap_or_else(|| "—".into());
                                 let has_update =
                                     st.is_update_available(m.firmware_version.as_deref());
-                                let latest_ver = st
-                                    .latest
-                                    .as_ref()
-                                    .map(|r| format!("v{}", r.version))
-                                    .unwrap_or_default();
+                                let needs_action = !has_fw_ver || has_update;
                                 let shared_click = fw_shared_btn.clone();
 
                                 view()
@@ -976,6 +973,9 @@ pub fn overview(
                                     .child(
                                         button()
                                             .on_press(move || {
+                                                crate::adapter_updater::reset_if_finished(
+                                                    &shared_click,
+                                                );
                                                 if fw_update.get().latest.is_none() {
                                                     crate::adapter_updater::trigger_check_now(
                                                         shared_click.clone(),
@@ -984,8 +984,14 @@ pub fn overview(
                                                 adapter_update_open.set(true);
                                             })
                                             .child(
-                                                text(if has_update {
-                                                    i18n::tfr(locale, "overview.fw_update_found", &[("ver", &latest_ver)])
+                                                text(if !has_fw_ver {
+                                                    if st.checking {
+                                                        i18n::tr(locale, "overview.fw_checking")
+                                                    } else {
+                                                        i18n::tr(locale, "overview.fw_flash_btn")
+                                                    }
+                                                } else if has_update {
+                                                    i18n::tr(locale, "overview.fw_update_found")
                                                 } else if st.checking {
                                                     i18n::tr(locale, "overview.fw_checking")
                                                 } else if st.latest.is_some() {
@@ -994,12 +1000,12 @@ pub fn overview(
                                                     i18n::tr(locale, "overview.fw_check_btn")
                                                 })
                                                 .text_size(px(11.5))
-                                                .font_weight(if has_update {
+                                                .font_weight(if needs_action && !st.checking {
                                                     FontWeight::MEDIUM
                                                 } else {
                                                     FontWeight::NORMAL
                                                 })
-                                                .text_color(rgb(if has_update {
+                                                .text_color(rgb(if needs_action && !st.checking {
                                                     0xc2410c
                                                 } else {
                                                     MINT
