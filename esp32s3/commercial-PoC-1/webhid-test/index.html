@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StadiaWave Commercial PoC-1 — Always-On WebHID + Gamepad API</title>
+  <style>
+    :root {
+      --bg: #0e1015;
+      --panel: #161a23;
+      --border: #262c3a;
+      --text: #eef1f7;
+      --muted: #8b95a7;
+      --accent: #ff5b2e;
+      --ok: #2ecc71;
+      --warn: #f1c40f;
+      --blue: #4ea1ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 0.2px; }
+    .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    button {
+      background: #232938;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { background: #2d3548; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover { filter: brightness(1.08); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #232938;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .badge.ok { background: rgba(46, 204, 113, 0.16); color: var(--ok); }
+    .badge.warn { background: rgba(241, 196, 15, 0.16); color: var(--warn); }
+    .hero-keys {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .hero-key {
+      text-align: center;
+      padding: 14px 8px;
+      border-radius: 10px;
+      background: #10131a;
+      border: 1px solid var(--border);
+      transition: all 0.08s ease;
+    }
+    .hero-key.active {
+      background: rgba(255, 91, 46, 0.22);
+      border-color: var(--accent);
+      box-shadow: 0 0 18px rgba(255, 91, 46, 0.35);
+      transform: translateY(-1px);
+    }
+    .hero-key .label { font-size: 13px; font-weight: 700; }
+    .hero-key .bit { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .keys-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .pill {
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: #10131a;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.on {
+      background: rgba(78, 161, 255, 0.2);
+      border-color: var(--blue);
+      color: #fff;
+    }
+    .meta {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      background: #10131a;
+      padding: 10px 12px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+    }
+    .meta strong { color: var(--text); }
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      background: #0b0d12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      height: 120px;
+      overflow-y: auto;
+      color: #b4bfd1;
+      white-space: pre-wrap;
+    }
+    .meter-wrap {
+      height: 10px;
+      background: #10131a;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .meter-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--ok), var(--warn), var(--accent));
+      transition: width 0.05s linear;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>StadiaWave Commercial PoC-1 验证台</h1>
+      <div class="subtitle">Mode 1 单手柄常驻 Vendor HID (0xFF00 / EP 0x84) · Gamepad API + WebHID + 双 UAC 2.0 并发验收</div>
+    </div>
+    <div class="actions">
+      <button id="btnConnect" class="primary">1. 连接 WebHID (0xFF00)</button>
+      <button id="btnRumbleSoft" disabled>轻震 200ms</button>
+      <button id="btnRumbleStrong" disabled>强震 400ms</button>
+      <button id="btnStereo">开启立体声左右耳测试音</button>
+      <button id="btnMic">开启麦克风电平监测</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- WebHID Panel -->
+    <section class="card">
+      <h2>
+        WebHID 常驻通道 (Usage Page 0xFF00)
+        <span id="hidBadge" class="badge">未连接</span>
+      </h2>
+
+      <div class="hero-keys">
+        <div class="hero-key" id="keyAssistant">
+          <div class="label">Assistant</div>
+          <div class="bit">bit 10 · PTT 语音键</div>
+        </div>
+        <div class="hero-key" id="keyCapture">
+          <div class="label">Capture</div>
+          <div class="bit">bit 11 · 截屏/高光键</div>
+        </div>
+        <div class="hero-key" id="keyStadia">
+          <div class="label">Stadia</div>
+          <div class="bit">bit 16 · Home 键</div>
+        </div>
+      </div>
+
+      <div class="keys-grid" id="webhidButtons"></div>
+
+      <div class="meta">
+        <div>上报频率: <strong id="hidHz">0 Hz</strong></div>
+        <div>底层模式: <strong id="hidMode">-</strong></div>
+        <div>手柄电量: <strong id="hidBatt">-</strong></div>
+        <div>音频状态: <strong id="hidAudio">-</strong></div>
+        <div>左摇杆 (LX/LY): <strong id="hidLStick">0 / 0</strong></div>
+        <div>右摇杆 (RX/RY): <strong id="hidRStick">0 / 0</strong></div>
+        <div>L2 / R2: <strong id="hidTriggers">0 / 0</strong></div>
+        <div>Flags / Seq: <strong id="hidFlags">-</strong></div>
+      </div>
+
+      <div class="log" id="logBox">等待点击「连接 WebHID (0xFF00)」...\n</div>
+    </section>
+
+    <!-- Gamepad API + Audio Panel -->
+    <section class="card">
+      <h2>
+        标准 Gamepad API（并发对照）
+        <span id="gpBadge" class="badge">请按任意手柄键激活</span>
+      </h2>
+
+      <div class="meta">
+        <div>设备名称: <strong id="gpId">-</strong></div>
+        <div>映射标准: <strong id="gpMapping">-</strong></div>
+        <div>摇杆 Axes: <strong id="gpAxes">-</strong></div>
+        <div>已按下按键: <strong id="gpPressed">无</strong></div>
+      </div>
+
+      <h2 style="margin-top: 16px;">
+        双 UAC 2.0 音频并发无爆音监测
+        <span id="audioBadge" class="badge">待开启</span>
+      </h2>
+      <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px;">
+        将系统输出设为 <strong>StadiaWave Headphone</strong>、输入设为 <strong>StadiaWave Mic</strong>，点击上方按钮开启左右耳交替测试音与麦克风电平表，同时狂按手柄与触发震动，确认无爆音、无断流。
+      </div>
+      <div class="meta" style="grid-template-columns: 1fr;">
+        <div>当前音频状态: <strong id="stereoStatus">测试音未开启</strong></div>
+        <div>
+          麦克风实时电平（按住 Assistant 说话应明显跳动）:
+          <div class="meter-wrap"><div class="meter-bar" id="micBar"></div></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const BUTTON_BITS = [
+      [0, 'D-Up'], [1, 'D-Down'], [2, 'D-Left'], [3, 'D-Right'],
+      [4, 'Menu'], [5, 'Options'], [6, 'L3'], [7, 'R3'],
+      [8, 'L1'], [9, 'R1'], [10, 'Assistant'], [11, 'Capture'],
+      [12, 'A'], [13, 'B'], [14, 'X'], [15, 'Y'], [16, 'Stadia']
+    ];
+
+    const hidBadge = document.getElementById('hidBadge');
+    const gpBadge = document.getElementById('gpBadge');
+    const audioBadge = document.getElementById('audioBadge');
+    const logBox = document.getElementById('logBox');
+    const btnConnect = document.getElementById('btnConnect');
+    const btnRumbleSoft = document.getElementById('btnRumbleSoft');
+    const btnRumbleStrong = document.getElementById('btnRumbleStrong');
+    const btnStereo = document.getElementById('btnStereo');
+    const btnMic = document.getElementById('btnMic');
+
+    const webhidButtonsEl = document.getElementById('webhidButtons');
+    const pillMap = new Map();
+    for (const [bit, name] of BUTTON_BITS) {
+      const el = document.createElement('span');
+      el.className = 'pill';
+      el.textContent = name;
+      webhidButtonsEl.appendChild(el);
+      pillMap.set(bit, el);
+    }
+
+    function log(msg) {
+      const t = new Date().toLocaleTimeString();
+      logBox.textContent = `[${t}] ${msg}\n` + logBox.textContent.slice(0, 4000);
+    }
+
+    let hidDevice = null;
+    let pktCount = 0;
+    let lastAssistant = false;
+    let lastCapture = false;
+
+    setInterval(() => {
+      document.getElementById('hidHz').textContent = `${pktCount} Hz`;
+      pktCount = 0;
+    }, 1000);
+
+    async function connectWebHID() {
+      if (!('hid' in navigator)) {
+        log('当前浏览器不支持 WebHID，请使用 Chrome / Edge 桌面版。');
+        return;
+      }
+      try {
+        const devices = await navigator.hid.requestDevice({
+          filters: [
+            { vendorId: 0x054C, productId: 0x09CC, usagePage: 0xFF00 }, // DS4 Mode + Always-on 0xFF00
+            { vendorId: 0x1209, productId: 0x57A1, usagePage: 0xFF00 }, // XInput Mode + Always-on 0xFF00
+            { vendorId: 0x1209, productId: 0x57A2, usagePage: 0xFF00 }, // Remote Mode 0xFF00
+          ]
+        });
+        if (!devices.length) {
+          log('未选择设备。');
+          return;
+        }
+        hidDevice = devices[0];
+        if (!hidDevice.opened) {
+          await hidDevice.open();
+        }
+        hidBadge.textContent = `已连接 (${hidDevice.vendorId.toString(16)}:${hidDevice.productId.toString(16)})`;
+        hidBadge.className = 'badge ok';
+        btnRumbleSoft.disabled = false;
+        btnRumbleStrong.disabled = false;
+        log(`WebHID 已打开: ${hidDevice.productName} (VID=0x${hidDevice.vendorId.toString(16)}, PID=0x${hidDevice.productId.toString(16)})`);
+
+        hidDevice.addEventListener('inputreport', (ev) => {
+          if (ev.reportId !== 0x10 || ev.data.byteLength < 19) return;
+          pktCount++;
+          const dv = ev.data;
+          const protoVer = dv.getUint8(0);
+          const seq = dv.getUint8(1);
+          const flags = dv.getUint8(2);
+          const buttons = dv.getUint32(3, true);
+          const lx = dv.getInt16(7, true);
+          const ly = dv.getInt16(9, true);
+          const rx = dv.getInt16(11, true);
+          const ry = dv.getInt16(13, true);
+          const l2 = dv.getUint8(15);
+          const r2 = dv.getUint8(16);
+          const batt = dv.getUint8(17);
+          const mode = dv.getUint8(18);
+
+          const isAssistant = (buttons & (1 << 10)) !== 0;
+          const isCapture = (buttons & (1 << 11)) !== 0;
+          const isStadia = (buttons & (1 << 16)) !== 0;
+
+          document.getElementById('keyAssistant').classList.toggle('active', isAssistant);
+          document.getElementById('keyCapture').classList.toggle('active', isCapture);
+          document.getElementById('keyStadia').classList.toggle('active', isStadia);
+
+          if (isAssistant && !lastAssistant) log('🎙️ Assistant 按下！');
+          if (!isAssistant && lastAssistant) log('🎙️ Assistant 松开');
+          if (isCapture && !lastCapture) log('📸 Capture 按下！');
+          lastAssistant = isAssistant;
+          lastCapture = isCapture;
+
+          for (const [bit, el] of pillMap.entries()) {
+            el.classList.toggle('on', (buttons & (1 << bit)) !== 0);
+          }
+
+          document.getElementById('hidMode').textContent = mode === 1 ? 'XInput + 0xFF00' : 'DS4 + 0xFF00';
+          document.getElementById('hidBatt').textContent = batt === 0xFF ? '未知' : `${batt}%`;
+          const hs = (flags & 0x02) ? '耳机已插' : '未插耳机';
+          const mic = (flags & 0x04) ? '麦开(PTT)' : '麦静音';
+          document.getElementById('hidAudio').textContent = `${hs} / ${mic}`;
+          document.getElementById('hidLStick').textContent = `${lx} / ${ly}`;
+          document.getElementById('hidRStick').textContent = `${rx} / ${ry}`;
+          document.getElementById('hidTriggers').textContent = `${l2} / ${r2}`;
+          document.getElementById('hidFlags').textContent = `v${protoVer} · 0x${flags.toString(16)} · #${seq}`;
+        });
+      } catch (err) {
+        log(`连接失败: ${err.message}`);
+      }
+    }
+
+    async function sendRumble(left, right, durMs) {
+      if (!hidDevice || !hidDevice.opened) return;
+      const payload = new Uint8Array(63);
+      payload[0] = 0x53; // 'S'
+      payload[1] = 0x57; // 'W'
+      payload[2] = 0x41; // 'A'
+      payload[3] = 0x56; // 'V'
+      payload[4] = 0x03; // SWAV_CMD_RUMBLE
+      payload[5] = left;
+      payload[6] = right;
+      payload[7] = durMs & 0xFF;
+      payload[8] = (durMs >> 8) & 0xFF;
+      try {
+        await hidDevice.sendReport(0x20, payload);
+        log(`下发震动: L=${left}, R=${right}, ${durMs}ms`);
+      } catch (err) {
+        log(`震动下发失败: ${err.message}`);
+      }
+    }
+
+    btnConnect.addEventListener('click', connectWebHID);
+    btnRumbleSoft.addEventListener('click', () => sendRumble(120, 120, 200));
+    btnRumbleStrong.addEventListener('click', () => sendRumble(255, 255, 400));
+
+    // Standard Gamepad API polling
+    function pollGamepad() {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const gp = Array.from(pads).find(Boolean);
+      if (gp) {
+        gpBadge.textContent = '已就绪 (Gamepad API)';
+        gpBadge.className = 'badge ok';
+        document.getElementById('gpId').textContent = gp.id;
+        document.getElementById('gpMapping').textContent = gp.mapping || 'raw';
+        document.getElementById('gpAxes').textContent = gp.axes.map(v => v.toFixed(2)).join(', ');
+        const pressed = [];
+        gp.buttons.forEach((b, i) => { if (b.pressed) pressed.push(`B${i}`); });
+        document.getElementById('gpPressed').textContent = pressed.length ? pressed.join(' ') : '无';
+      }
+      requestAnimationFrame(pollGamepad);
+    }
+    requestAnimationFrame(pollGamepad);
+
+    // Stereo Panning Test Tone
+    let audioCtx = null;
+    let osc = null;
+    let panTimer = null;
+    let panSide = -1;
+
+    btnStereo.addEventListener('click', () => {
+      if (osc) {
+        clearInterval(panTimer);
+        osc.stop();
+        osc.disconnect();
+        osc = null;
+        btnStereo.textContent = '开启立体声左右耳测试音';
+        document.getElementById('stereoStatus').textContent = '测试音已停止';
+        return;
+      }
+      audioCtx = audioCtx || new AudioContext();
+      osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      const panner = audioCtx.createStereoPanner();
+      osc.type = 'sine';
+      osc.frequency.value = 440;
+      gain.gain.value = 0.12;
+      osc.connect(gain).connect(panner).connect(audioCtx.destination);
+      osc.start();
+
+      const flip = () => {
+        panSide = -panSide;
+        panner.pan.value = panSide;
+        osc.frequency.value = panSide < 0 ? 440 : 660;
+        document.getElementById('stereoStatus').textContent =
+          panSide < 0 ? '🔊 左耳 (440 Hz) — 请确认只有左耳响' : '🔊 右耳 (660 Hz) — 请确认只有右耳响';
+      };
+      flip();
+      panTimer = setInterval(flip, 1200);
+      btnStereo.textContent = '停止立体声测试音';
+      audioBadge.textContent = '音频测试运行中';
+      audioBadge.className = 'badge ok';
+    });
+
+    // Mic Level Meter
+    let micStream = null;
+    btnMic.addEventListener('click', async () => {
+      if (micStream) {
+        micStream.getTracks().forEach(t => t.stop());
+        micStream = null;
+        btnMic.textContent = '开启麦克风电平监测';
+        document.getElementById('micBar').style.width = '0%';
+        return;
+      }
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false
+          }
+        });
+        const ctx = new AudioContext();
+        const src = ctx.createMediaStreamSource(micStream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        btnMic.textContent = '停止麦克风监测';
+        audioBadge.textContent = '音频测试运行中';
+        audioBadge.className = 'badge ok';
+
+        const tick = () => {
+          if (!micStream) return;
+          analyser.getByteTimeDomainData(data);
+          let peak = 0;
+          for (let i = 0; i < data.length; i++) {
+            const v = Math.abs(data[i] - 128) / 128;
+            if (v > peak) peak = v;
+          }
+          document.getElementById('micBar').style.width = `${Math.min(100, Math.round(peak * 220))}%`;
+          requestAnimationFrame(tick);
+        };
+        tick();
+      } catch (err) {
+        log(`麦克风权限失败: ${err.message}`);
+      }
+    });
+  </script>
+</body>
+</html>

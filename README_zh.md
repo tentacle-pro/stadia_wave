@@ -6,7 +6,7 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-PolyForm--Noncommercial--1.0.0-blue.svg)](LICENSE)
 [![Firmware](https://img.shields.io/badge/ESP32--S3-ESP--IDF%20v6.1.1-E7352C.svg)](esp32s3/stage-1_firmware/README.md)
 [![Desktop](https://img.shields.io/badge/Companion-Rust%201.97%20%7C%20NSH%200.6-orange.svg)](docs/stage-2/plan.md)
 [![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2010%2F11%20%7C%20Linux-lightgrey.svg)](#三态全景架构)
