@@ -65,31 +65,60 @@
 - **作用域**：产线烧录工具（扩展 `commercial-PoC-2/tools/provision_efuse.py`）+ `builderclub.io` Auth/Attestation API（独立服务仓库）
 - **依赖**：Workstream A 生产固件二进制产出
 
-#### 3.B.1 三把核心密钥物理隔离规范（严禁混用）
+#### 3.B.1 四把核心密钥物理隔离规范（严禁混用）
 
-| 密钥 | 算法类型 | 存放位置 | 核心职责 | 安全红线 |
-| :--- | :---: | :--- | :--- | :--- |
-| **`builderclub-root.secret`** | Ed25519（非对称） | **离线冷备份**（加密 U 盘 / 个人密码库） | 仅用于签发 NSH Release Key 证书（`nsh certify`）和插件吊销列表（`nsh revoke`） | **绝不上产线电脑、绝不上后端服务器**；App 端仅内置其公钥 `builderclub-root.pub` |
-| **`K_master`** | 32B 对称主密钥（HMAC-KDF） | **产线烧录机环境变量** + **`builderclub.io` 后端 Secrets** | 确定性派生一机一密：$K_{\text{device}} = \text{HMAC-SHA256}(K_{\text{master}},\ \text{"stadiawave-v1:"} \parallel \text{chip\_mac})$ | **绝不进客户端 App**；产线可完全离线烧录 `BLOCK_KEY0`，后端零硬件密钥库实时重算验签 |
-| **`entitlement-issuer.secret`** | Ed25519（非对称） | **`builderclub.io` 后端 Secrets** | 为通过硬件验签或已购插件的用户签发离线 `Entitlement Token` | 严禁泄露；App 端仅内置其公钥 `entitlement-issuer.pub` 用于断网离线验签 |
+统一存放在本机 `~/.config/stadiawave/`（目录 `chmod 700`，私钥 `chmod 600`，**严禁提交进任何 Git 仓库**）：
 
-> **工程兼容备忘**：对于 PoC-2 期间已用纯随机 `K_device` 烧录的测试样机（如 `001 号 · 84:c7:bb:57:c1:74`），后端可保留一张可选的遗留白名单映射作为兜底；量产批次一律走 `K_master` 派生。
+| # | 文件路径 / 名称 | 算法类型 | 存放位置 | 核心职责 | 安全红线 |
+| :-: | :--- | :---: | :--- | :--- | :--- |
+| 1 | **`~/.config/stadiawave/update.secret`** *(已有)* | Ed25519（非对称） | 本机发版环境 / CI Secrets | 签名 NSH 桌面端 App 自动更新包（`latest.json` / `.nshpkg`） | 仅用于 App 发版升级 |
+| 2 | **`~/.config/stadiawave/builderclub-root.secret`** | Ed25519（非对称） | **离线冷备份**（加密 U 盘 / 个人密码库） | 仅用于签发 NSH Release Key 证书（`nsh certify`）和插件吊销列表（`nsh revoke`） | **绝不上产线电脑、绝不上后端服务器**；App 端仅内置其公钥 `builderclub-root.pub` |
+| 3 | **`~/.config/stadiawave/hw-master.secret`（`K_master`）** | 32B 对称主密钥（HMAC-KDF） | **创始人离线冷备** + **`builderclub.io` 后端 Secrets** | 用于按批次派生代工厂子密钥 `K_batch`，以及在后端两级实时重算 `K_device` 验签 | **绝不直接交给代工厂、绝不进客户端 App**；后端零硬件密钥库 |
+| 4 | **`~/.config/stadiawave/entitlement-issuer.secret`** | Ed25519（非对称） | **`builderclub.io` 后端 Secrets** | 为通过硬件验签或已购插件的用户签发离线 `Entitlement Token` | 严禁泄露；App 端仅内置其公钥 `entitlement-issuer.pub` 用于断网离线验签 |
 
-#### 3.B.2 权益动态刷新与离线缓存机制（Stale-While-Revalidate）
+**本机标准生成命令参考**：
+
+```bash
+mkdir -p ~/.config/stadiawave && chmod 700 ~/.config/stadiawave
+nsh keygen ~/.config/stadiawave/builderclub-root
+openssl rand -hex 32 > ~/.config/stadiawave/hw-master.secret
+nsh keygen ~/.config/stadiawave/entitlement-issuer
+chmod 600 ~/.config/stadiawave/*.secret
+```
+
+> **工程兼容备忘**：对于 PoC-2 期间已用纯随机 `K_device` 烧录的测试样机（`001 号 · MAC 84:c7:bb:57:c1:74`），后端需在验签链路中保留一条「创始测试机兜底白名单」记录，赋予其正式正版硬件权益。
+
+#### 3.B.2 代工厂量产防内鬼架构：两级派生（`K_master` → `K_batch` → `K_device`）与配额吊销
+
+为避免将来大批量委托芯片原厂 / 代工厂执行一体化烧录时泄露 `K_master`，采用**两级派生 + 批次配额封顶**机制：
+
+1. **按单派发批次子密钥 `K_batch`**：每下一笔代工订单（例如 A 厂批次 `batch_id = "FA2604"`，下单 `1,000` 台），创始人在本地用 `K_master` 算出该批次专属密钥，**仅将 `(K_batch, "FA2604")` 交给该厂烧录工装**：
+   $$K_{\text{batch}} = \text{HMAC-SHA256}(K_{\text{master}},\ \text{"stadiawave-batch-v1:"} \parallel \text{batch\_id})$$
+2. **代工厂离线烧录芯片**：
+   - 工装用 `K_batch` 派生一机一密并烧入硬件读保护槽位 `BLOCK_KEY0 (HMAC_UP)`：
+     $$K_{\text{device}} = \text{HMAC-SHA256}(K_{\text{batch}},\ \text{"stadiawave-dev-v1:"} \parallel \text{chip\_mac})$$
+   - 同时将 8 字节明文 `batch_id`（如 `"FA2604\0\0"`）写入 ESP32-S3 空闲的 **`eFuse BLOCK_USR_DATA`**（一次写入、重刷固件不丢失）。
+3. **后端验签、防偷产与一键吊销**：
+   - 芯片验签响应携带 `(chip_mac, batch_id, device_hmac)`（若 `batch_id` 为空，则按直接 `K_master` 派生或 `001 号` 兜底白名单处理）；
+   - **配额封顶抓偷产**：后端台账记录 `FA2604` 配额为 `1000`。一旦该批次激活的不同 `chip_mac` 超过 `1000`，第 `1001` 台自动拦截并触发偷产告警；
+   - **精准冻结黑货**：若发现某批次密钥泄露或工厂违规私产，后端一键冻结该 `batch_id` 的**新设备激活**（已售出的合法激活用户继续走 90 天滚动刷新不受影响，所有未登记黑货彻底作废），而 `K_master` 与其他工厂批次毫发无损。
+
+#### 3.B.3 权益动态刷新与离线缓存机制（Stale-While-Revalidate）
 
 1. **插上瞬间 0ms 离线放行**：Companion 检测到适配器插入（读出 `chip_mac`）→ 立即使用内置 `entitlement-issuer.pub` 校验本地缓存的 `Entitlement Token`（包含 `mac`、权益插件列表 `["obs-deck-pro", "roadshow-pack", ...]`、`issued_at`、**90 天滚动 `expires_at`**）→ 验签通过直接解锁插件，发布会/飞行等无网环境照常可用。
 2. **后台静默联网热更新**：放行的同时，Companion 在后台静默向 `builderclub.io` 发起一次 Challenge-Response（按「每次插拔 / 每 24 小时」节流，UI 保留手动「刷新权益」按钮）。
-3. **动态增减即时生效**：后端使用 `K_master` 派生 `K_device` 验证硬件真伪后，查询轻量的**无密钥设备元数据表**（`mac → sku / 批次 / 退货吊销标志`）+ 订单权益，签发最新列表的 `Entitlement Token` 返回 → App 验签覆盖本地缓存，自动续期 90 天并即时热解锁新空投或新购买的插件包。
+3. **动态增减即时生效**：后端按 `K_master` 两级派生验证硬件真伪后，查询轻量的**无密钥设备元数据表**（`mac → sku / batch_id / revoked`）+ 订单权益，签发最新列表的 `Entitlement Token` 返回 → App 验签覆盖本地缓存，自动续期 90 天并即时热解锁新空投或新购买的插件包。
 
 - **核心交付与验收**：
-  1. 一体化产线烧录 CLI：插上一片空白 ESP32-S3 → 自动烧录官方固件 v2.0 → 读 `chip_mac` → 用 `K_master` 派生 `K_device` → 烧写 `BLOCK_KEY0 (HMAC_UP)` + 读保护 → 立刻通过 USB HID `0xF0` 跑一次自检验签 → 登记无密钥批次台账并打印序列号标签（贴盒内卡片）。
-  2. `builderclub.io` 验签与发证服务：提供 `POST /api/v1/attest/challenge`、`POST /api/v1/attest/verify`（支持 `K_master` KDF 验签 + 无密钥台账查询 + Ed25519 90 天滚动 `Entitlement Token` 签发，严禁存储设备私钥）。
+  1. 一体化产线烧录 CLI：支持两种模式——① 创始人/小批直烧（`K_master`），② 代工厂受限烧录（仅传入 `K_batch` + `batch_id`）；插上一片空白 ESP32-S3 → 自动烧录官方固件 v2.0 → 读 `chip_mac` → 派生 `K_device` → 烧写 `BLOCK_KEY0 (HMAC_UP)` + 写 `BLOCK_USR_DATA (batch_id)` → 立刻通过 USB HID `0xF0` 跑一次自检验签 → 登记无密钥批次台账并打印序列号标签（贴盒内卡片）。
+  2. `builderclub.io` 验签与发证服务：提供 `POST /api/v1/attest/challenge`、`POST /api/v1/attest/verify`（支持 `batch_id` 两级 KDF 验签 + `001 号` 遗留测试机兜底白名单 + 批次配额封顶与冻结开关 + Ed25519 90 天滚动 `Entitlement Token` 签发，严禁存储批量设备私钥）。
 
 > **可直接复制的新会话 Kickoff Prompt（Workstream B）**：
 > ```text
-> 请阅读 docs/commercial/implementation-roadmap.md 的 Workstream B（含 3.B.1 三把密钥物理隔离规范与 3.B.2 SWR 权益刷新机制）以及 esp32s3/commercial-PoC-2/tools/provision_efuse.py，设计和实现 StadiaWave 官方产线一体化烧录与防伪发证系统：
-> 1. 将 provision_efuse.py 升级为量产工装脚本：使用环境变量 K_MASTER 按 HMAC-SHA256(K_master, "stadiawave-v1:" || chip_mac) 派生一机一密，支持固件+eFuse 一键烧录、USB HID 0xF0 上电回环自检，并输出无密钥批次台账；
-> 2. 构建轻量防伪发证后端（Rust/Axum 或 Cloudflare Workers + D1）：用 K_MASTER 实时派生验签（零硬件密钥存储，可选保留 001 号测试样机兜底）、查询无密钥设备台账，并用独立的 entitlement-issuer.secret（绝不复用 builderclub-root.secret）签发含 90 天有效期与插件列表的 Ed25519 Entitlement Token，支持客户端 Stale-While-Revalidate 静默刷新并附带完整集成测试。
+> 请阅读 docs/commercial/implementation-roadmap.md 的 Workstream B（含 3.B.1 四把密钥隔离规范、3.B.2 两级派生 K_batch 防内鬼与配额吊销、3.B.3 SWR 权益刷新机制）以及 esp32s3/commercial-PoC-2/tools/provision_efuse.py，设计和实现 StadiaWave 官方产线一体化烧录与防伪发证系统：
+> 1. 将 provision_efuse.py 升级为量产工装脚本：支持传入 K_BATCH + BATCH_ID 进行两级派生烧录（同时将 batch_id 写入 eFuse BLOCK_USR_DATA，并支持创始人直烧模式）、固件+eFuse 一键烧录、USB HID 0xF0 上电回环自检，并输出无密钥批次台账；
+> 2. 如固件侧需要随 0xF0 响应携带 BLOCK_USR_DATA 中的 batch_id（当前 63B hw_attest_resp_t 还有 17B reserved），请明确说明其最小改动；
+> 3. 构建轻量防伪发证后端（Rust/Axum 或 Cloudflare Workers + D1）：用 K_MASTER 实时两级派生验签（零硬件密钥存储，保留 001 号样机 84:c7:bb:57:c1:74 兜底白名单）、校验批次配额上限与冻结状态，并用独立的 entitlement-issuer.secret（绝不复用 builderclub-root.secret 或 update.secret）签发含 90 天有效期与插件列表的 Ed25519 Entitlement Token，支持客户端 Stale-While-Revalidate 静默刷新并附带完整集成测试。
 > ```
 
 ---
