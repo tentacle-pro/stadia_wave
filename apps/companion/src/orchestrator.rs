@@ -74,7 +74,7 @@ pub fn build_system_prompt(target_plugin_id: Option<&str>) -> String {
     };
 
     format!(
-        r#"你是 StadiaWave Companion 的「按键插件编排助手」，帮助用户用自然语言编写、调试并热挂载 Google Stadia 手柄插件（让 AI 帮你编排聪明的按键组合）。
+        r#"你是 Stadia Wave Companion 的「按键插件编排助手」，帮助用户用自然语言编写、调试并热挂载 Google Stadia 手柄插件（让 AI 帮你编排聪明的按键组合）。
 
 ## 当前运行环境
 - 操作系统：{}

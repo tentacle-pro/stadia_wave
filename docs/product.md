@@ -117,7 +117,7 @@ Companion 平时在后台运行。临时浮窗展示录音、转写、草稿及�
 
 应用和适配器固件分别检查更新。同一类检查正在进行时，自动和手动入口共用该次检查。手动检查无法启动时可再次尝试。
 
-Companion 下载 Stadia 手柄官方固件或 StadiaWave 适配器固件时，按 GitHub 原站、`gh-proxy.com`、`ghfast.top` 的顺序尝试。文件通过大小和 SHA-256 校验后才可保存或刷写。手柄向导的下载按钮使用系统保存对话框。
+Companion 下载 Stadia 手柄官方固件或 Stadia Wave 适配器固件时，按 GitHub 原站、`gh-proxy.com`、`ghfast.top` 的顺序尝试。文件通过大小和 SHA-256 校验后才可保存或刷写。手柄向导的下载按钮使用系统保存对话框。
 
 ## 基础遥控与语音浮窗
 

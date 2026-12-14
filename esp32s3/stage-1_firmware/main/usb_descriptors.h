@@ -16,10 +16,14 @@ enum {
 };
 
 #define ITF_NUM_HID                 ITF_NUM_GAMEPAD
+#define ITF_NUM_DS4_VENDOR_HID      5
+#define ITF_NUM_TOTAL_DS4_SINGLE    6
 #define ITF_NUM_HID_P2              5
 #define ITF_NUM_TOTAL_DS4_DUAL      6
 
 #define ITF_NUM_XINPUT_WINUSB       5
+#define ITF_NUM_XINPUT_VENDOR_HID   6
+#define ITF_NUM_TOTAL_XINPUT_SINGLE 7
 #define ITF_NUM_TOTAL_XINPUT        6
 #define ITF_NUM_XINPUT_P2           5
 #define ITF_NUM_XINPUT_DUAL_WINUSB  6

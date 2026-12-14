@@ -1428,7 +1428,7 @@ mod tests {
             compression: DOUBAO_COMP_GZIP,
             seq: 0,
             code: 0,
-            payload: r#"{"result":{"text":"你好 StadiaWave"}}"#.as_bytes().to_vec(),
+            payload: r#"{"result":{"text":"你好 Stadia Wave"}}"#.as_bytes().to_vec(),
         };
         let encoded = frame.encode().unwrap();
         let decoded = DoubaoFrame::decode(&encoded).unwrap();
@@ -1436,7 +1436,7 @@ mod tests {
         assert!(decoded.is_last());
         assert_eq!(
             doubao_parse_text(&decoded.payload).as_deref(),
-            Some("你好 StadiaWave")
+            Some("你好 Stadia Wave")
         );
     }
 

@@ -306,8 +306,8 @@ pub fn App() -> impl IntoElement {
     });
     let adapter_commands = worker.commands.clone();
     let main_title = std::env::var("WAVE_COMPANION_PROFILE")
-        .map(|profile| format!("StadiaWave Companion · {profile}"))
-        .unwrap_or_else(|_| "StadiaWave Companion".to_owned());
+        .map(|profile| format!("Stadia Wave Companion · {profile}"))
+        .unwrap_or_else(|_| "Stadia Wave Companion".to_owned());
     desktop_window()
         .id("main")
         .kind(WindowKind::Normal)

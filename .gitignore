@@ -31,3 +31,4 @@ rustc-ice-*.txt
 # esp32 project compied files
 build/
 managed_components/
+.cache/

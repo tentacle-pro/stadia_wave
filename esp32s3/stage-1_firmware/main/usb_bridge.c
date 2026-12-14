@@ -2,6 +2,7 @@
 #include "ble_provisioner.h"
 #include "display_rpc.h"
 #include "game_session.h"
+#include "hw_attest.h"
 #include "rtc_endpoint.h"
 
 #include <math.h>
@@ -177,6 +178,7 @@ _Static_assert(sizeof(swav_remote_report_t) == 63, "Remote report payload must b
 #define SWAV_CMD_SWAP_SLOTS       0x0A
 #define SWAV_CMD_SET_REMOTE_SLOT  0x0B
 #define SWAV_CMD_SET_TANDEM       0x0C
+#define SWAV_CMD_ATTEST_CHALLENGE 0x0D
 
 #define REPORT_ID_REMOTE_KBD    0x02
 #define REPORT_ID_REMOTE_MOUSE  0x03
@@ -252,6 +254,9 @@ static volatile bool s_mode_switch_save_nvs = false;
 static volatile bool s_mode_switch_rumble = false;
 static volatile bool s_ble_prov_pending = false;
 static volatile int64_t s_bootloader_reboot_us = 0;
+static hw_attest_resp_t s_attest_resp = {0};
+static volatile bool s_attest_resp_pending = false;
+static uint8_t s_winusb_attest_req[33] = {0};
 
 // XInput TinyUSB custom class driver state (up to 2 XInput interfaces: P1 + P2)
 static uint8_t s_xinput_opened_count = 0;
@@ -810,6 +815,17 @@ static void build_swav_status_payload(uint8_t *buf, size_t len)
 
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request)
 {
+    if (stage == CONTROL_STAGE_DATA) {
+        if (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_XINPUT &&
+            request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR &&
+            request->bRequest == 0x57 &&
+            request->wValue == 0x000C &&
+            request->wLength == sizeof(s_winusb_attest_req)) {
+            hw_attest_compute(s_winusb_attest_req[0], &s_winusb_attest_req[1], &s_attest_resp);
+            s_attest_resp_pending = true;
+        }
+        return true;
+    }
     if (stage != CONTROL_STAGE_SETUP) {
         return true;
     }
@@ -871,6 +887,21 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
                 case 0x000B: // Enable Wireless Tandem mode
                     set_tandem_mode(true);
                     return tud_control_status(rhport, request);
+                case 0x000C: // Hardware attestation challenge (OUT: slot[1] + nonce[32])
+                    if (request->bmRequestType_bit.direction == TUSB_DIR_OUT &&
+                        request->wLength == sizeof(s_winusb_attest_req)) {
+                        return tud_control_xfer(rhport, request, s_winusb_attest_req,
+                                                sizeof(s_winusb_attest_req));
+                    }
+                    break;
+                case 0x000D: // Hardware attestation response (IN: 63B hw_attest_resp_t)
+                    if (request->bmRequestType_bit.direction == TUSB_DIR_IN &&
+                        s_attest_resp_pending) {
+                        s_attest_resp_pending = false;
+                        return tud_control_xfer(rhport, request, &s_attest_resp,
+                                                sizeof(s_attest_resp));
+                    }
+                    break;
                 default:
                     break;
             }
@@ -963,6 +994,11 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
         return 48;
     }
     if (report_id == 0xF0 && reqlen >= 63) {
+        if (s_attest_resp_pending) {
+            memcpy(buffer, &s_attest_resp, sizeof(s_attest_resp));
+            s_attest_resp_pending = false;
+            return 63;
+        }
         build_swav_status_payload(buffer, 63);
         return 63;
     }
@@ -1123,6 +1159,12 @@ static void handle_swav_cmd(const uint8_t *payload, uint16_t len)
         case SWAV_CMD_SET_TANDEM:
             if (len >= 6) {
                 set_tandem_mode(payload[5] != 0);
+            }
+            break;
+        case SWAV_CMD_ATTEST_CHALLENGE:
+            if (len >= 38) {
+                hw_attest_compute(payload[5], &payload[6], &s_attest_resp);
+                s_attest_resp_pending = true;
             }
             break;
         default:
@@ -1479,6 +1521,69 @@ static void load_usb_mode_pref(void)
     usb_descriptors_set_mode(boot_mode);
 }
 
+typedef struct {
+    uint32_t last_btn;
+    uint8_t last_flags;
+    int16_t last_lx;
+    int16_t last_ly;
+    int16_t last_rx;
+    int16_t last_ry;
+    uint8_t last_l2;
+    uint8_t last_r2;
+    uint8_t idle_div;
+} vendor_tel_cache_t;
+
+// Mode 1 Single publishes SWAV v2 telemetry on EP 0x84 (0xFF00):
+// event-driven 100Hz on button/axis/flag change, 20Hz keepalive when idle.
+static bool publish_mode1_vendor_hid(uint8_t hid_inst, usb_gamepad_mode_t gp_mode,
+                                     uint8_t report_seq, vendor_tel_cache_t *cache)
+{
+    if (!tud_hid_n_ready(hid_inst)) {
+        return false;
+    }
+    uint8_t p1_phys = logical_to_phys(0);
+    uint8_t p2_phys = logical_to_phys(1);
+    swav_remote_report_t rout;
+    uint8_t p1_base, p1_batt, p2_base, p2_batt;
+    portENTER_CRITICAL(&s_lock);
+    rout = s_slots[p1_phys].remote;
+    p1_base = s_slots[p1_phys].remote.flags;
+    p1_batt = s_slots[p1_phys].remote.battery_pct;
+    p2_base = s_slots[p2_phys].remote.flags;
+    p2_batt = s_slots[p2_phys].remote.battery_pct;
+    portEXIT_CRITICAL(&s_lock);
+
+    uint8_t live_flags = build_live_slot_flags(p1_phys, rout.flags);
+    bool changed = (rout.buttons != cache->last_btn) || (live_flags != cache->last_flags) ||
+                   (rout.lx != cache->last_lx) || (rout.ly != cache->last_ly) ||
+                   (rout.rx != cache->last_rx) || (rout.ry != cache->last_ry) ||
+                   (rout.l2 != cache->last_l2) || (rout.r2 != cache->last_r2);
+    if (!changed && (++cache->idle_div < 5)) {
+        return false;
+    }
+
+    cache->idle_div = 0;
+    cache->last_btn = rout.buttons;
+    cache->last_flags = live_flags;
+    cache->last_lx = rout.lx;
+    cache->last_ly = rout.ly;
+    cache->last_rx = rout.rx;
+    cache->last_ry = rout.ry;
+    cache->last_l2 = rout.l2;
+    cache->last_r2 = rout.r2;
+
+    rout.proto_ver = 0x02;
+    rout.seq = report_seq;
+    rout.flags = live_flags;
+    rout.gamepad_mode = (uint8_t)gp_mode;
+    rout.dual_meta = build_dual_meta();
+    rout.p1_flags = build_live_slot_flags(p1_phys, p1_base);
+    rout.p1_battery = p1_batt;
+    rout.p2_flags = build_live_slot_flags(p2_phys, p2_base);
+    rout.p2_battery = p2_batt;
+    return tud_hid_n_report(hid_inst, 0x10, &rout, sizeof(rout));
+}
+
 static void usb_hid_task(void *arg)
 {
     (void)arg;
@@ -1624,6 +1729,11 @@ static void usb_hid_task(void *arg)
                         }
                     }
                 }
+                static vendor_tel_cache_t s_xi_tel_cache = {.last_btn = 0xFFFFFFFFU, .last_flags = 0xFFU};
+                if (!is_dual && publish_mode1_vendor_hid(0, USB_GAMEPAD_MODE_XINPUT, seq, &s_xi_tel_cache)) {
+                    seq++;
+                    sent_5s++;
+                }
             } else if (cur_mode == USB_GAMEPAD_MODE_REMOTE) {
                 // Instance 1 (EP 0x84): Hardware Keyboard & Mouse reports at 200Hz (5ms)
                 if (tud_hid_n_ready(1)) {
@@ -1712,6 +1822,10 @@ static void usb_hid_task(void *arg)
                         }
                     }
                 }
+                static vendor_tel_cache_t s_ds4_tel_cache = {.last_btn = 0xFFFFFFFFU, .last_flags = 0xFFU};
+                if (!is_dual && publish_mode1_vendor_hid(1, USB_GAMEPAD_MODE_DS4, next_seq, &s_ds4_tel_cache)) {
+                    sent_5s++;
+                }
             }
         }
 
@@ -1774,8 +1888,10 @@ static void audio_spk_tx_task(void *arg)
 
     int in_sz = 0, out_sz = 0;
     esp_opus_enc_get_frame_size(enc_hd, &in_sz, &out_sz);
-    uint8_t *spk_pcm = malloc(STEREO_PCM_BYTES);
-    uint8_t *spk_opus = malloc((size_t)out_sz);
+    uint8_t *spk_pcm = heap_caps_malloc(STEREO_PCM_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *spk_opus = heap_caps_malloc((size_t)out_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!spk_pcm) spk_pcm = malloc(STEREO_PCM_BYTES);
+    if (!spk_opus) spk_opus = malloc((size_t)out_sz);
 
     ESP_LOGI(TAG, "Core 1 Stereo Opus TX ready (2ch %dB->%dB, lock-free SPSC)", in_sz, out_sz);
 
@@ -1881,8 +1997,10 @@ static void audio_mic_rx_task(void *arg)
         return;
     }
 
-    uint8_t *mic_opus = malloc(384);
-    uint8_t *mic_pcm = malloc(MONO_PCM_BYTES);
+    uint8_t *mic_opus = heap_caps_malloc(384, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *mic_pcm = heap_caps_malloc(MONO_PCM_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!mic_opus) mic_opus = malloc(384);
+    if (!mic_pcm) mic_pcm = malloc(MONO_PCM_BYTES);
     uint32_t mic_queued = 0;
 
     ESP_LOGI(TAG, "Core 0 Mono Opus Mic RX ready (48kHz mono, cross-core lock-free SPSC)");
@@ -1963,10 +2081,15 @@ static void usb_core1_init_task(void *arg)
 esp_err_t usb_bridge_init(void)
 {
     load_usb_mode_pref();
-    // Place sequential audio ring buffers in PSRAM to preserve internal SRAM for Wi-Fi, usb_hid (NVS), and opus_mic_rx
+    // Keep 32KB speaker ring in PSRAM, but place 16KB mic ring in internal SRAM so
+    // Core 1 1ms UAC Mic ISR and Core 0 Opus decode never contend with Core 1 Stereo Opus on the PSRAM bus.
     s_spk_ring.buf = heap_caps_calloc(1, SPK_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_spk_ring.mask = SPK_RING_SIZE - 1U;
-    s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    bool mic_in_sram = (s_mic_ring.buf != NULL);
+    if (!s_mic_ring.buf) {
+        s_mic_ring.buf = heap_caps_calloc(1, MIC_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     s_mic_ring.mask = MIC_RING_SIZE - 1U;
     if (!s_spk_ring.buf || !s_mic_ring.buf) {
         return ESP_ERR_NO_MEM;
@@ -1986,13 +2109,19 @@ esp_err_t usb_bridge_init(void)
         return init_ctx.ret;
     }
 
-    // usb_hid_task writes NVS on manual DS4<->XInput mode toggle, so its 4KB stack must live in internal SRAM
-    xTaskCreatePinnedToCore(usb_hid_task, "usb_hid", 4096, NULL, 4, NULL, 1);
-    // Keep 48KB Stereo encoder stack in PSRAM, put 20KB Mono decoder stack in internal SRAM
-    // so Core 0 PTT decode never contends with Core 1 Stereo encode on the PSRAM bus.
-    xTaskCreatePinnedToCoreWithCaps(audio_spk_tx_task, "opus_spk_tx", 49152, NULL, 4, NULL, 1,
-                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // usb_hid_task writes NVS on manual DS4<->XInput mode toggle, so its 4KB stack must live in internal SRAM.
+    // Keep usb_hid at prio 3 (< opus_spk_tx prio 4) so HID telemetry never preempts 20ms stereo Opus encoding.
+    xTaskCreatePinnedToCore(usb_hid_task, "usb_hid", 4096, NULL, 3, NULL, 1);
+    // Place 48KB Stereo encoder stack in internal SRAM for zero-catchup encoding, falling back to PSRAM if tight.
+    bool spk_stack_sram = (xTaskCreatePinnedToCore(audio_spk_tx_task, "opus_spk_tx", 49152, NULL, 4, NULL, 1) == pdPASS);
+    if (!spk_stack_sram) {
+        xTaskCreatePinnedToCoreWithCaps(audio_spk_tx_task, "opus_spk_tx", 49152, NULL, 4, NULL, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     xTaskCreatePinnedToCore(audio_mic_rx_task, "opus_mic_rx", 20480, NULL, 3, NULL, 0);
-    ESP_LOGI(TAG, "USB Bridge initialized (DS4 HID + Fast-SRAM Stereo Opus + Core 0 Mic + ISR SPSC UAC 2.0)");
+    ESP_LOGI(TAG, "USB Bridge initialized (mic_ring=%s, spk_stack=%s, free_internal=%luB)",
+             mic_in_sram ? "SRAM" : "PSRAM",
+             spk_stack_sram ? "SRAM" : "PSRAM",
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     return ESP_OK;
 }

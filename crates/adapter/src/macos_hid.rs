@@ -257,3 +257,42 @@ pub fn set_feature_report(vid: u16, pid: u16, report_id: u8, data: &[u8]) -> Res
         Ok(())
     })
 }
+
+/// Write then immediately read Feature Report `report_id` within a single non-exclusive open/close.
+pub fn exchange_feature_report(vid: u16, pid: u16, report_id: u8, req: &[u8]) -> Result<Vec<u8>> {
+    with_stadiawave_ds4(vid, pid, |dev| unsafe {
+        let rc = IOHIDDeviceSetReport(
+            dev,
+            K_IO_HID_REPORT_TYPE_FEATURE,
+            report_id as CFIndex,
+            req.as_ptr(),
+            req.len() as CFIndex,
+        );
+        if rc != K_IO_RETURN_SUCCESS {
+            bail!(
+                "IOHIDDeviceSetReport(0x{:02X}) failed: 0x{:08x}",
+                report_id,
+                rc
+            );
+        }
+        let mut buf = [0u8; 64];
+        buf[0] = report_id;
+        let mut len = buf.len() as CFIndex;
+        let rc = IOHIDDeviceGetReport(
+            dev,
+            K_IO_HID_REPORT_TYPE_FEATURE,
+            report_id as CFIndex,
+            buf.as_mut_ptr(),
+            &mut len,
+        );
+        if rc != K_IO_RETURN_SUCCESS {
+            bail!(
+                "IOHIDDeviceGetReport(0x{:02X}) failed: 0x{:08x}",
+                report_id,
+                rc
+            );
+        }
+        let n = (len as usize).min(buf.len());
+        Ok(buf[..n].to_vec())
+    })
+}

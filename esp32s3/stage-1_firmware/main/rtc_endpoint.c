@@ -366,18 +366,17 @@ static void handle_srtp_rx(rtc_slot_t *s, uint8_t *pkt, size_t len)
     }
 
     size_t body_len = len - 10;
-    uint8_t *auth_input = malloc(body_len + 4);
-    if (!auth_input) return;
-    memcpy(auth_input, pkt, body_len);
-    auth_input[body_len + 0] = (roc >> 24) & 0xFF;
-    auth_input[body_len + 1] = (roc >> 16) & 0xFF;
-    auth_input[body_len + 2] = (roc >> 8) & 0xFF;
-    auth_input[body_len + 3] = roc & 0xFF;
+    static uint8_t s_srtp_rx_auth_buf[1600 + 4];
+    if (body_len + 4 > sizeof(s_srtp_rx_auth_buf)) return;
+    memcpy(s_srtp_rx_auth_buf, pkt, body_len);
+    s_srtp_rx_auth_buf[body_len + 0] = (roc >> 24) & 0xFF;
+    s_srtp_rx_auth_buf[body_len + 1] = (roc >> 16) & 0xFF;
+    s_srtp_rx_auth_buf[body_len + 2] = (roc >> 8) & 0xFF;
+    s_srtp_rx_auth_buf[body_len + 3] = roc & 0xFF;
 
     uint8_t mac[20] = {0};
-    bool mac_ok = compute_hmac_sha1_id(s_srtp.rx_auth_id, auth_input, body_len + 4, mac) &&
+    bool mac_ok = compute_hmac_sha1_id(s_srtp.rx_auth_id, s_srtp_rx_auth_buf, body_len + 4, mac) &&
                   memcmp(mac, pkt + body_len, 10) == 0;
-    free(auth_input);
     if (!mac_ok) {
         ESP_LOGW(TAG, "[slot 0] SRTP auth failed (pt=%u, seq=%u)", pt, seq);
         return;
@@ -388,20 +387,18 @@ static void handle_srtp_rx(rtc_slot_t *s, uint8_t *pkt, size_t len)
 
     uint8_t iv[16];
     srtp_cm_iv(s_srtp.rx_salt, ssrc, roc, seq, iv);
-    mic_opus_item_t *item = malloc(sizeof(mic_opus_item_t));
-    if (!item) return;
-    if (aes_ctr_crypt_id(s_srtp.rx_key_id, iv, pkt + hdr_len, pay_len, item->data)) {
+    static mic_opus_item_t s_srtp_rx_item;
+    if (aes_ctr_crypt_id(s_srtp.rx_key_id, iv, pkt + hdr_len, pay_len, s_srtp_rx_item.data)) {
         if (!s_srtp.rx_seen || (roc == s_srtp.rx_roc && seq > s_srtp.rx_s_l) || roc == s_srtp.rx_roc + 1) {
             s_srtp.rx_roc = roc;
             s_srtp.rx_s_l = seq;
             s_srtp.rx_seen = true;
         }
-        item->len = (uint16_t)pay_len;
+        s_srtp_rx_item.len = (uint16_t)pay_len;
         if (s_mic_opus_q) {
-            xQueueSend(s_mic_opus_q, item, 0);
+            xQueueSend(s_mic_opus_q, &s_srtp_rx_item, 0);
         }
     }
-    free(item);
 }
 
 static uint32_t ieee_crc32(const uint8_t *buf, size_t len)
@@ -708,8 +705,10 @@ static void rtc_endpoint_task(void *arg)
                  i, s->local_port);
     }
 
-    uint8_t *rx_buf = malloc(1600);
-    uint8_t *tx_buf = malloc(WIRE_MAX_PAYLOAD + 8);
+    static uint8_t s_rtc_rx_buf[1600];
+    static uint8_t s_rtc_tx_buf[WIRE_MAX_PAYLOAD + 8];
+    uint8_t *rx_buf = s_rtc_rx_buf;
+    uint8_t *tx_buf = s_rtc_tx_buf;
     wire_tx_item_t *tx_item = NULL;
 
     while (1) {
@@ -884,7 +883,8 @@ esp_err_t rtc_endpoint_send_audio_opus(const uint8_t *opus, size_t len, uint32_t
     if (!s_srtp.ready || !s0->has_peer || s0->udp_fd < 0 || !opus || len == 0 || len > 1200) {
         return ESP_ERR_INVALID_STATE;
     }
-    uint8_t pkt[12 + 1200 + 14];
+    static uint8_t s_srtp_tx_pkt[12 + 1200 + 14];
+    uint8_t *pkt = s_srtp_tx_pkt;
 
     uint16_t seq = s_srtp.tx_seq++;
     if (s_srtp.tx_seq == 0) {
@@ -929,17 +929,15 @@ esp_err_t rtc_endpoint_send_audio_opus(const uint8_t *opus, size_t len, uint32_t
 bool rtc_endpoint_recv_mic_opus(uint8_t *out_buf, size_t max_len, size_t *out_len)
 {
     if (!s_mic_opus_q || !out_buf || !out_len) return false;
-    mic_opus_item_t *item = malloc(sizeof(mic_opus_item_t));
-    if (!item) return false;
+    static mic_opus_item_t s_mic_recv_item;
     bool ok = false;
-    if (xQueueReceive(s_mic_opus_q, item, 0) == pdTRUE) {
-        if (item->len <= max_len) {
-            memcpy(out_buf, item->data, item->len);
-            *out_len = item->len;
+    if (xQueueReceive(s_mic_opus_q, &s_mic_recv_item, 0) == pdTRUE) {
+        if (s_mic_recv_item.len <= max_len) {
+            memcpy(out_buf, s_mic_recv_item.data, s_mic_recv_item.len);
+            *out_len = s_mic_recv_item.len;
             ok = true;
         }
     }
-    free(item);
     return ok;
 }
 

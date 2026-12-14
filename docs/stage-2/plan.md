@@ -1,6 +1,6 @@
 # Stage 2 技术方案与实施计划：Companion Remote 遥控模式与直连重构
 
-> **锚定目标**：依托已达成的 Stage 1 `ESP32-S3-N16R8` 物理无线适配器，彻底淘汰早期 `Stadiacast + 路由器 DNS + Wave Bridge` 转发链路；让 `StadiaWave Companion`（NSH `0.9.0` 纯 Rust 跨平台桌面端）通过物理 USB 直连适配器，在 **Gamepad（游戏手柄）** 与 **Remote（专属遥控器）** 之间一键无感切换，衔接按键编排、行为运行时与 Vibe Coding 语音工作流。
+> **锚定目标**：依托已达成的 Stage 1 `ESP32-S3-N16R8` 物理无线适配器，彻底淘汰早期 `Stadiacast + 路由器 DNS + Wave Bridge` 转发链路；让 `Stadia Wave Companion`（NSH `0.9.0` 纯 Rust 跨平台桌面端）通过物理 USB 直连适配器，在 **Gamepad（游戏手柄）** 与 **Remote（专属遥控器）** 之间一键无感切换，衔接按键编排、行为运行时与 Vibe Coding 语音工作流。
 
 ---
 
@@ -11,7 +11,7 @@ ESP32-S3 适配器根据供电/枚举环境与 Companion 指令，处于以下 3
 | 模式 | 触发条件 | USB 外设形态 | NVS 持久化 | 核心用途 |
 | :--- | :--- | :--- | :---: | :--- |
 | **Mode 1：Gamepad（默认）** | 接入电脑/主机 USB | macOS/Linux：`DS4 HID (054C:09CC)` + 双 UAC 2.0<br>Windows：`XInput (1209:57A1)` + 0-EP WinUSB + 双 UAC 2.0 | 仅手动 DS4↔XInput 组合键写 NVS | 不开 Companion 即插即用玩游戏 |
-| **Mode 2：Remote（遥控）** | 在 Companion UI 点击切换 | `StadiaWave Remote (1209:57A2)`：`Vendor HID (0xFF00)` + 双 UAC 2.0 | **不持久化**（方案 A） | 专供 Companion 通讯，系统不当手柄，零误触后台游戏 |
+| **Mode 2：Remote（遥控）** | 在 Companion UI 点击切换 | `Stadia Wave Remote (1209:57A2)`：`Vendor HID (0xFF00)` + 双 UAC 2.0 | **不持久化**（方案 A） | 专供 Companion 通讯，系统不当手柄，零误触后台游戏 |
 | **Mode 3：Smart Home Hub（预留）** | 接入纯充电头（无 USB 主机枚举）或显式切换 | 无 USB 主机连接（独立 Wi-Fi STA） | **持久化** | 将来作为智能家居离线/云端语音中控 |
 
 ### 退出与异常回退策略（方案 A）
@@ -31,15 +31,15 @@ Remote 模式复用 ESP32-S3 已验证的 **4 IN / 3 OUT** 硬件端点上限（
 - **Device Descriptor**：
   - `idVendor = 0x1209`、`idProduct = 0x57A2`（与 XInput `57A1`、DS4 `054C:09CC` 严格区分，杜绝 OS 驱动缓存冲突）
   - `bDeviceClass = 0xEF / 0x02 / 0x01`（IAD 复合设备）
-  - `iProduct = "StadiaWave Remote"`
+  - `iProduct = "Stadia Wave Remote"`
 - **Interface 0 — Vendor-Defined HID（专供 Companion）**：
   - `bInterfaceClass = 0x03 (HID)`、`Usage Page = 0xFF00 (Vendor Defined)`、`Usage = 0x01`
   - **不会被 macOS `GameController.framework`、Windows `xusb22.sys` 或浏览器 Gamepad API 当作游戏手柄**
   - `EP 0x81` Interrupt IN（64B, 5ms）：ESP32 → Companion 全量状态上报
   - `EP 0x01` Interrupt OUT（64B, 5ms）：Companion → ESP32 控制指令
 - **Interface 1~4 — 双独立 UAC 2.0 Audio Function（保持不变）**：
-  - `StadiaWave Headphone`（`EP 0x02` OUT + `EP 0x83` Feedback IN，48kHz 2ch 真立体声）
-  - `StadiaWave Mic`（`EP 0x82` IN，48kHz 1ch，默认 +12dB 增益，Companion 可按需采集音频送入 ASR）
+  - `Stadia Wave Headphone`（`EP 0x02` OUT + `EP 0x83` Feedback IN，48kHz 2ch 真立体声）
+  - `Stadia Wave Mic`（`EP 0x82` IN，48kHz 1ch，默认 +12dB 增益，Companion 可按需采集音频送入 ASR）
 
 ---
 
@@ -48,7 +48,7 @@ Remote 模式复用 ESP32-S3 已验证的 **4 IN / 3 OUT** 硬件端点上限（
 要让 Companion 在适配器处于 **Gamepad 模式** 时一键把它切入 **Remote 模式**，双平台采用零额外端点的方案：
 
 1. **macOS / Linux（DS4 HID 模式）**：
-   - Companion 通过 `hidapi` 打开 `StadiaWave Adapter`（`054C:09CC` + `iProduct == "StadiaWave Adapter"`），下发自定义 **HID Feature Report `0xF0`**（携带魔数 `"SWAV"` + `CMD_ENTER_REMOTE`）。
+   - Companion 通过 `hidapi` 打开 `Stadia Wave Adapter`（`054C:09CC` + `iProduct == "Stadia Wave Adapter"`），下发自定义 **HID Feature Report `0xF0`**（携带魔数 `"SWAV"` + `CMD_ENTER_REMOTE`）。
    - ESP32 收到后软断开 250ms，以 `1209:57A2`（Remote 模式）重新枚举。
 2. **Windows（XInput 模式 `1209:57A1`）**：
    - 因 Windows 下 `xusb22.sys` 独占 Interface 0，我们在 XInput 配置描述符末尾增加 **Interface 5：0 端点 Vendor 控制接口**（`bNumEndpoints = 0`，MS OS 1.0 Extended Compat ID 声明 `MI_05 -> "WINUSB"`）。
@@ -95,16 +95,16 @@ Remote 模式复用 ESP32-S3 已验证的 **4 IN / 3 OUT** 硬件端点上限（
 ### 关键技术验证：`Stage-2_PoC-1`（先验证再动大手术）
 在改造 `apps/companion` 完整 UI 之前，先建立最小验证闭环：
 - **目标**：验证 ESP32-S3 固件与 Rust CLI（`hidapi`）之间：
-  1. macOS 下从 DS4 模式发 Feature Report `0xF0` → 250ms 软重枚举进入 `1209:57A2`（`StadiaWave Remote`）→ 浏览器 `hardwaretester.com/gamepad` 确认**看不到手柄**，且 `StadiaWave Headphone` / `StadiaWave Mic` 依然正常；
+  1. macOS 下从 DS4 模式发 Feature Report `0xF0` → 250ms 软重枚举进入 `1209:57A2`（`Stadia Wave Remote`）→ 浏览器 `hardwaretester.com/gamepad` 确认**看不到手柄**，且 `Stadia Wave Headphone` / `Stadia Wave Mic` 依然正常；
   2. Rust `hidapi` 以 100Hz 稳定读取全部 17 键（重点验证 `Assistant` / `Capture` / `Stadia` 零延迟边沿 + 电量 + 耳机状态）并下发 `0x20` 震动指令驱动真机手柄震动；
   3. 发送 `CMD_RETURN_GAMEPAD` 后 250ms 丝滑切回 DS4 手柄模式；
   4. Windows 11 下验证 XInput 模式新增 0-EP WinUSB Interface 5 不影响 `xusb22.sys` 与 `usbaudio2.sys`，且可正常触发切入 Remote 模式。
 
 ### 正式实施里程碑
 - **Step 1（`Stage-2_PoC-1`）**：ESP32-S3 新增 Remote 模式描述符 + 64B 双向协议 + 唤切通道，配合最小 Rust CLI 验证 macOS / Windows 切换、全量按键读取与震动。
-- **Step 2（`crates/adapter` 硬件驱动层）**：在 Workspace 中新增跨平台纯 Rust crate（封装 `hidapi` 设备发现、自动/手动模式切换、100Hz 原始事件流、震动与麦克风控制，以及直接采集 `StadiaWave Mic` 音频流）。
-- **Step 3（`Wave Companion` 接入与模式开关）**：在 NSH 概览页增加「连接 StadiaWave Adapter」与「手柄模式 ↔ 遥控模式」一键开关（正常退出自动切回 Gamepad），取代旧版 `Wave Bridge` 连接入口。
-- **Step 4（衔接既有能力）**：把新的 Remote 原始事件流（含 `Assistant` 键精准边沿 + 本地 `StadiaWave Mic` 录音）无缝对接到现有 `dictation.rs` / `asr.rs`（Qwen3-ASR / OpenAI 语音草稿粘贴）、`mapping.rs` 与 `crates/behavior` 编排引擎。
+- **Step 2（`crates/adapter` 硬件驱动层）**：在 Workspace 中新增跨平台纯 Rust crate（封装 `hidapi` 设备发现、自动/手动模式切换、100Hz 原始事件流、震动与麦克风控制，以及直接采集 `Stadia Wave Mic` 音频流）。
+- **Step 3（`Wave Companion` 接入与模式开关）**：在 NSH 概览页增加「连接 Stadia Wave Adapter」与「手柄模式 ↔ 遥控模式」一键开关（正常退出自动切回 Gamepad），取代旧版 `Wave Bridge` 连接入口。
+- **Step 4（衔接既有能力）**：把新的 Remote 原始事件流（含 `Assistant` 键精准边沿 + 本地 `Stadia Wave Mic` 录音）无缝对接到现有 `dictation.rs` / `asr.rs`（Qwen3-ASR / OpenAI 语音草稿粘贴）、`mapping.rs` 与 `crates/behavior` 编排引擎。
 - **Step 5（清理与跨平台打包）**：归档或移除不再需要的 `apps/bridge` 与 `stadiacast` 强依赖，完成 macOS 签名打包与 Windows 编译验证。
 
 ### 更新检查调度

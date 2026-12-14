@@ -22,14 +22,18 @@
 ### 2.1 目标与定位
 将 ESP32-S3 打造为即插即用的“Stadia 版 Xbox 无线接收器”。无论用户是否安装 `stadia_wave`，插上 Windows / macOS / Linux / Steam Deck 即可识别为标准物理游戏手柄。
 
-### 2.2 设备接口设计
-- **USB HID Gamepad**：
-  - 上报标准手柄输入（D-Pad、ABXY、L1/R1、L2/R2 线性扳机、左右摇杆、L3/R3、Menu/Options、Stadia Home 键），并映射或通过扩展 Usage 上报 `Assistant` 与 `Capture` 键。
-  - 接收宿主机下发的 HID Output Report / Force Feedback（震动指令），转换为 `stadiacast` Game Session 的 SRTP 震动控制包发给手柄。
-- **USB UAC 麦克风（可选开关）**：
-  - 在 Core 1 上将手柄发来的 48kHz Mono Opus 解码为 PCM，以标准免驱 USB 麦克风暴露给操作系统（也可按需关闭以节省算力）。
-- **USB CDC 控制口（轻量常驻）**：
-  - 保留一个极简串口通道，供 `stadia_wave` 或网页工具查询 Dongle 状态、触发 BLE 配对以及下发切换到模式二的指令。
+- **USB 复合设备接口设计（v2.0 生产态）**：
+  - **USB HID Gamepad（P1）**：上报标准手柄输入（D-Pad、ABXY、L1/R1、L2/R2 线性扳机、左右摇杆、L3/R3、Menu/Options、Stadia Home 键），接收宿主机震动反馈驱动双马达。
+  - **Mode 1 单手柄常驻 Vendor HID `0xFF00`（`EP 0x04 OUT / 0x84 IN`）**：
+    - DS4 单手柄（`054C:09CC`，`bcdDevice 0x0102`）在 Interface 5、XInput 单手柄（`1209:57A1`，`bcdDevice 0x0117`）在 Interface 6（Windows 原生 `hidusb.sys` 免驱）常驻挂载 Vendor `0xFF00` 接口。
+    - 按状态变化 **100Hz** 瞬发上报 `0x10` SWAV v2 遥测（含 `Assistant`/`Capture`/`Stadia` 全 17 键），空闲时 **20Hz** 心跳保活，支持零 Companion 下的浏览器 WebHID 联动与震动下发。
+    - 遵守 ESP32-S3 DWC2 OTG 5 IN 端点上限（含 `EP0`）：一旦双人模式（Dual P1+P2）开启，`EP 0x84 / 0x04` 自动让渡给 P2 手柄（DS4 `0x0101` / XInput `0x0116`）。
+  - **双独立 UAC 2.0 音频（`StadiaWave Headphone` + `StadiaWave Mic`）**：
+    - 48kHz 2ch 立体声耳机下行与 48kHz 1ch PTT 麦克风上行（`Assistant` 键控制），无锁 SPSC 环形缓冲 + 阻尼异步反馈；`s_mic_ring`、`opus_spk_tx` 48KB 栈、编解码缓冲与 `rtc_endpoint.c` 收发缓冲均驻留内部 SRAM / 静态内存，避免 PSRAM 总线争抢。
+  - **硬件防伪 Challenge-Response（`hw_attest` 生产版）**：
+    - 仅支持物理 **eFuse `HMAC_UP`**（`BLOCK_KEY0..5`，生产固件已剥离 `0x0E` Mock 命令与软件降级分支）。
+    - **HID Feature Report `0xF0` 通道**（DS4 / Mode 1 `0xFF00` / Remote）：下发 `["SWAV", 0x0D, key_slot(1B), nonce(32B)]`（共 64B 含 Report ID），随后读取 Feature `0xF0` 63B 响应：`["SWAV"(4B), 0x0D(1B), status(1B: 0=OK/1=Err/2=NotProvisioned), mode(1B: 0=None/1=eFuse_HW), key_slot(1B), chip_mac(6B), hmac_sha256(32B), reserved(17B)]`。
+    - **WinUSB 控制通道**（XInput 双人让渡或无 `0xFF00` 时兜底）：`bRequest=0x57, wValue=0x000C`（OUT `slot[1]+nonce[32]` 33B）下发挑战，`bRequest=0x57, wValue=0x000D`（IN 63B）读取同构 `hw_attest_resp_t` 响应。
 
 ---
 

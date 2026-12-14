@@ -1,5 +1,5 @@
 {
-  "name": "StadiaWave Companion",
+  "name": "Stadia Wave Companion",
   "id": "dev.stadiawave.companion",
   "version": "0.2.4",
   "build": 17,
@@ -15,12 +15,12 @@
   "macos": {
     "infoPlistStrings": {
       "en": {
-        "CFBundleDisplayName": "StadiaWave Companion",
-        "CFBundleName": "StadiaWave Companion"
+        "CFBundleDisplayName": "Stadia Wave Companion",
+        "CFBundleName": "Stadia Wave Companion"
       },
       "zh-Hans": {
-        "CFBundleDisplayName": "StadiaWave 伙伴",
-        "CFBundleName": "StadiaWave 伙伴"
+        "CFBundleDisplayName": "Stadia Wave 伙伴",
+        "CFBundleName": "Stadia Wave 伙伴"
       }
     }
   },

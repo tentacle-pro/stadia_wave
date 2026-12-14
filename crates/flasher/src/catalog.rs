@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 /// Target Stadia Controller firmware mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirmwareTarget {
-    /// Official Wi-Fi stable build 282115 (Gotham PVT-A) — recommended for StadiaWave Adapter.
+    /// Official Wi-Fi stable build 282115 (Gotham PVT-A) — recommended for Stadia Wave Adapter.
     WifiGotham282115,
     /// Official Bluetooth LE build 337784 (Bruce PVT-A) — standard Bluetooth gamepad only.
     BluetoothBruce337784,

@@ -1,5 +1,5 @@
 # Fallback manual workflow for building native Windows binaries (e.g. to embed
-# the PE Explorer icon into StadiaWave Companion.exe) and optionally attaching
+# the PE Explorer icon into Stadia Wave Companion.exe) and optionally attaching
 # them to an existing/new GitHub Release.
 #
 # Normal releases are built and published 100% locally via `./scripts/release.sh`.

@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
 Unicode true
-Name "StadiaWave Companion"
+Name "Stadia Wave Companion"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Wave Companion"
 InstallDirRegKey HKCU "Software\WaveCompanion" "InstallDir"

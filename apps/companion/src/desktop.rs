@@ -466,7 +466,7 @@ impl Target {
         Self {
             pid: std::process::id() as i32,
             launched: 0.0,
-            name: "StadiaWave Companion".into(),
+            name: "Stadia Wave Companion".into(),
         }
     }
 

@@ -1,7 +1,7 @@
 # Stage 2 开发进度追踪看板（已结项）
 
 > **当前状态**：**Stage 2 已正式结项**，下一阶段进入 **Stage 2.5（[flasher-plan.md](./flasher-plan.md)）**。  
-> **锚定目标**：为 ESP32-S3 适配器新增 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0）**，并在 `StadiaWave Companion`（NSH `0.9.0`）中实现 USB 直连与「Gamepad ↔ Remote」一键切换，彻底取代 `Wave Bridge + Stadiacast`，无缝衔接按键编排与 Vibe Coding 语音工作流。
+> **锚定目标**：为 ESP32-S3 适配器新增 **Remote 遥控模式（Vendor HID `0xFF00` + 双 UAC 2.0）**，并在 `Stadia Wave Companion`（NSH `0.9.0`）中实现 USB 直连与「Gamepad ↔ Remote」一键切换，彻底取代 `Wave Bridge + Stadiacast`，无缝衔接按键编排与 Vibe Coding 语音工作流。
 >
 > 详细技术方案见同目录 [plan.md](./plan.md)。
 
@@ -19,9 +19,9 @@
 ## 2. 正式实施里程碑
 
 - [x] **Step 1**：完成 `Stage-2_PoC-1`（ESP32-S3 Remote 模式描述符 + 64B 协议 + 唤切通道 + Rust CLI 真机验证通过）
-- [x] **Step 2**：实现跨平台 USB 驱动 crate `crates/adapter`（`hidapi` + `nusb` 发现与模式切换、100Hz 事件流、震动/麦控、本地 `cpal` `StadiaWave Mic` 16kHz WAV 录音采集）
+- [x] **Step 2**：实现跨平台 USB 驱动 crate `crates/adapter`（`hidapi` + `nusb` 发现与模式切换、100Hz 事件流、震动/麦控、本地 `cpal` `Stadia Wave Mic` 16kHz WAV 录音采集）
 - [x] **Step 3**：`Wave Companion`（NSH）接入硬件直连与概览页「手柄模式 ↔ 遥控模式」切换开关（退出自动切回 Gamepad，不写 NVS）；移除独立「诊断」页，手柄测试入口放至概览页（`hardwaretester.com/gamepad`），ASR 测试迁至「设置」页
-- [x] **Step 4**：衔接语音工作流（macOS 默认集成开源 **VoxtMini** 外部触发 + `--deliver clipboard` 回传草稿至 StadiaWave 浮窗 `A 粘贴 / B 丢弃`；跨平台保留 OpenAI 兼容上传）与按键编排引擎（`mapping.rs` / `crates/behavior`），解除对旧 `wave-bridge` / `stadiacast` 强依赖
+- [x] **Step 4**：衔接语音工作流（macOS 默认集成开源 **VoxtMini** 外部触发 + `--deliver clipboard` 回传草稿至 Stadia Wave 浮窗 `A 粘贴 / B 丢弃`；跨平台保留 OpenAI 兼容上传）与按键编排引擎（`mapping.rs` / `crates/behavior`），解除对旧 `wave-bridge` / `stadiacast` 强依赖
 - [x] **Step 5（Stage 2 收尾）**：macOS 真机全链路验证通过（Remote 切换、VoxtMini 语音闭环、手柄模式 1Hz 遥测、非独占 IOKit 防崩溃、1020×520 概览页与 BLE 配网向导）；完成设置页 ASR 完整架构（macOS 顶部 VoxtMini 推荐卡 + 全平台 7 张双列远程服务卡片：豆包 / 阿里云百炼 / Google Gemini 流式 WebSocket + OpenAI / 阶跃星辰 / 智谱 GLM-ASR / 小米 MiMo 上传 + 折叠高级区）；清理 `scripts/package-macos.sh` 与 `collect-macos-licenses.py` 移除旧版 `wave-bridge` / `stadiacast` 打包依赖并验证 `--release --locked` 构建与许可证收集通过
 - [x] **Stage 2.5**：新增独立模块 `crates/flasher`（Stadia 手柄 USB 直连 Wi-Fi `282115` ↔ 蓝牙 `337784` 固件互刷引擎 + `Wave Companion` 概览页 5 步可视化刷机向导，已真机刷写验证通过，详见 [flasher-plan.md](./flasher-plan.md)）
 - [ ] **Stage 2.6**：AI 辅助按键编排插件系统（“让 AI 帮你编排聪明的按键组合”：1 Session = 1 插件 + 5 回合滑动窗口 + 设置页文本型 LLM 与视觉/判定型预留 + 热挂载与全局冲突检测，详见 [stage-2.6-plan.md](./stage-2.6-plan.md)）
@@ -35,7 +35,7 @@
 - **更新检查**：Companion 应用与适配器固件的自动、手动检查分别共用同一进行中状态，避免并发请求覆盖结果。手动检查线程启动失败时会释放检查状态并记录可重试的错误。
 
 - **2026-12-08**：
-  - 概览页遥控模式「麦克风」行改造为系统输入设备下拉选择框（`nsh_base::select()`），默认仍为 `StadiaWave Mic`，支持实时枚举并选择系统内其他外接麦克风（如 DJI Mic Mini 等）持久化托管给 `VoxtMini`（`voxtmini-ctl --device`）以及本地 `cpal` 流式/上传录音使用，插拔外设自动热刷新列表。
+  - 概览页遥控模式「麦克风」行改造为系统输入设备下拉选择框（`nsh_base::select()`），默认仍为 `Stadia Wave Mic`，支持实时枚举并选择系统内其他外接麦克风（如 DJI Mic Mini 等）持久化托管给 `VoxtMini`（`voxtmini-ctl --device`）以及本地 `cpal` 流式/上传录音使用，插拔外设自动热刷新列表。
   - 落地「随口录 → Obsidian 今日日记」语音闭环：
     - 依托 VoxtMini PR #166 合并后的 `voxtmini-ctl focus --json` 与 `trigger start --json` 焦点快照能力，在不新增 macOS 辅助功能权限的前提下精准判定前台是否有可编辑输入焦点；
     - 新增 [obsidian.rs](../../apps/companion/src/obsidian.rs) 封装官方 `obsidian-cli`（`vaults` 多库探测与 `daily:append`，支持目标 `vault`、标题区块 `heading`、`- HH:mm ` 时间戳前缀及不存在当日日记时自动 `daily` 创建重试）；
@@ -50,13 +50,13 @@
   - 在左侧主导航下方、「版本号 / 检查更新」上方增加 `EN / 中文` 切换控件，支持界面（导航、概览、插件与 AI 编排、按键映射、设置、关于、托盘菜单、语音浮窗、诊断日志抽屉、软件/固件更新弹窗、手柄刷写向导）以及各 ASR/LLM/网络/听写提示与报错信息的实时无重启切换。
 
 - **2026-12-01**：
-  - 完成 **Stage-2_PoC-2（ESP32-S3 硬件 HID 键鼠 / 去 macOS 辅助功能权限）** 关键技术验证并正式合入（详见 [hardware-hid-poc.md](./hardware-hid-poc.md)）：固件 Remote 模式拆分为双 HID 接口隔离（Interface 0 纯 Vendor `0xFF00` + Interface 5 独立 `EP 0x84` 标准 Keyboard/Mouse，严守 5 IN 端点红线），`macos_hid.rs` 改为精准 VID/PID 匹配规避 `0xE00002E2`，`desktop.rs` 切为硬件键鼠转发与主轴锁定/均匀节拍滚轮；实测零辅助功能权限全链路通过，已移除概览页权限提示行、重写精简 [macos-permissions.md](../macos-permissions.md)，并重制满幅正方形 `StadiaWave.icns` 消除新版 macOS Dock 灰边，更新概览页长条形 Wasabi 配色适配器产品形象照。
+  - 完成 **Stage-2_PoC-2（ESP32-S3 硬件 HID 键鼠 / 去 macOS 辅助功能权限）** 关键技术验证并正式合入（详见 [hardware-hid-poc.md](./hardware-hid-poc.md)）：固件 Remote 模式拆分为双 HID 接口隔离（Interface 0 纯 Vendor `0xFF00` + Interface 5 独立 `EP 0x84` 标准 Keyboard/Mouse，严守 5 IN 端点红线），`macos_hid.rs` 改为精准 VID/PID 匹配规避 `0xE00002E2`，`desktop.rs` 切为硬件键鼠转发与主轴锁定/均匀节拍滚轮；实测零辅助功能权限全链路通过，已移除概览页权限提示行、重写精简 [macos-permissions.md](../macos-permissions.md)，并重制满幅正方形 `Stadia Wave.icns` 消除新版 macOS Dock 灰边，更新概览页长条形 Wasabi 配色适配器产品形象照。
   - 修复 macOS 打包许可证收集：当依赖升级到 `nsh-* 0.7.2`（上游 revision `0c29b5e`）与 `taffy 0.16.1`（revision `d0ab9cf`）后，这些 crate 不再自带许可证文件，`collect-macos-licenses.py` 因找不到文件而中止。已在 `scripts/macos-licenses/` 补充对应 revision 的上游 `LICENSE-APACHE` / `LICENSE` 并在 `sources.json` 按 revision 登记；后续随 stage 2.6 新增依赖又补齐了 `deku_derive 0.18.1`（deku `8b1f5af`）与 `esp-metadata-generated 0.5.3`（esp-hal `b70182e`）的 MIT/Apache 文本，并对发布包内无 LICENSE 的 `parse_int 0.9.0` 按 README 四选一许可登记 README + Cargo.toml + Apache 文本，`package-macos.sh` 的许可证收集阶段恢复通过。
   - 修复 NSH 0.7.2 升级后的启动闪退：window model v2 中应用根组件是**不可见 host**，主机不再自动显示窗口；原代码直接在根上渲染主界面，导致进程存活但「零窗口」，观感即闪退。已将主界面迁移为 `nsh_core::element::desktop::window().id("main").kind(Normal).content(...)`，关窗隐藏、Dock 可见性与托盘「打开 Wave Companion」（改用 `open_window`）等窗口钩子均移入 `content` 闭包内，并在每次 `content` 渲染时重新 clone 非 `Copy` 的图标/命令句柄。（首次跑通后已确认窗口正常出现）
 
 - **2026-11-30**：
   - 确立「三模式语音架构」：外部托管采麦（macOS 首选 **VoxtMini**，借助 `voxtmini-ctl` 复用其模型管理、词典与大模型纠错）、上传音频文件（全平台 OpenAI 兼容服务）、实时流式传输（二期按需扩展）。
-  - 解决离座 Man-in-the-Loop 交互与双浮窗防冲突：录音阶段由 VoxtMini 展示录音态（支持按 `B` 调 `cancel` 中途取消），传 `--deliver clipboard` 禁止 VoxtMini 自动盲打，松手后通过 `stop --wait --json` 取回纠错文本并弹出 StadiaWave `A 粘贴 · B 丢弃` 确认浮窗。
+  - 解决离座 Man-in-the-Loop 交互与双浮窗防冲突：录音阶段由 VoxtMini 展示录音态（支持按 `B` 调 `cancel` 中途取消），传 `--deliver clipboard` 禁止 VoxtMini 自动盲打，松手后通过 `stop --wait --json` 取回纠错文本并弹出 Stadia Wave `A 粘贴 · B 丢弃` 确认浮窗。
   - 完成 `Wave Companion` `1020 × 520` 精致化重构（macOS 透明标题栏交通灯悬浮、左电脑/中狭长适配器/右手柄拓扑、Type-C 数据线、中央模式切换卡、BLE 配网向导、耳机默认输出检测）与非独占 IOKit DS4 1Hz 遥测（彻底消除 macOS `CFRunLoop` 崩溃与浏览器手柄占用冲突）。
   - 完成设置页 ASR 完整架构与流式通道补齐（对照 VoxtMini）：`crates/adapter` 新增实时 16kHz PCM 分帧流输出，`apps/companion/src/asr_stream.rs` 实现豆包（SAUC 二进制帧）、阿里云百炼（Inference + Realtime 双协议）与 Google Gemini Live 三大 WebSocket 流式客户端，`asr.rs` 补齐小米 MiMo 与全部 7 个远程预设；设置页采用 macOS 顶部 VoxtMini 推荐卡 + 7 张双列卡片（区分 `流式`/`上传` 标签，豆包弹窗支持可选 App ID）+ 折叠 `› 高级` 区。
   - 完成 Stage 2 Step 5 打包清理：`scripts/package-macos.sh` 与 `scripts/collect-macos-licenses.py` 不再构建或捆绑 `wave-bridge`、`stadiacast`、`stadiacast-provision`，`Wave Companion.app` 成为纯自包含的硬件直连客户端。

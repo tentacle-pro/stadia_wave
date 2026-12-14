@@ -4323,9 +4323,13 @@ version = "0.2.4"
 dependencies = [
  "anyhow",
  "cpal",
+ "getrandom 0.2.17",
+ "hex",
  "hidapi",
+ "hmac",
  "log",
  "nusb",
+ "sha2 0.10.9",
  "uuid",
 ]
 

@@ -1,4 +1,4 @@
-# StadiaWave 发版操作速查手册
+# Stadia Wave 发版操作速查手册
 
 > 固件与桌面客户端通过 **Git Tag 前缀** 彻底隔离，互不干扰。推荐使用 [scripts/release.sh](file:///Users/dio/workspace/stadia_wave/scripts/release.sh) 一键同步源码/配置文件中的版本号、提交并推送 Tag，这样客户端三处显示的版本号（侧边栏、关于页、macOS 原生关于弹窗）都会保持严格一致。
 

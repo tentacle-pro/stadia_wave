@@ -4,11 +4,13 @@
 #include "usb_descriptors.h"
 
 // Mode 0: Sony DualShock 4 v2 (CUH-ZCT2x) — driverless on macOS, Linux, Chrome, Steam
+// Single: MI_00 -> P1 DS4 HID, MI_01/MI_03 -> UAC 2.0, MI_05 -> Always-on Vendor HID 0xFF00 (bcdDevice 0x0102)
+// Dual:   MI_00 -> P1 DS4 HID, MI_01/MI_03 -> UAC 2.0, MI_05 -> P2 DS4 HID (EP 0x84 yielded to P2, bcdDevice 0x0101)
 #define DS4_VID    0x054C
 #define DS4_PID    0x09CC
 
 // Mode 1: Composite XInput + 0-EP WinUSB Control + UAC 2.0
-// Single: MI_00 -> xusb22.sys, MI_01/MI_03 -> usbaudio2.sys, MI_05 -> winusb.sys (bcdDevice 0x0115)
+// Single: MI_00 -> xusb22.sys, MI_01/MI_03 -> usbaudio2.sys, MI_05 -> winusb.sys, MI_06 -> Always-on Vendor HID 0xFF00 (bcdDevice 0x0117)
 // Dual:   MI_00 -> xusb22.sys (P1), MI_01/MI_03 -> usbaudio2.sys, MI_05 -> xusb22.sys (P2), MI_06 -> winusb.sys (bcdDevice 0x0116)
 #define XINPUT_VID 0x1209
 #define XINPUT_PID 0x57A1
@@ -53,7 +55,7 @@ static tusb_desc_device_t const desc_device_ds4 = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = DS4_VID,
     .idProduct          = DS4_PID,
-    .bcdDevice          = 0x0100,
+    .bcdDevice          = 0x0102, // Mode 1 Single: always-on Vendor HID 0xFF00
     .iManufacturer      = 0x01,
     .iProduct           = 0x02,
     .iSerialNumber      = 0x03,
@@ -87,7 +89,7 @@ static tusb_desc_device_t const desc_device_xinput = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = XINPUT_VID,
     .idProduct          = XINPUT_PID,
-    .bcdDevice          = 0x0115,
+    .bcdDevice          = 0x0117, // Mode 1 Single: always-on Vendor HID 0xFF00
     .iManufacturer      = 0x01,
     .iProduct           = 0x02,
     .iSerialNumber      = 0x03,
@@ -121,7 +123,7 @@ static tusb_desc_device_t const desc_device_remote = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = REMOTE_VID,
     .idProduct          = REMOTE_PID,
-    .bcdDevice          = 0x0100,
+    .bcdDevice          = 0x0102, // Mode 1 Single: always-on Vendor HID 0xFF00
     .iManufacturer      = 0x01,
     .iProduct           = 0x08, // "StadiaWave Remote"
     .iSerialNumber      = 0x03,
@@ -269,7 +271,14 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
     if (s_gamepad_mode == USB_GAMEPAD_MODE_REMOTE) {
         return (instance == 1) ? desc_hid_report_remote_kbm : desc_hid_report_remote;
     }
-    // Both P1 (instance 0) and P2 (instance 1) use the DS4 report descriptor in DS4 mode
+    if (s_gamepad_mode == USB_GAMEPAD_MODE_XINPUT) {
+        // Mode 1 Single XInput exposes one HID interface (Interface 6, instance 0): Vendor 0xFF00
+        return desc_hid_report_remote;
+    }
+    // DS4 mode: instance 0 is P1 DS4; instance 1 is Vendor 0xFF00 (single) or P2 DS4 (dual)
+    if (!s_dual_mode && instance == 1) {
+        return desc_hid_report_remote;
+    }
     return desc_hid_report;
 }
 
@@ -283,8 +292,8 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 //   0x02: UAC Speaker OUT (P1)
 //   0x82: UAC Microphone IN (P1)
 //   0x83: UAC Speaker Feedback IN (P1)
-//   0x04: P2 Gamepad OUT (Dual mode only)
-//   0x84: P2 Gamepad IN (Dual mode) / Remote KBM IN (Remote mode)
+//   0x04: Mode 1 Single Vendor HID 0xFF00 OUT / Dual P2 Gamepad OUT
+//   0x84: Mode 1 Single Vendor HID 0xFF00 IN  / Dual P2 Gamepad IN / Remote KBM IN
 // Total active IN = 5 (<= 5 exact fit!), Total active OUT = 4.
 #define EPNUM_HID_OUT         0x01
 #define EPNUM_HID_IN          0x81
@@ -339,16 +348,18 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 #define TUD_WINUSB_CTRL_DESCRIPTOR(_itfnum, _stridx) \
     9, TUSB_DESC_INTERFACE, _itfnum, 0x00, 0x00, 0xFF, 0x57, 0x01, _stridx
 
-#define CONFIG_TOTAL_LEN_DS4          (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
-#define CONFIG_TOTAL_LEN_DS4_DUAL     (CONFIG_TOTAL_LEN_DS4 + TUD_HID_INOUT_DESC_LEN)
-#define CONFIG_TOTAL_LEN_XINPUT       (TUD_CONFIG_DESC_LEN + TUD_XINPUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_WINUSB_CTRL_DESC_LEN)
-#define CONFIG_TOTAL_LEN_XINPUT_DUAL  (CONFIG_TOTAL_LEN_XINPUT + TUD_XINPUT_DESC_LEN)
+#define CONFIG_TOTAL_LEN_DS4_BASE     (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN)
+#define CONFIG_TOTAL_LEN_DS4          (CONFIG_TOTAL_LEN_DS4_BASE + TUD_HID_INOUT_DESC_LEN)
+#define CONFIG_TOTAL_LEN_DS4_DUAL     (CONFIG_TOTAL_LEN_DS4_BASE + TUD_HID_INOUT_DESC_LEN)
+#define CONFIG_TOTAL_LEN_XINPUT_BASE  (TUD_CONFIG_DESC_LEN + TUD_XINPUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_WINUSB_CTRL_DESC_LEN)
+#define CONFIG_TOTAL_LEN_XINPUT       (CONFIG_TOTAL_LEN_XINPUT_BASE + TUD_HID_INOUT_DESC_LEN)
+#define CONFIG_TOTAL_LEN_XINPUT_DUAL  (CONFIG_TOTAL_LEN_XINPUT_BASE + TUD_XINPUT_DESC_LEN)
 #define CONFIG_TOTAL_LEN_REMOTE       (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_AUDIO_SPK_FUNC_DESC_LEN + TUD_AUDIO_MIC_FUNC_DESC_LEN + TUD_HID_DESC_LEN)
 
 static uint8_t const desc_configuration_ds4[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN_DS4, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_DS4_SINGLE, 0, CONFIG_TOTAL_LEN_DS4, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
 
-    // DS4 HID Interface (0) - P1
+    // DS4 HID Interface (0) - P1 (instance 0)
     TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_HID, 7, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report),
                              EPNUM_HID_OUT, EPNUM_HID_IN, CFG_TUD_HID_EP_BUFSIZE, 5),
 
@@ -357,6 +368,10 @@ static uint8_t const desc_configuration_ds4[] = {
 
     // UAC 2.0 Function 2: StadiaWave Mic (Interfaces 3, 4)
     TUD_AUDIO_MIC_FUNC_DESCRIPTOR(ITF_NUM_AUDIO_MIC_CONTROL, 6, EPNUM_AUDIO_IN),
+
+    // Mode 1 Single: Always-on Vendor HID 0xFF00 Interface (5, instance 1, EP 0x04 OUT / 0x84 IN)
+    TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_DS4_VENDOR_HID, 8, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report_remote),
+                             EPNUM_HID2_OUT, EPNUM_HID2_IN, CFG_TUD_HID_EP_BUFSIZE, 5),
 };
 _Static_assert(sizeof(desc_configuration_ds4) == CONFIG_TOTAL_LEN_DS4, "DS4 config desc length mismatch");
 
@@ -380,7 +395,7 @@ static uint8_t const desc_configuration_ds4_dual[] = {
 _Static_assert(sizeof(desc_configuration_ds4_dual) == CONFIG_TOTAL_LEN_DS4_DUAL, "Dual DS4 config desc length mismatch");
 
 static uint8_t const desc_configuration_xinput[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_XINPUT, 0, CONFIG_TOTAL_LEN_XINPUT, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_XINPUT_SINGLE, 0, CONFIG_TOTAL_LEN_XINPUT, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 250),
 
     // Xbox 360 XInput Interface (0) - P1
     TUD_XINPUT_DESCRIPTOR(ITF_NUM_GAMEPAD, 7, EPNUM_HID_IN, EPNUM_HID_OUT),
@@ -393,6 +408,10 @@ static uint8_t const desc_configuration_xinput[] = {
 
     // WinUSB 0-EP Control Interface (5)
     TUD_WINUSB_CTRL_DESCRIPTOR(ITF_NUM_XINPUT_WINUSB, 10),
+
+    // Mode 1 Single: Always-on Vendor HID 0xFF00 Interface (6, instance 0, EP 0x04 OUT / 0x84 IN)
+    TUD_HID_INOUT_DESCRIPTOR(ITF_NUM_XINPUT_VENDOR_HID, 8, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report_remote),
+                             EPNUM_HID2_OUT, EPNUM_HID2_IN, CFG_TUD_HID_EP_BUFSIZE, 5),
 };
 _Static_assert(sizeof(desc_configuration_xinput) == CONFIG_TOTAL_LEN_XINPUT, "XInput config desc length mismatch");
 

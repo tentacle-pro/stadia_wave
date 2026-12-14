@@ -9,6 +9,7 @@ idf_component_register(
         "rtc_endpoint.c"
         "display_rpc.c"
         "usb_bridge.c"
+        "hw_attest.c"
         "game_session.c"
         "proto_gen/controller_message.pb.c"
         "proto_gen/discovery_api.pb.c"
@@ -37,6 +38,9 @@ idf_component_register(
         esp_timer
         esp_ringbuf
         esp_app_format
+        esp_security
+        efuse
+        esp_hw_support
         espressif__cjson
         espressif__usb_device_uac
         espressif__tinyusb

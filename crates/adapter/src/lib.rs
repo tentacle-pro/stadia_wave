@@ -1,6 +1,13 @@
+pub mod attest;
 pub mod audio;
 #[cfg(target_os = "macos")]
 mod macos_hid;
+
+pub use attest::{
+    ATTEST_HMAC_LEN, ATTEST_KEY_SLOT_DEFAULT, ATTEST_MAX_KEY_SLOT, ATTEST_NONCE_LEN, AttestMode,
+    AttestStatus, HardwareAttestation, build_attest_challenge_report, compute_expected_hmac,
+    generate_nonce, probe_hardware_attestation, verify_hardware_attestation,
+};
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -296,6 +303,9 @@ fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
         return None;
     }
     let ver = payload[4];
+    if ver != 1 && ver != 2 {
+        return None;
+    }
     let flags = payload[7];
     let batt = payload[8];
     let firmware_version = if payload.len() > 9 {
@@ -343,10 +353,12 @@ fn parse_status_payload(payload: &[u8]) -> Option<GamepadTelemetry> {
 fn find_winusb_ctrl_interface_num(dev: &nusb::Device) -> u8 {
     if let Ok(cfg) = dev.active_configuration() {
         for group in cfg.interfaces() {
-            if let Some(alt) = group.alt_settings().next() {
-                if alt.class() == 0xFF && alt.subclass() == 0x57 && alt.protocol() == 0x01 {
-                    return group.interface_number();
-                }
+            if let Some(alt) = group.alt_settings().next()
+                && alt.class() == 0xFF
+                && alt.subclass() == 0x57
+                && alt.protocol() == 0x01
+            {
+                return group.interface_number();
             }
         }
     }
@@ -390,13 +402,17 @@ impl GamepadConnection {
                 #[cfg(not(target_os = "macos"))]
                 {
                     let _ = api.refresh_devices();
-                    for info in api.device_list() {
-                        if is_stadiawave_ds4(info) {
-                            let dev = info
-                                .open_device(api)
-                                .context("打开 StadiaWave DS4 设备失败")?;
-                            return Ok(Some(Self::Ds4(dev)));
-                        }
+                    if let Some(info) = api
+                        .device_list()
+                        .find(|info| {
+                            is_stadiawave_ds4(info) && info.usage_page() == USAGE_PAGE_VENDOR
+                        })
+                        .or_else(|| api.device_list().find(|info| is_stadiawave_ds4(info)))
+                    {
+                        let dev = info
+                            .open_device(api)
+                            .context("打开 Stadia Wave DS4 设备失败")?;
+                        return Ok(Some(Self::Ds4(dev)));
                     }
                     Ok(None)
                 }
@@ -698,6 +714,20 @@ impl GamepadConnection {
             }
         }
     }
+
+    pub fn attest_challenge(
+        &self,
+        key_slot: u8,
+        nonce: &[u8; ATTEST_NONCE_LEN],
+    ) -> Result<HardwareAttestation> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => attest::exchange_macos_ds4_attest(key_slot, nonce),
+            #[cfg(not(target_os = "macos"))]
+            Self::Ds4(dev) => attest::exchange_hid_attest(dev, key_slot, nonce),
+            Self::XInput(itf, idx) => attest::exchange_winusb_attest(itf, *idx, key_slot, nonce),
+        }
+    }
 }
 
 /// Wait up to 5s for the Remote HID device (`1209:57A2`) to enumerate after a wake command.
@@ -727,7 +757,8 @@ pub fn enter_remote_mode(api: &mut HidApi) -> Result<()> {
             {
                 let info = api
                     .device_list()
-                    .find(|info| is_stadiawave_ds4(info))
+                    .find(|info| is_stadiawave_ds4(info) && info.usage_page() == USAGE_PAGE_VENDOR)
+                    .or_else(|| api.device_list().find(|info| is_stadiawave_ds4(info)))
                     .context("未找到 StadiaWave DS4 适配器")?;
                 let dev = info
                     .open_device(api)
@@ -900,6 +931,14 @@ impl RemoteConnection {
         self.dev.write(&rep)?;
         Ok(())
     }
+
+    pub fn attest_challenge(
+        &self,
+        key_slot: u8,
+        nonce: &[u8; ATTEST_NONCE_LEN],
+    ) -> Result<HardwareAttestation> {
+        attest::exchange_hid_attest(&self.dev, key_slot, nonce)
+    }
 }
 
 #[cfg(test)]
@@ -954,5 +993,13 @@ mod tests {
         assert_eq!(tel.active_remote_slot, 1);
         assert_eq!(tel.slots[0].battery_percent, Some(88));
         assert_eq!(tel.slots[1].battery_percent, Some(66));
+    }
+
+    #[test]
+    fn parse_status_payload_rejects_attestation_cmd_frames() {
+        let mut att = [0u8; 63];
+        att[0..4].copy_from_slice(SWAV_MAGIC);
+        att[4] = attest::CMD_ATTEST_CHALLENGE;
+        assert!(parse_status_payload(&att).is_none());
     }
 }

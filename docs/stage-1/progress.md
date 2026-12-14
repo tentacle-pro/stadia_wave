@@ -76,3 +76,8 @@
       - **麦克风增益与独立音频设备名**：拆分双 UAC 2.0 Audio Function（`StadiaWave Headphone` + `StadiaWave Mic`），耳机支持 `-50dB..0dB` 音量/静音，麦克风默认 `+12dB`（4x）拾音增益并支持 `-12dB..+24dB` 实时调节与静音。
       - **DS4 HID ↔ Xbox 360 XInput 双模**：默认 DS4 HID（`054C:09CC`）免驱适配 macOS / Linux / 浏览器；拦截 Windows MS OS 1.0 `0xEE` 探测自动切换为复合 XInput（`1209:57A1` + `"MSFT100"` + `XUSB10` Compat ID），使 `usbccgp.sys` 自动拆分 `MI_00` → `xusb22.sys`（Xbox 360 手柄 + 震动）与 `MI_01/MI_03` → `usbaudio2.sys`（双音频设备），并支持长按 `L1 + R1 + Options + Menu` 3 秒短震手动切换持久化 NVS。
       - **一机一密防冲突**：SoftAP 采用 MAC 后两字节唯一 SSID（`StadiaWave-XXXX`）+ 首次启动硬件 RNG 生成并持久化 NVS 的 8 位易读密码（排除 `0/o/1/l/i`）。
+  - **2026-12-13（Workstream A · 生产固件 v2.0 主线合入）**：
+    - 合入 Mode 1 单手柄常驻 Vendor HID `0xFF00`（DS4 `bcdDevice 0x0102` Interface 5 / XInput `bcdDevice 0x0117` Interface 6，均复用 `EP 0x04 / 0x84`；变化 100Hz + 空闲 20Hz 心跳；双人模式下自动让渡给 P2）。
+    - 完成内部 SRAM 零 `catchup` 全量优化：`s_mic_ring`（16KB）、`opus_spk_tx` 48KB 栈（带 PSRAM 兜底）、编解码工作缓冲迁入内部高速 SRAM，`usb_hid_task` 降为 `prio 3`，`rtc_endpoint.c` SRTP/DTLS 热路径收发缓冲改为静态分配消除每 20ms `malloc/free`。
+    - 合入生产级 `hw_attest.{h,c}`（仅保留物理 eFuse `HMAC_UP`，彻底移除 `0x0E` Mock 命令与软件 HMAC 分支），同时打通 HID Feature `0xF0`（`0x0D`）与 WinUSB `0x57`（`0x000C`/`0x000D`）验签通道。
+    - 在 `crates/adapter` 新增 `attest` 模块及 `GamepadConnection::attest_challenge` / `RemoteConnection::attest_challenge` / `probe_hardware_attestation` / `verify_hardware_attestation` 原语；完成 ESP-IDF 固件编译与 `cargo fmt/check/clippy/test`，待 macOS + Windows 10/11 真机验收。
