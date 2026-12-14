@@ -80,4 +80,10 @@
     - 合入 Mode 1 单手柄常驻 Vendor HID `0xFF00`（DS4 `bcdDevice 0x0102` Interface 5 / XInput `bcdDevice 0x0117` Interface 6，均复用 `EP 0x04 / 0x84`；变化 100Hz + 空闲 20Hz 心跳；双人模式下自动让渡给 P2）。
     - 完成内部 SRAM 零 `catchup` 全量优化：`s_mic_ring`（16KB）、`opus_spk_tx` 48KB 栈（带 PSRAM 兜底）、编解码工作缓冲迁入内部高速 SRAM，`usb_hid_task` 降为 `prio 3`，`rtc_endpoint.c` SRTP/DTLS 热路径收发缓冲改为静态分配消除每 20ms `malloc/free`。
     - 合入生产级 `hw_attest.{h,c}`（仅保留物理 eFuse `HMAC_UP`，彻底移除 `0x0E` Mock 命令与软件 HMAC 分支），同时打通 HID Feature `0xF0`（`0x0D`）与 WinUSB `0x57`（`0x000C`/`0x000D`）验签通道。
-    - 在 `crates/adapter` 新增 `attest` 模块及 `GamepadConnection::attest_challenge` / `RemoteConnection::attest_challenge` / `probe_hardware_attestation` / `verify_hardware_attestation` 原语；完成 ESP-IDF 固件编译与 `cargo fmt/check/clippy/test`，待 macOS + Windows 10/11 真机验收。
+    - 在 `crates/adapter` 新增 `attest` 模块及 `GamepadConnection::attest_challenge` / `RemoteConnection::attest_challenge` / `probe_hardware_attestation` / `verify_hardware_attestation` 原语；完成 ESP-IDF 固件编译与 `cargo fmt/check/clippy/test`。
+  - **2026-12-14（Workstream A · macOS + Windows 10/11 双平台真机全项验收通过，v2.0 正式封板）**：
+    - **内存基线**：`mic_ring=SRAM, spk_stack=SRAM, free_internal=172091B`。
+    - **macOS 真机**：DS4 单手柄 `054C:09CC`（`bcdDevice=0x0102`）与 Remote `1209:57A2` 枚举正常，`StadiaWave Headphone`（2ch 48kHz）+ `StadiaWave Mic`（1ch 48kHz）双音频就绪；WebHID `0xFF00`（静止 20Hz / 活动随手柄刷新率 ~45Hz）与 Gamepad API 并发、震动及双人自动升级（`bcdDevice=0x0101`）全通。
+    - **Windows 10/11 真机**：`1209:57A1` 免驱枚举与 4 类原生驱动绑定全部 `OK`（`MI_00 xusb22`、`MI_01/MI_03 usbaudio2`、`MI_05 WINUSB`、`MI_06 HidUsb 0xFF00`）；WebHID + XInput 并发与震动正常；接入 P2 后自动切换为双 XInput（`MI_00 + MI_05 xusb22`，`MI_06 WINUSB`）。
+    - **5 分钟全双工音频压测**：全程 **0 条** `Audio glitch 5s` 告警（`catchup=0, rb_drops=0, isr_gaps=0`）。
+    - **生产级 `hw_attest` 防伪验收**：001 号熔丝样机（`84:c7:bb:57:c1:74`）通过 Rust `host-verifier --entitlement hardware` 与 WebHID `0xF0` 正负向验签（`mode=1`）；未烧录白板（`8c:45:98:90:5a:50`）在尝试下发旧 `0x0E` 指令后仍返回 `status=2 (NotProvisioned), mode=0`，确认 Mock 后门已彻底移除。
