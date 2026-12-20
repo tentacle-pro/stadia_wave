@@ -1,4 +1,9 @@
 tools/devices_db.json
+tools/k_batch_*.json
+tools/batch_register_*.json
+tools/batch_ledger_*.json*
+tools/*.secret
+tools/*.csv
 tools/__pycache__/
 *.pyc
 sdkconfig.old

@@ -87,3 +87,5 @@
     - **Windows 10/11 真机**：`1209:57A1` 免驱枚举与 4 类原生驱动绑定全部 `OK`（`MI_00 xusb22`、`MI_01/MI_03 usbaudio2`、`MI_05 WINUSB`、`MI_06 HidUsb 0xFF00`）；WebHID + XInput 并发与震动正常；接入 P2 后自动切换为双 XInput（`MI_00 + MI_05 xusb22`，`MI_06 WINUSB`）。
     - **5 分钟全双工音频压测**：全程 **0 条** `Audio glitch 5s` 告警（`catchup=0, rb_drops=0, isr_gaps=0`）。
     - **生产级 `hw_attest` 防伪验收**：001 号熔丝样机（`84:c7:bb:57:c1:74`）通过 Rust `host-verifier --entitlement hardware` 与 WebHID `0xF0` 正负向验签（`mode=1`）；未烧录白板（`8c:45:98:90:5a:50`）在尝试下发旧 `0x0E` 指令后仍返回 `status=2 (NotProvisioned), mode=0`，确认 Mock 后门已彻底移除。
+  - **2026-12-14（Workstream B · `hw_attest` `batch_id` 最小扩展）**：
+    - 在 63B `hw_attest_resp_t` 的 `reserved[17]` 中切出 `batch_id[8]`（Offset `46..53`，由 `hw_attest_compute()` 调用 `esp_efuse_read_block(EFUSE_BLK_USER_DATA, out->batch_id, 0, 64)` 读取 `BLOCK_USR_DATA` 前 8 字节 ASCII 批次号，`reserved` 缩为 `9B`），兼容 001 号样机与直烧机全 0 状态；同步更新 `crates/adapter/src/attest.rs` 并验证 `idf.py build` 通过。

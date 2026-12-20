@@ -32,3 +32,12 @@ rustc-ice-*.txt
 build/
 managed_components/
 .cache/
+
+# Commercial secrets, factory handoffs, and local hardware ledgers (Workstream B)
+*.secret
+*.secret.json
+k_batch_*.json
+batch_ledger_*.json
+batch_ledger_*.json*
+devices_db.json
+/services/attest-server/data/

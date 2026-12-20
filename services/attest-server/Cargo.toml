@@ -1,0 +1,29 @@
+[package]
+name = "builderclub-attest-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "attest-server"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum = "0.8"
+chrono = "0.4"
+ed25519-dalek = "3.0.0"
+env_logger = "0.11"
+getrandom = "0.2"
+hex.workspace = true
+log = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+subtle = "2.6"
+tokio.workspace = true
+tower-http = { version = "0.6", features = ["trace", "cors"] }
+uuid.workspace = true
+wave-entitlement.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true

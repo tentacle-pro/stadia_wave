@@ -57,7 +57,7 @@
 - **2026-11-30**：
   - 确立「三模式语音架构」：外部托管采麦（macOS 首选 **VoxtMini**，借助 `voxtmini-ctl` 复用其模型管理、词典与大模型纠错）、上传音频文件（全平台 OpenAI 兼容服务）、实时流式传输（二期按需扩展）。
   - 解决离座 Man-in-the-Loop 交互与双浮窗防冲突：录音阶段由 VoxtMini 展示录音态（支持按 `B` 调 `cancel` 中途取消），传 `--deliver clipboard` 禁止 VoxtMini 自动盲打，松手后通过 `stop --wait --json` 取回纠错文本并弹出 Stadia Wave `A 粘贴 · B 丢弃` 确认浮窗。
-  - 完成 `Wave Companion` `1020 × 520` 精致化重构（macOS 透明标题栏交通灯悬浮、左电脑/中狭长适配器/右手柄拓扑、Type-C 数据线、中央模式切换卡、BLE 配网向导、耳机默认输出检测）与非独占 IOKit DS4 1Hz 遥测（彻底消除 macOS `CFRunLoop` 崩溃与浏览器手柄占用冲突）。
+  - 完成 `Wave Companion` `1020 × 635` 精致化重构（macOS 透明标题栏交通灯悬浮、左电脑/中狭长适配器/右手柄拓扑、Type-C 数据线、中央模式切换卡、BLE 配网向导、耳机默认输出检测）与非独占 IOKit DS4 1Hz 遥测（彻底消除 macOS `CFRunLoop` 崩溃与浏览器手柄占用冲突）。
   - 完成设置页 ASR 完整架构与流式通道补齐（对照 VoxtMini）：`crates/adapter` 新增实时 16kHz PCM 分帧流输出，`apps/companion/src/asr_stream.rs` 实现豆包（SAUC 二进制帧）、阿里云百炼（Inference + Realtime 双协议）与 Google Gemini Live 三大 WebSocket 流式客户端，`asr.rs` 补齐小米 MiMo 与全部 7 个远程预设；设置页采用 macOS 顶部 VoxtMini 推荐卡 + 7 张双列卡片（区分 `流式`/`上传` 标签，豆包弹窗支持可选 App ID）+ 折叠 `› 高级` 区。
   - 完成 Stage 2 Step 5 打包清理：`scripts/package-macos.sh` 与 `scripts/collect-macos-licenses.py` 不再构建或捆绑 `wave-bridge`、`stadiacast`、`stadiacast-provision`，`Wave Companion.app` 成为纯自包含的硬件直连客户端。
   - 新增 Stage 2.5 规划 [flasher-plan.md](./flasher-plan.md)：以独立 crate `crates/flasher` 实现 Stadia 手柄直连 USB 官方固件自由互刷（不打包专有 `.bin`，支持社区镜像拉取 + 本地导入 + 强制 SHA-256 与硬件防变砖护栏）。

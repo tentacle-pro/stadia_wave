@@ -1,28 +1,34 @@
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use nsh_base::{button, dialog, tooltip};
-use nsh_core::element::input;
-use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
+use nsh_base::{button, dialog};
+use nsh_core::element::video;
 use nsh_core::prelude::*;
 use wave_flasher::{
-    FirmwareMode, FirmwareTarget, UsbDeviceState, VerifyReport, classify_build, detect_usb_state,
-    fetch_or_load, flash_unlocked_controller, load_local_firmware, prepare_local_bundle,
-    prepare_target_bundle, verify_oem_controller,
+    FirmwareTarget, MIN_BATTERY_PERCENT, UsbDeviceState, VerifyReport, detect_usb_state,
+    flash_unlocked_controller, prepare_bundled_bundle, verify_oem_controller,
 };
 
 use crate::i18n::{self, Locale};
-use crate::pages::{INK, MINT, MUTED, RULE, control, rule};
+use crate::pages::{INK, MINT, MUTED, control, rule};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SelectedSource {
-    Wifi282115,
-    Bluetooth337784,
-    LocalBin,
-}
+const STADIAMEMORIES_FIRMWARE_URL: &str = "https://github.com/StadiaMemories/firmware";
+const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+const VIDEO_STEP1_FILE: &str = "unlock-step1-plug.mp4";
+const VIDEO_STEP2_FILE: &str = "unlock-step2-combo.mp4";
+
+const BUNDLED_WIFI_282115: &[u8] = include_bytes!(
+    "../assets/ota.282115.stable-channel.gotham-pvt-a.214f6fe20f7b993046c77a9245c5805b056882dc.bin"
+);
+const BUNDLED_BT_337784: &[u8] = include_bytes!("../assets/bruce_pvt_a_prod_signed.bin");
+const BUNDLED_FLASHLOADER: &[u8] = include_bytes!("../assets/restricted_ivt_flashloader.bin");
+const BUNDLED_FCB_GET_VENDOR_ID: &[u8] =
+    include_bytes!("../assets/flashloader_fcb_get_vendor_id.bin");
+const BUNDLED_FCB_W25Q128JW: &[u8] = include_bytes!("../assets/flashloader_fcb_w25q128jw.bin");
 
 #[derive(Clone, Default)]
 struct FlashWorkerState {
@@ -38,57 +44,42 @@ struct VerifyWorkerState {
     checking: bool,
     report: Option<VerifyReport>,
     error: Option<String>,
+    seq: u64,
 }
 
-fn download_firmware(target: FirmwareTarget, downloading: Signal<bool>, message: Signal<String>) {
-    if downloading.get() {
-        return;
-    }
-    downloading.set(true);
-    message.set(String::new());
-    spawn(async move {
-        let result: anyhow::Result<bool> = async {
-            let spec = target.entry();
-            let dialog = SaveDialog::new()
-                .file_name(spec.filename)
-                .filter(FileFilter::new(i18n::t("flasher.dialog_filter"), ["bin"]));
-            let Some(path) = pick_save_path(dialog).await.map_err(anyhow::Error::msg)? else {
-                return Ok(false);
-            };
+#[derive(Default)]
+struct BatteryPollState {
+    auto_verified: bool,
+    last_seq: u64,
+    low_battery_seen: bool,
+    ready_chime_played: bool,
+    next_poll_at: Option<Instant>,
+}
 
-            message.set(i18n::t("flasher.download_in_progress").into());
-            let (mut send, receive) = tokio::sync::oneshot::channel();
-            std::thread::Builder::new().spawn(move || {
-                let result = (|| -> anyhow::Result<()> {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?;
-                    let bytes = runtime.block_on(async {
-                        tokio::select! {
-                            _ = send.closed() => Ok(None),
-                            result = fetch_or_load(spec) => result.map(Some),
-                        }
-                    })?;
-                    if let Some(bytes) = bytes
-                        && !send.is_closed()
-                    {
-                        std::fs::write(path, bytes)?;
-                    }
-                    Ok(())
-                })();
-                let _ = send.send(result);
-            })?;
-            receive.await??;
-            Ok(true)
-        }
-        .await;
-        message.set(match result {
-            Ok(true) => i18n::t("flasher.download_saved").into(),
-            Ok(false) => String::new(),
-            Err(err) => i18n::tf("flasher.download_failed", &[("err", &format!("{err:#}"))]),
-        });
-        downloading.set(false);
-    });
+fn path_to_file_url(path: &Path) -> Option<String> {
+    reqwest::Url::from_file_path(path)
+        .ok()
+        .map(|u| u.to_string())
+}
+
+fn find_bundled_video_url(filename: &str) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidates.push(exe_dir.join("../Resources/assets").join(filename));
+        candidates.push(exe_dir.join("../Resources/nsh/assets").join(filename));
+        candidates.push(exe_dir.join("assets").join(filename));
+        candidates.push(exe_dir.join("nsh/assets").join(filename));
+    }
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join(filename),
+    );
+    let found = candidates.into_iter().find(|p| p.is_file())?;
+    let abs = std::fs::canonicalize(&found).unwrap_or(found);
+    path_to_file_url(&abs)
 }
 
 fn step_pill(idx: usize, label: String, current: usize) -> impl IntoElement {
@@ -124,62 +115,225 @@ fn step_pill(idx: usize, label: String, current: usize) -> impl IntoElement {
         )
 }
 
+fn key_cap(label: &'static str) -> impl IntoElement {
+    view()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .bg(rgb(0x28403c))
+        .border_1()
+        .border_color(rgb(0x4a756c))
+        .child(
+            text(label)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(0xeaf5f2)),
+        )
+}
+
+fn unlock_video_card(
+    locale: Signal<Locale>,
+    title_key: &'static str,
+    desc_key: &'static str,
+    filename: &'static str,
+    combo_labels: &'static [&'static str],
+    highlight: bool,
+    completed: bool,
+) -> impl IntoElement {
+    let border_hex = if completed || highlight {
+        MINT
+    } else {
+        0xdde8e4
+    };
+    let bg_hex = if completed {
+        0xf2faf7
+    } else if highlight {
+        0xf8fcfb
+    } else {
+        0xffffff
+    };
+    let video_url = find_bundled_video_url(filename);
+
+    let media = if let Some(url) = video_url {
+        view()
+            .w_full()
+            .h(px(142.0))
+            .rounded_md()
+            .overflow_hidden()
+            .bg(rgb(0x162220))
+            .child(
+                video(url)
+                    .muted(true)
+                    .repeat(true)
+                    .controls(false)
+                    .paused(false)
+                    .w_full()
+                    .h(px(142.0)),
+            )
+            .into_element()
+    } else {
+        let mut keys_row = view()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .flex_wrap();
+        for (idx, lbl) in combo_labels.iter().enumerate() {
+            if idx > 0 {
+                keys_row = keys_row.child(
+                    text("+")
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0x8bb0a8)),
+                );
+            }
+            keys_row = keys_row.child(key_cap(lbl));
+        }
+        view()
+            .w_full()
+            .h(px(142.0))
+            .p_3()
+            .gap_2()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .bg(rgb(0x162220))
+            .border_1()
+            .border_color(rgb(0x2d4440))
+            .child(
+                view()
+                    .w(px(34.0))
+                    .h(px(34.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgba(0xffffff22))
+                    .border_1()
+                    .border_color(rgba(0xffffff44))
+                    .child(text("▶").text_size(px(13.0)).text_color(rgb(0xdff2ec))),
+            )
+            .child(keys_row)
+            .child(
+                text(i18n::tfr(
+                    locale,
+                    "flasher.video_placeholder_tag",
+                    &[("file", &format!("assets/{filename}"))],
+                ))
+                .text_size(px(9.5))
+                .text_color(rgb(0x90aaa4)),
+            )
+            .into_element()
+    };
+
+    view()
+        .flex_1()
+        .p_3()
+        .gap_2()
+        .rounded_lg()
+        .bg(rgb(bg_hex))
+        .border_1()
+        .border_color(rgb(border_hex))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text(i18n::tr(locale, title_key))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if completed { MINT } else { INK })),
+                )
+                .child(when(
+                    move || completed,
+                    move || {
+                        text("✓")
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(MINT))
+                    },
+                )),
+        )
+        .child(media)
+        .child(
+            text(i18n::tr(locale, desc_key))
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED)),
+        )
+}
+
 pub(crate) fn wizard(
     locale: Signal<Locale>,
     open: Signal<bool>,
     ble_wizard: Signal<bool>,
 ) -> impl IntoElement {
-    // 0 = Select target, 1 = Verify OEM, 2 = Unlock SDP, 3 = Flashing, 4 = Done
+    // 0 = Verify OEM, 1 = Select target, 2 = Unlock SDP, 3 = Flashing, 4 = Done
     let step = signal(0usize);
-    let source = signal(SelectedSource::Wifi282115);
-    let preferred_bt = signal(false);
-    let local_path = signal(String::new());
-    let local_summary = signal(String::new());
-    let local_error = signal(String::new());
-    let local_is_wifi = signal(true);
-    let local_bytes: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let target = signal(FirmwareTarget::WifiGotham282115);
 
     let usb_state = signal(UsbDeviceState::Disconnected);
     let manual_battery_ok = signal(false);
+    let poll_countdown_secs: Signal<Option<u8>> = signal(None);
+    let battery_unlocked_notice = signal(false);
 
     let verify_shared = Arc::new(Mutex::new(VerifyWorkerState::default()));
+    let poll_shared = Arc::new(Mutex::new(BatteryPollState::default()));
     let verify_checking = signal(false);
     let verify_report: Signal<Option<VerifyReport>> = signal(None);
     let verify_error = signal(String::new());
-    let auto_verified = signal(false);
 
     let flash_shared = Arc::new(Mutex::new(FlashWorkerState::default()));
     let flash_running = signal(false);
     let flash_percent = signal(0u8);
     let flash_message = signal(String::new());
     let flash_error = signal(String::new());
-    let downloading = signal(false);
-    let download_message = signal(String::new());
 
     // Background poller: only active while modal is open
     let v_poll = verify_shared.clone();
+    let p_poll = poll_shared.clone();
     let f_poll = flash_shared.clone();
     set_interval(Duration::from_millis(220), move || {
         if !open.get() {
             return;
         }
         let cur_step = step.get();
-        if cur_step == 1 || cur_step == 2 {
+        if cur_step == 0 || cur_step == 2 {
             let next_usb = detect_usb_state();
             if next_usb != usb_state.get() {
-                let became_oem = matches!(next_usb, UsbDeviceState::OemController { .. });
+                let is_oem = matches!(next_usb, UsbDeviceState::OemController { .. });
+                let is_disconnected = matches!(next_usb, UsbDeviceState::Disconnected);
                 usb_state.set(next_usb);
-                if !became_oem {
-                    auto_verified.set(false);
+                if !is_oem {
+                    let mut p = p_poll.lock().unwrap();
+                    p.auto_verified = false;
+                    p.low_battery_seen = false;
+                    p.ready_chime_played = false;
+                    p.next_poll_at = None;
+                    poll_countdown_secs.set(None);
+                    battery_unlocked_notice.set(false);
+                    if is_disconnected {
+                        let mut v = v_poll.lock().unwrap();
+                        v.report = None;
+                        v.error = None;
+                        verify_report.set(None);
+                        verify_error.set(String::new());
+                        manual_battery_ok.set(false);
+                    }
                 }
             }
-            if cur_step == 1
-                && matches!(usb_state.get(), UsbDeviceState::OemController { .. })
-                && !auto_verified.get()
-                && !verify_checking.get()
-            {
-                auto_verified.set(true);
-                trigger_verify(v_poll.clone());
+            if cur_step == 0 && matches!(usb_state.get(), UsbDeviceState::OemController { .. }) {
+                let need_initial = {
+                    let mut p = p_poll.lock().unwrap();
+                    if !p.auto_verified && !verify_checking.get() {
+                        p.auto_verified = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if need_initial {
+                    trigger_verify(v_poll.clone(), false);
+                }
             }
         }
         {
@@ -202,6 +356,62 @@ pub(crate) fn wizard(
             };
             if changed {
                 verify_report.set(v.report.clone());
+            }
+
+            let mut p = p_poll.lock().unwrap();
+            if v.seq != p.last_seq {
+                p.last_seq = v.seq;
+                if cur_step == 0 && v.error.is_none() {
+                    match v.report.as_ref().and_then(|r| r.battery_percent) {
+                        Some(pct) if pct < MIN_BATTERY_PERCENT => {
+                            p.low_battery_seen = true;
+                            p.next_poll_at = Some(Instant::now() + BATTERY_POLL_INTERVAL);
+                            battery_unlocked_notice.set(false);
+                        }
+                        Some(_) => {
+                            p.next_poll_at = None;
+                            poll_countdown_secs.set(None);
+                            if p.low_battery_seen && !p.ready_chime_played {
+                                p.ready_chime_played = true;
+                                battery_unlocked_notice.set(true);
+                                std::thread::spawn(wave_adapter::audio::play_ready_chime);
+                            }
+                        }
+                        None => {
+                            p.next_poll_at = None;
+                            poll_countdown_secs.set(None);
+                        }
+                    }
+                } else {
+                    p.next_poll_at = None;
+                    poll_countdown_secs.set(None);
+                }
+            }
+
+            if cur_step == 0 {
+                if let Some(deadline) = p.next_poll_at {
+                    let now = Instant::now();
+                    if now >= deadline && !v.checking {
+                        p.next_poll_at = None;
+                        poll_countdown_secs.set(None);
+                        drop(p);
+                        drop(v);
+                        trigger_verify(v_poll.clone(), true);
+                    } else {
+                        let rem = deadline
+                            .saturating_duration_since(now)
+                            .as_secs_f32()
+                            .ceil()
+                            .clamp(0.0, 60.0) as u8;
+                        if poll_countdown_secs.get() != Some(rem) {
+                            poll_countdown_secs.set(Some(rem));
+                        }
+                    }
+                } else if poll_countdown_secs.get().is_some() {
+                    poll_countdown_secs.set(None);
+                }
+            } else if poll_countdown_secs.get().is_some() {
+                poll_countdown_secs.set(None);
             }
         }
         {
@@ -228,43 +438,37 @@ pub(crate) fn wizard(
 
     let reset_all = {
         let v_reset = verify_shared.clone();
+        let p_reset = poll_shared.clone();
         let f_reset = flash_shared.clone();
-        let l_reset = local_bytes.clone();
         move || {
             if flash_running.get() {
                 return;
             }
             step.set(0);
+            target.set(FirmwareTarget::WifiGotham282115);
             manual_battery_ok.set(false);
-            auto_verified.set(false);
+            poll_countdown_secs.set(None);
+            battery_unlocked_notice.set(false);
             verify_report.set(None);
             verify_error.set(String::new());
             flash_percent.set(0);
             flash_message.set(String::new());
             flash_error.set(String::new());
-            downloading.set(false);
-            download_message.set(String::new());
             *v_reset.lock().unwrap() = VerifyWorkerState::default();
+            *p_reset.lock().unwrap() = BatteryPollState::default();
             *f_reset.lock().unwrap() = FlashWorkerState::default();
-            let _ = l_reset;
             open.set(false);
         }
     };
 
     let start_flash = {
         let f_start = flash_shared.clone();
-        let l_bytes = local_bytes.clone();
         move || {
-            let sel = source.get();
-            let maybe_local = if sel == SelectedSource::LocalBin {
-                l_bytes.lock().unwrap().clone()
-            } else {
-                None
+            let sel = target.get();
+            let fw_bytes: &'static [u8] = match sel {
+                FirmwareTarget::WifiGotham282115 => BUNDLED_WIFI_282115,
+                FirmwareTarget::BluetoothBruce337784 => BUNDLED_BT_337784,
             };
-            if sel == SelectedSource::LocalBin && maybe_local.is_none() {
-                flash_error.set(i18n::t("flasher.err_load_local_bin").into());
-                return;
-            }
             {
                 let mut f = f_start.lock().unwrap();
                 f.running = true;
@@ -277,29 +481,12 @@ pub(crate) fn wizard(
             let f_bg = f_start.clone();
             std::thread::spawn(move || {
                 let res: anyhow::Result<()> = (|| {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?;
-                    let bundle = match sel {
-                        SelectedSource::Wifi282115 => rt.block_on(prepare_target_bundle(
-                            FirmwareTarget::WifiGotham282115,
-                            |msg| {
-                                f_bg.lock().unwrap().message = msg.to_owned();
-                            },
-                        ))?,
-                        SelectedSource::Bluetooth337784 => rt.block_on(prepare_target_bundle(
-                            FirmwareTarget::BluetoothBruce337784,
-                            |msg| {
-                                f_bg.lock().unwrap().message = msg.to_owned();
-                            },
-                        ))?,
-                        SelectedSource::LocalBin => {
-                            let bytes = maybe_local.unwrap();
-                            rt.block_on(prepare_local_bundle(bytes, |msg| {
-                                f_bg.lock().unwrap().message = msg.to_owned();
-                            }))?
-                        }
-                    };
+                    let bundle = prepare_bundled_bundle(
+                        fw_bytes,
+                        BUNDLED_FLASHLOADER,
+                        BUNDLED_FCB_GET_VENDOR_ID,
+                        BUNDLED_FCB_W25Q128JW,
+                    )?;
                     flash_unlocked_controller(&bundle, |p| {
                         let mut guard = f_bg.lock().unwrap();
                         guard.percent = p.percent;
@@ -330,7 +517,7 @@ pub(crate) fn wizard(
             let close_done = reset_all.clone();
             let close_to_ble = reset_all.clone();
             let v_retry = verify_shared.clone();
-            let l_load = local_bytes.clone();
+            let p_retry = poll_shared.clone();
             let do_flash = start_flash.clone();
             let do_retry_flash = start_flash.clone();
 
@@ -344,7 +531,7 @@ pub(crate) fn wizard(
                         .bg(rgba(0x17232166))
                         .child(
                             view()
-                                .w(px(560.0))
+                                .w(px(620.0))
                                 .p_5()
                                 .gap_3()
                                 .rounded_lg()
@@ -375,7 +562,7 @@ pub(crate) fn wizard(
                                         ),
                                 )
                                 .child(
-                                    // Stepper pills
+                                    // Stepper pills: Verify -> Target -> Unlock -> Flash -> Done
                                     dynamic(move || {
                                         let _ = locale.get();
                                         let cur = step.get();
@@ -384,420 +571,20 @@ pub(crate) fn wizard(
                                             .items_center()
                                             .gap_1()
                                             .flex_wrap()
-                                            .child(step_pill(0, i18n::tr(locale, "flasher.step_target"), cur))
-                                            .child(step_pill(1, i18n::tr(locale, "flasher.step_verify"), cur))
+                                            .child(step_pill(0, i18n::tr(locale, "flasher.step_verify"), cur))
+                                            .child(step_pill(1, i18n::tr(locale, "flasher.step_target"), cur))
                                             .child(step_pill(2, i18n::tr(locale, "flasher.step_unlock"), cur))
                                             .child(step_pill(3, i18n::tr(locale, "flasher.step_flash"), cur))
                                             .child(step_pill(4, i18n::tr(locale, "flasher.step_done"), cur))
                                     }),
                                 )
                                 .child(rule())
-                                .child(when(
-                                    move || !download_message.get().is_empty(),
-                                    move || text(move || download_message.get())
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(INK)),
-                                ))
-                                // Step 0: Target Firmware Selection
+                                // Step 0: USB Direct Verify (18D1:9400) + Charging Wait
                                 .child(when(
                                     move || step.get() == 0,
                                     move || {
-                                        let l_load = l_load.clone();
-                                        view()
-                                            .gap_3()
-                                            .child(
-                                                text(move || i18n::tr(locale, "flasher.select_prompt"))
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(MUTED)),
-                                            )
-                                            .child(
-                                                view()
-                                                    .flex_row()
-                                                    .gap_3()
-                                                    .child(
-                                                        button()
-                                                            .flex_1()
-                                                            .on_press(move || {
-                                                                source.set(SelectedSource::Wifi282115);
-                                                                preferred_bt.set(false);
-                                                                local_summary.set(String::new());
-                                                                local_error.set(String::new());
-                                                            })
-                                                            .child(
-                                                                view()
-                                                                    .flex_1()
-                                                                    .p_3()
-                                                                    .gap_2()
-                                                                    .rounded_lg()
-                                                                    .bg(move || {
-                                                                        rgb(if source.get() == SelectedSource::Wifi282115 {
-                                                                            0xf2faf7
-                                                                        } else {
-                                                                            0xffffff
-                                                                        })
-                                                                    })
-                                                                    .border_1()
-                                                                    .border_color(move || {
-                                                                        rgb(if source.get() == SelectedSource::Wifi282115 {
-                                                                            MINT
-                                                                        } else {
-                                                                            0xdde8e4
-                                                                        })
-                                                                    })
-                                                                    .child(
-                                                                        view()
-                                                                            .flex_row()
-                                                                            .items_center()
-                                                                            .gap_2()
-                                                                            .child(
-                                                                                text(move || i18n::tr(locale, "flasher.wifi_mode"))
-                                                                                    .text_size(px(14.0))
-                                                                                    .font_weight(FontWeight::SEMIBOLD),
-                                                                            )
-                                                                            .child(
-                                                                                view()
-                                                                                    .px_2()
-                                                                                    .py_1()
-                                                                                    .rounded_sm()
-                                                                                    .bg(rgb(0xd7efe8))
-                                                                                    .child(
-                                                                                        text(move || i18n::tr(locale, "flasher.wifi_recommended"))
-                                                                                            .text_size(px(10.0))
-                                                                                            .font_weight(FontWeight::MEDIUM)
-                                                                                            .text_color(rgb(MINT)),
-                                                                                    ),
-                                                                            ),
-                                                                    )
-                                                                    .child(
-                                                                        text(move || i18n::tr(locale, "flasher.wifi_desc"))
-                                                                            .text_size(px(11.5))
-                                                                            .text_color(rgb(MUTED)),
-                                                                    ),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        button()
-                                                            .flex_1()
-                                                            .on_press(move || {
-                                                                source.set(SelectedSource::Bluetooth337784);
-                                                                preferred_bt.set(true);
-                                                                local_summary.set(String::new());
-                                                                local_error.set(String::new());
-                                                            })
-                                                            .child(
-                                                                view()
-                                                                    .flex_1()
-                                                                    .p_3()
-                                                                    .gap_2()
-                                                                    .rounded_lg()
-                                                                    .bg(move || {
-                                                                        rgb(if source.get() == SelectedSource::Bluetooth337784 {
-                                                                            0xfef9f2
-                                                                        } else {
-                                                                            0xffffff
-                                                                        })
-                                                                    })
-                                                                    .border_1()
-                                                                    .border_color(move || {
-                                                                        rgb(if source.get() == SelectedSource::Bluetooth337784 {
-                                                                            0xd97706
-                                                                        } else {
-                                                                            0xdde8e4
-                                                                        })
-                                                                    })
-                                                                    .child(
-                                                                        view()
-                                                                            .flex_row()
-                                                                            .items_center()
-                                                                            .gap_2()
-                                                                            .child(
-                                                                                text(move || i18n::tr(locale, "flasher.bt_mode"))
-                                                                                    .text_size(px(14.0))
-                                                                                    .font_weight(FontWeight::SEMIBOLD),
-                                                                            )
-                                                                            .child(
-                                                                                view()
-                                                                                    .px_2()
-                                                                                    .py_1()
-                                                                                    .rounded_sm()
-                                                                                    .bg(rgb(0xedf4f2))
-                                                                                    .child(
-                                                                                        text("337784")
-                                                                                            .text_size(px(10.0))
-                                                                                            .text_color(rgb(MUTED)),
-                                                                                    ),
-                                                                            ),
-                                                                    )
-                                                                    .child(
-                                                                        text(move || i18n::tr(locale, "flasher.bt_desc"))
-                                                                            .text_size(px(11.5))
-                                                                            .text_color(rgb(0xb45309)),
-                                                                    ),
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(
-                                                // Optional local .bin import row
-                                                view()
-                                                    .p_2()
-                                                    .gap_2()
-                                                    .rounded_md()
-                                                    .bg(rgb(0xf4f8f7))
-                                                    .border_1()
-                                                    .border_color(move || {
-                                                        rgb(if source.get() == SelectedSource::LocalBin {
-                                                            MINT
-                                                        } else {
-                                                            0xdde8e4
-                                                        })
-                                                    })
-                                                    .child({
-                                                        let l_pick = l_load.clone();
-                                                        let l_manual = l_load.clone();
-                                                        view()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .child(
-                                                                text(move || i18n::tr(locale, "flasher.or_import_local"))
-                                                                    .text_size(px(11.5))
-                                                                    .text_color(rgb(MUTED)),
-                                                            )
-                                                            .child(
-                                                                button()
-                                                                    .disabled(move || downloading.get())
-                                                                    .on_press(move || {
-                                                                        download_firmware(FirmwareTarget::WifiGotham282115, downloading, download_message);
-                                                                    })
-                                                                    .child(
-                                                                        view()
-                                                                            .w(px(24.0))
-                                                                            .h(px(24.0))
-                                                                            .flex_none()
-                                                                            .items_center()
-                                                                            .justify_center()
-                                                                            .rounded_md()
-                                                                            .bg(rgb(0xe8f3f0))
-                                                                            .border_1()
-                                                                            .border_color(rgb(0xcbe2db))
-                                                                            .tooltip(
-                                                                                tooltip().delay(180.0).child(
-                                                                                    view()
-                                                                                        .px_2()
-                                                                                        .py_1()
-                                                                                        .rounded_md()
-                                                                                        .bg(rgb(0x1f2d2a))
-                                                                                        .text_color(rgb(0xf4f8f7))
-                                                                                        .text_size(px(11.5))
-                                                                                        .child(text(move || i18n::tr(locale, "flasher.download_282115_tooltip"))),
-                                                                                ),
-                                                                            )
-                                                                            .child(
-                                                                                text("↓")
-                                                                                    .text_size(px(12.5))
-                                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                                    .text_color(rgb(MINT)),
-                                                                            ),
-                                                                    ),
-                                                            )
-                                                            .child(
-                                                                input()
-                                                                    .value(move || local_path.get())
-                                                                    .placeholder(move || {
-                                                                        if preferred_bt.get() {
-                                                                            "bruce_pvt_a_prod_signed.bin"
-                                                                        } else {
-                                                                            "ota.282115.stable-channel.gotham-pvt-a...bin"
-                                                                        }
-                                                                    })
-                                                                    .on_change(move |v: &str| {
-                                                                        local_path.set(v.to_owned());
-                                                                    })
-                                                                    .flex_1()
-                                                                    .h(px(28.0))
-                                                                    .px_2()
-                                                                    .rounded_md()
-                                                                    .border(px(1.0))
-                                                                    .border_color(rgb(RULE)),
-                                                            )
-                                                            .child(
-                                                                button()
-                                                                    .on_press(move || {
-                                                                        let l_pick = l_pick.clone();
-                                                                        spawn(async move {
-                                                                            let dlg = OpenDialog::files()
-                                                                                .title(i18n::t("flasher.dialog_title"))
-                                                                                .filter(FileFilter::new(
-                                                                                    i18n::t("flasher.dialog_filter"),
-                                                                                    ["bin"],
-                                                                                ));
-                                                                            match pick_paths(dlg).await {
-                                                                                Ok(Some(paths)) => {
-                                                                                    if let Some(chosen) = paths.into_iter().next() {
-                                                                                        local_path.set(chosen.to_string_lossy().into_owned());
-                                                                                        match load_local_firmware(&chosen) {
-                                                                                            Ok((bytes, info, _)) => {
-                                                                                                let mode = classify_build(info.build_id_high);
-                                                                                                local_is_wifi.set(mode == FirmwareMode::WifiGotham);
-                                                                                                *l_pick.lock().unwrap() = Some(bytes);
-                                                                                                local_error.set(String::new());
-                                                                                                local_summary.set(i18n::tf(
-                                                                                                    "flasher.local_selected",
-                                                                                                    &[
-                                                                                                        ("build", &info.build_id_high.to_string()),
-                                                                                                        ("kind", mode.label()),
-                                                                                                        ("size", info.partition.name),
-                                                                                                        ("crc", &format!("{:08X}", info.partition.offset)),
-                                                                                                    ],
-                                                                                                ));
-                                                                                                source.set(SelectedSource::LocalBin);
-                                                                                            }
-                                                                                            Err(err) => {
-                                                                                                local_summary.set(String::new());
-                                                                                                local_error.set(format!("{err:#}"));
-                                                                                            }
-                                                                                        }
-                                                                                    }
-                                                                                }
-                                                                                Ok(None) => {}
-                                                                                Err(err) => {
-                                                                                    local_error.set(i18n::tf("flasher.err_open_dialog", &[("err", &err.to_string())]));
-                                                                                }
-                                                                            }
-                                                                        });
-                                                                    })
-                                                                    .child(
-                                                                        control().child(
-                                                                            text(move || i18n::tr(locale, "flasher.choose_file")).text_size(px(11.5)),
-                                                                        ),
-                                                                    ),
-                                                            )
-                                                            .child(
-                                                                button()
-                                                                    .on_press(move || {
-                                                                        let p = local_path.get();
-                                                                        let trimmed = p.trim();
-                                                                        if trimmed.is_empty() {
-                                                                            local_error.set(i18n::t("flasher.err_empty_path").into());
-                                                                            return;
-                                                                        }
-                                                                        match load_local_firmware(&PathBuf::from(trimmed)) {
-                                                                            Ok((bytes, info, _)) => {
-                                                                                let mode = classify_build(info.build_id_high);
-                                                                                local_is_wifi.set(mode == FirmwareMode::WifiGotham);
-                                                                                *l_manual.lock().unwrap() = Some(bytes);
-                                                                                local_error.set(String::new());
-                                                                                local_summary.set(i18n::tf(
-                                                                                    "flasher.local_selected",
-                                                                                    &[
-                                                                                        ("build", &info.build_id_high.to_string()),
-                                                                                        ("kind", mode.label()),
-                                                                                        ("size", info.partition.name),
-                                                                                        ("crc", &format!("{:08X}", info.partition.offset)),
-                                                                                    ],
-                                                                                ));
-                                                                                source.set(SelectedSource::LocalBin);
-                                                                            }
-                                                                            Err(err) => {
-                                                                                local_summary.set(String::new());
-                                                                                local_error.set(format!("{err:#}"));
-                                                                            }
-                                                                        }
-                                                                    })
-                                                                    .child(
-                                                                        control().child(
-                                                                            text(move || i18n::tr(locale, "flasher.verify_btn")).text_size(px(11.5)),
-                                                                        ),
-                                                                    ),
-                                                            )
-                                                    })
-                                                    .child(when(
-                                                        move || !local_summary.get().is_empty(),
-                                                        move || {
-                                                            text(move || local_summary.get())
-                                                                .text_size(px(11.0))
-                                                                .text_color(rgb(MINT))
-                                                        },
-                                                    ))
-                                                    .child(when(
-                                                        move || !local_error.get().is_empty(),
-                                                        move || {
-                                                            text(move || local_error.get())
-                                                                .text_size(px(11.0))
-                                                                .text_color(rgb(0xb91c1c))
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                text(move || i18n::tr(locale, "flasher.safety_note"))
-                                                    .text_size(px(11.0))
-                                                    .text_color(rgb(MUTED)),
-                                            )
-                                            .child(
-                                                view()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap_2()
-                                                    .child(
-                                                        text(move || match source.get() {
-                                                            SelectedSource::Wifi282115 => {
-                                                                i18n::tr(locale, "flasher.target_wifi")
-                                                            }
-                                                            SelectedSource::Bluetooth337784 => {
-                                                                i18n::tr(locale, "flasher.target_bt")
-                                                            }
-                                                            SelectedSource::LocalBin => {
-                                                                let kind = if local_is_wifi.get() {
-                                                                    "Wi-Fi".to_string()
-                                                                } else {
-                                                                    i18n::tr(locale, "flasher.kind_bt")
-                                                                };
-                                                                i18n::tfr(locale, "flasher.target_local", &[("kind", &kind)])
-                                                            }
-                                                        })
-                                                        .text_size(px(11.5))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(rgb(MINT)),
-                                                    )
-                                                    .child(
-                                                        button()
-                                                            .disabled(move || downloading.get())
-                                                            .on_press(move || {
-                                                                auto_verified.set(false);
-                                                                step.set(1);
-                                                            })
-                                                            .child(
-                                                                view()
-                                                                    .px_4()
-                                                                    .py_1()
-                                                                    .rounded_md()
-                                                                    .bg(rgb(MINT))
-                                                                    .child(
-                                                                        text(move || i18n::tr(locale, "flasher.next_verify"))
-                                                                            .text_size(px(12.0))
-                                                                            .font_weight(FontWeight::MEDIUM)
-                                                                            .text_color(rgb(0xffffff)),
-                                                                    ),
-                                                            ),
-                                                    ),
-                                            )
-                                    },
-                                ))
-                                // Step 1: USB Direct Verify (18D1:9400)
-                                .child(when(
-                                    move || step.get() == 1,
-                                    move || {
                                         let v_retry = v_retry.clone();
-                                        let target_opt = move || match source.get() {
-                                            SelectedSource::Wifi282115 => Some(FirmwareTarget::WifiGotham282115),
-                                            SelectedSource::Bluetooth337784 => Some(FirmwareTarget::BluetoothBruce337784),
-                                            SelectedSource::LocalBin => Some(if local_is_wifi.get() {
-                                                FirmwareTarget::WifiGotham282115
-                                            } else {
-                                                FirmwareTarget::BluetoothBruce337784
-                                            }),
-                                        };
+                                        let p_retry = p_retry.clone();
                                         let can_proceed = move || {
                                             if matches!(
                                                 usb_state.get(),
@@ -808,12 +595,9 @@ pub(crate) fn wizard(
                                             let Some(rep) = verify_report.get() else {
                                                 return false;
                                             };
-                                            if let Some(t) = target_opt()
-                                                && rep.check_allowed(t).is_err()
-                                            {
-                                                return false;
-                                            }
-                                            rep.battery_percent.is_some() || manual_battery_ok.get()
+                                            rep.is_battery_ready()
+                                                || (rep.battery_percent.is_none()
+                                                    && manual_battery_ok.get())
                                         };
 
                                         view()
@@ -861,7 +645,9 @@ pub(crate) fn wizard(
                                                             .text_color(rgb(MUTED)),
                                                     ),
                                                 UsbDeviceState::OemController { .. } => {
-                                                    if verify_checking.get() {
+                                                    let rep_opt = verify_report.get();
+                                                    let is_checking = verify_checking.get();
+                                                    if is_checking && rep_opt.is_none() {
                                                         return view()
                                                             .p_3()
                                                             .rounded_md()
@@ -873,7 +659,7 @@ pub(crate) fn wizard(
                                                             );
                                                     }
                                                     let err = verify_error.get();
-                                                    if !err.is_empty() {
+                                                    if !err.is_empty() && rep_opt.is_none() {
                                                         return view()
                                                             .p_3()
                                                             .gap_1()
@@ -887,69 +673,135 @@ pub(crate) fn wizard(
                                                                     .text_color(rgb(0xb91c1c)),
                                                             );
                                                     }
-                                                    if let Some(rep) = verify_report.get() {
-                                                        let gate_err = target_opt()
-                                                            .and_then(|t| rep.check_allowed(t).err())
-                                                            .map(|e| format!("{e:#}"));
-                                                        let has_gate_err = gate_err.is_some();
+                                                    if let Some(rep) = rep_opt {
                                                         let batt_str = match rep.battery_percent {
                                                             Some(pct) => format!("{pct}%"),
                                                             None => i18n::tr(locale, "flasher.unreadable"),
                                                         };
+                                                        let low_batt = rep
+                                                            .battery_percent
+                                                            .filter(|&pct| pct < MIN_BATTERY_PERCENT);
                                                         let need_manual = rep.battery_percent.is_none();
                                                         return view()
-                                                            .p_3()
                                                             .gap_2()
-                                                            .rounded_md()
-                                                            .bg(rgb(0xf4faf8))
-                                                            .border_1()
-                                                            .border_color(rgb(0xb8ddd4))
                                                             .child(
-                                                                text(i18n::tr(locale, "flasher.oem_detected"))
-                                                                    .text_size(px(12.5))
-                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                    .text_color(rgb(MINT)),
-                                                            )
-                                                            .child(
-                                                                text(i18n::tfr(
-                                                                    locale,
-                                                                    "flasher.oem_info",
-                                                                    &[
-                                                                        ("serial", &rep.serial_number),
-                                                                        ("rev", &format!("{:?}", rep.hardware)),
-                                                                        ("fw", &rep.build_number.to_string()),
-                                                                        ("kind", rep.mode.label()),
-                                                                        ("bat", &batt_str),
-                                                                    ],
-                                                                ))
-                                                                .text_size(px(11.5))
-                                                                .text_color(rgb(INK)),
-                                                            )
-                                                            .child(when(
-                                                                move || has_gate_err,
-                                                                move || {
-                                                                    text(gate_err.clone().unwrap_or_default())
+                                                                view()
+                                                                    .p_3()
+                                                                    .gap_2()
+                                                                    .rounded_md()
+                                                                    .bg(rgb(0xf4faf8))
+                                                                    .border_1()
+                                                                    .border_color(rgb(0xb8ddd4))
+                                                                    .child(
+                                                                        view()
+                                                                            .flex_row()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .child(
+                                                                                text(i18n::tr(locale, "flasher.oem_detected"))
+                                                                                    .text_size(px(12.5))
+                                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                                    .text_color(rgb(MINT)),
+                                                                            )
+                                                                            .child(when(
+                                                                                move || is_checking,
+                                                                                move || {
+                                                                                    text(i18n::tr(locale, "flasher.refreshing_battery"))
+                                                                                        .text_size(px(11.0))
+                                                                                        .text_color(rgb(MUTED))
+                                                                                },
+                                                                            )),
+                                                                    )
+                                                                    .child(
+                                                                        text(i18n::tfr(
+                                                                            locale,
+                                                                            "flasher.oem_info",
+                                                                            &[
+                                                                                ("serial", &rep.serial_number),
+                                                                                ("rev", &format!("{:?}", rep.hardware)),
+                                                                                ("fw", &rep.build_number.to_string()),
+                                                                                ("kind", rep.mode.label()),
+                                                                                ("bat", &batt_str),
+                                                                            ],
+                                                                        ))
                                                                         .text_size(px(11.5))
-                                                                        .text_color(rgb(0xb91c1c))
-                                                                },
-                                                            ))
+                                                                        .text_color(rgb(INK)),
+                                                                    )
+                                                                    .child(when(
+                                                                        move || need_manual,
+                                                                        move || {
+                                                                            button()
+                                                                                .on_press(move || {
+                                                                                    manual_battery_ok.set(!manual_battery_ok.get());
+                                                                                })
+                                                                                .child(
+                                                                                    text(move || {
+                                                                                        if manual_battery_ok.get() {
+                                                                                            i18n::tr(locale, "flasher.battery_checked")
+                                                                                        } else {
+                                                                                            i18n::tr(locale, "flasher.battery_unchecked")
+                                                                                        }
+                                                                                    })
+                                                                                    .text_size(px(11.5))
+                                                                                    .text_color(rgb(0xb45309)),
+                                                                                )
+                                                                        },
+                                                                    )),
+                                                            )
                                                             .child(when(
-                                                                move || need_manual,
+                                                                move || low_batt.is_some(),
                                                                 move || {
-                                                                    button()
-                                                                        .on_press(move || {
-                                                                            manual_battery_ok.set(!manual_battery_ok.get());
-                                                                        })
+                                                                    let pct = low_batt.unwrap_or(0);
+                                                                    view()
+                                                                        .p_3()
+                                                                        .gap_1()
+                                                                        .rounded_md()
+                                                                        .bg(rgb(0xfffbeb))
+                                                                        .border_1()
+                                                                        .border_color(rgb(0xfde68a))
+                                                                        .child(
+                                                                            text(i18n::tfr(
+                                                                                locale,
+                                                                                "flasher.charging_wait_title",
+                                                                                &[("pct", &pct.to_string())],
+                                                                            ))
+                                                                            .text_size(px(12.0))
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .text_color(rgb(0x92400e)),
+                                                                        )
                                                                         .child(
                                                                             text(move || {
-                                                                                if manual_battery_ok.get() {
-                                                                                    i18n::tr(locale, "flasher.battery_checked")
-                                                                                } else {
-                                                                                    i18n::tr(locale, "flasher.battery_unchecked")
-                                                                                }
+                                                                                let sec = poll_countdown_secs
+                                                                                    .get()
+                                                                                    .unwrap_or(60);
+                                                                                i18n::tfr(
+                                                                                    locale,
+                                                                                    "flasher.charging_wait_countdown",
+                                                                                    &[("sec", &sec.to_string())],
+                                                                                )
                                                                             })
                                                                             .text_size(px(11.5))
                                                                             .text_color(rgb(0xb45309)),
+                                                                        )
+                                                                },
+                                                            ))
+                                                            .child(when(
+                                                                move || battery_unlocked_notice.get(),
+                                                                move || {
+                                                                    view()
+                                                                        .p_2()
+                                                                        .rounded_md()
+                                                                        .bg(rgb(0xedf7f4))
+                                                                        .border_1()
+                                                                        .border_color(rgb(0xb8ddd4))
+                                                                        .child(
+                                                                            text(i18n::tr(
+                                                                                locale,
+                                                                                "flasher.battery_ready_notice",
+                                                                            ))
+                                                                            .text_size(px(11.5))
+                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                            .text_color(rgb(MINT)),
                                                                         )
                                                                 },
                                                             ));
@@ -961,23 +813,298 @@ pub(crate) fn wizard(
                                                 view()
                                                     .flex_row()
                                                     .items_center()
+                                                    .justify_end()
+                                                    .gap_2()
+                                                    .child(
+                                                        button()
+                                                            .disabled(move || verify_checking.get())
+                                                            .on_press(move || {
+                                                                {
+                                                                    let mut p = p_retry.lock().unwrap();
+                                                                    p.next_poll_at = None;
+                                                                }
+                                                                poll_countdown_secs.set(None);
+                                                                trigger_verify(v_retry.clone(), false);
+                                                            })
+                                                            .child(
+                                                                control().child(
+                                                                    text(move || i18n::tr(locale, "flasher.reverify"))
+                                                                        .text_size(px(12.0)),
+                                                                ),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        button()
+                                                            .disabled(move || !can_proceed())
+                                                            .on_press(move || step.set(1))
+                                                            .child(
+                                                                view()
+                                                                    .px_4()
+                                                                    .py_1()
+                                                                    .rounded_md()
+                                                                    .bg(move || {
+                                                                        rgb(if can_proceed() {
+                                                                            MINT
+                                                                        } else {
+                                                                            0xc5d3ce
+                                                                        })
+                                                                    })
+                                                                    .child(
+                                                                        text(move || i18n::tr(locale, "flasher.next_target"))
+                                                                            .text_size(px(12.0))
+                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                            .text_color(rgb(0xffffff)),
+                                                                    ),
+                                                            ),
+                                                    ),
+                                            )
+                                    },
+                                ))
+                                // Step 1: Select Bundled Official Firmware Target
+                                .child(when(
+                                    move || step.get() == 1,
+                                    move || {
+                                        let gate_err = move || {
+                                            verify_report
+                                                .get()
+                                                .and_then(|rep| rep.check_allowed(target.get()).err())
+                                                .map(|e| format!("{e:#}"))
+                                        };
+                                        let can_proceed = move || gate_err().is_none();
+
+                                        view()
+                                            .gap_3()
+                                            .child(when(
+                                                move || verify_report.get().is_some(),
+                                                move || {
+                                                    let rep = verify_report.get().unwrap();
+                                                    let bat = rep
+                                                        .battery_percent
+                                                        .map(|p| format!("{p}%"))
+                                                        .unwrap_or_else(|| {
+                                                            i18n::tr(locale, "flasher.unreadable")
+                                                        });
+                                                    view()
+                                                        .px_3()
+                                                        .py_2()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xf4f8f7))
+                                                        .border_1()
+                                                        .border_color(rgb(0xdbe7e3))
+                                                        .child(
+                                                            text(i18n::tfr(
+                                                                locale,
+                                                                "flasher.current_fw_banner",
+                                                                &[
+                                                                    ("fw", &rep.build_number.to_string()),
+                                                                    ("kind", rep.mode.label()),
+                                                                    ("bat", &bat),
+                                                                ],
+                                                            ))
+                                                            .text_size(px(11.5))
+                                                            .text_color(rgb(INK)),
+                                                        )
+                                                },
+                                            ))
+                                            .child(
+                                                text(move || i18n::tr(locale, "flasher.select_prompt"))
+                                                    .text_size(px(12.0))
+                                                    .text_color(rgb(MUTED)),
+                                            )
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .gap_3()
+                                                    .child(
+                                                        button()
+                                                            .flex_1()
+                                                            .on_press(move || {
+                                                                target.set(FirmwareTarget::WifiGotham282115);
+                                                            })
+                                                            .child(
+                                                                view()
+                                                                    .flex_1()
+                                                                    .p_3()
+                                                                    .gap_2()
+                                                                    .rounded_lg()
+                                                                    .bg(move || {
+                                                                        rgb(if target.get() == FirmwareTarget::WifiGotham282115 {
+                                                                            0xf2faf7
+                                                                        } else {
+                                                                            0xffffff
+                                                                        })
+                                                                    })
+                                                                    .border_1()
+                                                                    .border_color(move || {
+                                                                        rgb(if target.get() == FirmwareTarget::WifiGotham282115 {
+                                                                            MINT
+                                                                        } else {
+                                                                            0xdde8e4
+                                                                        })
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .flex_row()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .child(
+                                                                                text(move || i18n::tr(locale, "flasher.wifi_mode"))
+                                                                                    .text_size(px(14.0))
+                                                                                    .font_weight(FontWeight::SEMIBOLD),
+                                                                            )
+                                                                            .child(
+                                                                                view()
+                                                                                    .px_2()
+                                                                                    .py_1()
+                                                                                    .rounded_sm()
+                                                                                    .bg(rgb(0xd7efe8))
+                                                                                    .child(
+                                                                                        text(move || i18n::tr(locale, "flasher.wifi_recommended"))
+                                                                                            .text_size(px(10.0))
+                                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                                            .text_color(rgb(MINT)),
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        text(move || i18n::tr(locale, "flasher.wifi_desc"))
+                                                                            .text_size(px(11.5))
+                                                                            .text_color(rgb(MUTED)),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        button()
+                                                            .flex_1()
+                                                            .on_press(move || {
+                                                                target.set(FirmwareTarget::BluetoothBruce337784);
+                                                            })
+                                                            .child(
+                                                                view()
+                                                                    .flex_1()
+                                                                    .p_3()
+                                                                    .gap_2()
+                                                                    .rounded_lg()
+                                                                    .bg(move || {
+                                                                        rgb(if target.get() == FirmwareTarget::BluetoothBruce337784 {
+                                                                            0xfef9f2
+                                                                        } else {
+                                                                            0xffffff
+                                                                        })
+                                                                    })
+                                                                    .border_1()
+                                                                    .border_color(move || {
+                                                                        rgb(if target.get() == FirmwareTarget::BluetoothBruce337784 {
+                                                                            0xd97706
+                                                                        } else {
+                                                                            0xdde8e4
+                                                                        })
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .flex_row()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .child(
+                                                                                text(move || i18n::tr(locale, "flasher.bt_mode"))
+                                                                                    .text_size(px(14.0))
+                                                                                    .font_weight(FontWeight::SEMIBOLD),
+                                                                            )
+                                                                            .child(
+                                                                                view()
+                                                                                    .px_2()
+                                                                                    .py_1()
+                                                                                    .rounded_sm()
+                                                                                    .bg(rgb(0xedf4f2))
+                                                                                    .child(
+                                                                                        text("337784")
+                                                                                            .text_size(px(10.0))
+                                                                                            .text_color(rgb(MUTED)),
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        text(move || i18n::tr(locale, "flasher.bt_desc"))
+                                                                            .text_size(px(11.5))
+                                                                            .text_color(rgb(0xb45309)),
+                                                                    ),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(when(
+                                                move || gate_err().is_some(),
+                                                move || {
+                                                    view()
+                                                        .p_2()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xfdf2f2))
+                                                        .border_1()
+                                                        .border_color(rgb(0xf5c2c7))
+                                                        .child(
+                                                            text(move || gate_err().unwrap_or_default())
+                                                                .text_size(px(11.5))
+                                                                .text_color(rgb(0xb91c1c)),
+                                                        )
+                                                },
+                                            ))
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(
+                                                        text(move || i18n::tr(locale, "flasher.source_credit_prefix"))
+                                                            .text_size(px(11.0))
+                                                            .text_color(rgb(MUTED)),
+                                                    )
+                                                    .child(
+                                                        button()
+                                                            .on_press(move || {
+                                                                spawn(async move {
+                                                                    let _ = open_url(STADIAMEMORIES_FIRMWARE_URL).await;
+                                                                });
+                                                            })
+                                                            .child(
+                                                                text(move || i18n::tr(locale, "flasher.source_credit_link"))
+                                                                    .text_size(px(11.0))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(rgb(MINT)),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
                                                     .justify_between()
+                                                    .gap_2()
                                                     .child(
                                                         button()
                                                             .on_press(move || step.set(0))
-                                                            .child(control().child(text(move || i18n::tr(locale, "flasher.prev_step")).text_size(px(12.0)))),
+                                                            .child(
+                                                                control().child(
+                                                                    text(move || i18n::tr(locale, "flasher.prev_step"))
+                                                                        .text_size(px(12.0)),
+                                                                ),
+                                                            ),
                                                     )
                                                     .child(
                                                         view()
                                                             .flex_row()
-                                                            .gap_2()
+                                                            .items_center()
+                                                            .gap_3()
                                                             .child(
-                                                                button()
-                                                                    .disabled(move || verify_checking.get())
-                                                                    .on_press(move || {
-                                                                        trigger_verify(v_retry.clone());
-                                                                    })
-                                                                    .child(control().child(text(move || i18n::tr(locale, "flasher.reverify")).text_size(px(12.0)))),
+                                                                text(move || match target.get() {
+                                                                    FirmwareTarget::WifiGotham282115 => {
+                                                                        i18n::tr(locale, "flasher.target_wifi")
+                                                                    }
+                                                                    FirmwareTarget::BluetoothBruce337784 => {
+                                                                        i18n::tr(locale, "flasher.target_bt")
+                                                                    }
+                                                                })
+                                                                .text_size(px(11.5))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(rgb(MINT)),
                                                             )
                                                             .child(
                                                                 button()
@@ -1007,7 +1134,7 @@ pub(crate) fn wizard(
                                             )
                                     },
                                 ))
-                                // Step 2: Official 4-button Unlock into NXP SDP (1FC9:0135)
+                                // Step 2: Official 4-button Unlock with 2 Short-Video Slots
                                 .child(when(
                                     move || step.get() == 2,
                                     move || {
@@ -1021,36 +1148,45 @@ pub(crate) fn wizard(
                                         view()
                                             .gap_3()
                                             .child(
-                                                view()
-                                                    .p_3()
-                                                    .gap_2()
-                                                    .rounded_md()
-                                                    .bg(rgb(0xf4f8f7))
-                                                    .border_1()
-                                                    .border_color(rgb(0xdde8e4))
-                                                    .child(
-                                                        text(move || i18n::tr(locale, "flasher.unlock_title"))
-                                                            .text_size(px(12.5))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(INK)),
-                                                    )
-                                                    .child(
-                                                        text(move || i18n::tr(locale, "flasher.unlock_step1"))
-                                                            .text_size(px(12.0))
-                                                            .text_color(rgb(INK)),
-                                                    )
-                                                    .child(
-                                                        text(move || i18n::tr(locale, "flasher.unlock_step2"))
-                                                            .text_size(px(12.0))
-                                                            .text_color(rgb(INK)),
-                                                    )
-                                                    .child(
-                                                        text(move || i18n::tr(locale, "flasher.unlock_step3"))
-                                                            .text_size(px(12.0))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(rgb(MINT)),
-                                                    ),
+                                                text(move || i18n::tr(locale, "flasher.unlock_title"))
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(INK)),
                                             )
+                                            .child(dynamic(move || {
+                                                let st = usb_state.get();
+                                                let is_unlocked = matches!(
+                                                    st,
+                                                    UsbDeviceState::NxpSdp | UsbDeviceState::NxpFlashloader
+                                                );
+                                                let is_oem = matches!(
+                                                    st,
+                                                    UsbDeviceState::OemController { .. }
+                                                );
+                                                let is_disc =
+                                                    matches!(st, UsbDeviceState::Disconnected);
+                                                view()
+                                                    .flex_row()
+                                                    .gap_3()
+                                                    .child(unlock_video_card(
+                                                        locale,
+                                                        "flasher.unlock_video1_title",
+                                                        "flasher.unlock_video1_desc",
+                                                        VIDEO_STEP1_FILE,
+                                                        &["Options (•••)", "USB"],
+                                                        is_disc,
+                                                        is_oem || is_unlocked,
+                                                    ))
+                                                    .child(unlock_video_card(
+                                                        locale,
+                                                        "flasher.unlock_video2_title",
+                                                        "flasher.unlock_video2_desc",
+                                                        VIDEO_STEP2_FILE,
+                                                        &["Options", "Assistant", "Y", "A"],
+                                                        is_oem,
+                                                        is_unlocked,
+                                                    ))
+                                            }))
                                             .child(
                                                 view()
                                                     .p_2()
@@ -1091,7 +1227,12 @@ pub(crate) fn wizard(
                                                     .child(
                                                         button()
                                                             .on_press(move || step.set(1))
-                                                            .child(control().child(text(move || i18n::tr(locale, "flasher.prev_step")).text_size(px(12.0)))),
+                                                            .child(
+                                                                control().child(
+                                                                    text(move || i18n::tr(locale, "flasher.prev_step"))
+                                                                        .text_size(px(12.0)),
+                                                                ),
+                                                            ),
                                                     )
                                                     .child(
                                                         button()
@@ -1120,7 +1261,7 @@ pub(crate) fn wizard(
                                             )
                                     },
                                 ))
-                                // Step 3: Downloading / Flashing Progress
+                                // Step 3: Flashing Progress (100% Offline)
                                 .child(when(
                                     move || step.get() == 3,
                                     move || {
@@ -1141,7 +1282,6 @@ pub(crate) fn wizard(
                                                 .text_color(rgb(INK)),
                                             )
                                             .child(
-                                                // Progress bar
                                                 view()
                                                     .h(px(10.0))
                                                     .w_full()
@@ -1151,7 +1291,7 @@ pub(crate) fn wizard(
                                                         view()
                                                             .h(px(10.0))
                                                             .w(move || {
-                                                                px(5.18 * flash_percent.get() as f32)
+                                                                px(5.78 * flash_percent.get() as f32)
                                                             })
                                                             .rounded_full()
                                                             .bg(rgb(MINT)),
@@ -1188,75 +1328,43 @@ pub(crate) fn wizard(
                                                         .child(
                                                             view()
                                                                 .flex_row()
-                                                                .items_center()
-                                                                .gap_3()
-                                                                .flex_wrap()
-                                                                .child(
-                                                                    button()
-                                                                        .disabled(move || downloading.get())
-                                                                        .on_press(move || {
-                                                                            let target = match source.get() {
-                                                                                SelectedSource::Bluetooth337784 => FirmwareTarget::BluetoothBruce337784,
-                                                                                _ => FirmwareTarget::WifiGotham282115,
-                                                                            };
-                                                                            download_firmware(target, downloading, download_message);
-                                                                        })
-                                                                        .child(
-                                                                            text(move || match source.get() {
-                                                                                SelectedSource::Bluetooth337784 => {
-                                                                                    i18n::tr(locale, "flasher.manual_dl_bt")
-                                                                                }
-                                                                                _ => i18n::tr(locale, "flasher.manual_dl_wifi"),
-                                                                            })
-                                                                            .text_size(px(11.5))
-                                                                            .text_color(rgb(MINT)),
-                                                                        ),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            view()
-                                                                .flex_row()
                                                                 .gap_2()
                                                                 .child(
                                                                     button()
-                                                                        .disabled(move || downloading.get())
-                                                                        .on_press(move || {
-                                                                            flash_error.set(String::new());
-                                                                            step.set(0);
-                                                                        })
-                                                                        .child(control().child(text(move || i18n::tr(locale, "flasher.back_step1_local")).text_size(px(11.5)))),
-                                                                )
-                                                                .child(
-                                                                    button()
-                                                                        .disabled(move || downloading.get())
                                                                         .on_press(move || {
                                                                             flash_error.set(String::new());
                                                                             step.set(2);
                                                                         })
-                                                                        .child(control().child(text(move || i18n::tr(locale, "flasher.back_unlock")).text_size(px(11.5)))),
+                                                                        .child(
+                                                                            control().child(
+                                                                                text(move || i18n::tr(locale, "flasher.back_unlock"))
+                                                                                    .text_size(px(11.5)),
+                                                                            ),
+                                                                        ),
                                                                 )
                                                                 .child(
                                                                     button()
-                                                                        .disabled(move || downloading.get())
                                                                         .on_press(move || retry())
-                                                                        .child(control().child(text(move || i18n::tr(locale, "flasher.retry_now")).text_size(px(11.5)))),
+                                                                        .child(
+                                                                            control().child(
+                                                                                text(move || i18n::tr(locale, "flasher.retry_now"))
+                                                                                    .text_size(px(11.5)),
+                                                                            ),
+                                                                        ),
                                                                 ),
                                                         )
                                                 },
                                             ))
                                     },
                                 ))
-                                // Step 4: Done!
+                                // Step 4: Done -> Direct handoff to BLE pairing wizard for Wi-Fi
                                 .child(when(
                                     move || step.get() == 4,
                                     move || {
                                         let close_done = close_done.clone();
                                         let close_to_ble = close_to_ble.clone();
-                                        let is_wifi = match source.get() {
-                                            SelectedSource::Wifi282115 => true,
-                                            SelectedSource::Bluetooth337784 => false,
-                                            SelectedSource::LocalBin => local_is_wifi.get(),
-                                        };
+                                        let is_wifi =
+                                            target.get() == FirmwareTarget::WifiGotham282115;
                                         view()
                                             .gap_3()
                                             .child(
@@ -1268,10 +1376,16 @@ pub(crate) fn wizard(
                                                     .border_1()
                                                     .border_color(rgb(0xb8ddd4))
                                                     .child(
-                                                        text(move || i18n::tr(locale, "flasher.success_title"))
-                                                            .text_size(px(14.5))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(MINT)),
+                                                        text(move || {
+                                                            if is_wifi {
+                                                                i18n::tr(locale, "flasher.success_wifi_title")
+                                                            } else {
+                                                                i18n::tr(locale, "flasher.success_bt_title")
+                                                            }
+                                                        })
+                                                        .text_size(px(14.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(MINT)),
                                                     )
                                                     .child(
                                                         text(move || i18n::tr(locale, "flasher.success_step1"))
@@ -1303,7 +1417,12 @@ pub(crate) fn wizard(
                                                     .child(
                                                         button()
                                                             .on_press(move || close_done())
-                                                            .child(control().child(text(move || i18n::tr(locale, "flasher.done_close")).text_size(px(12.0)))),
+                                                            .child(
+                                                                control().child(
+                                                                    text(move || i18n::tr(locale, "flasher.done_close"))
+                                                                        .text_size(px(12.0)),
+                                                                ),
+                                                            ),
                                                     )
                                                     .child(when(
                                                         move || is_wifi,
@@ -1338,7 +1457,7 @@ pub(crate) fn wizard(
     )
 }
 
-fn trigger_verify(shared: Arc<Mutex<VerifyWorkerState>>) {
+fn trigger_verify(shared: Arc<Mutex<VerifyWorkerState>>, keep_prev_report: bool) {
     {
         let mut guard = shared.lock().unwrap();
         if guard.checking {
@@ -1346,15 +1465,69 @@ fn trigger_verify(shared: Arc<Mutex<VerifyWorkerState>>) {
         }
         guard.checking = true;
         guard.error = None;
-        guard.report = None;
+        if !keep_prev_report {
+            guard.report = None;
+        }
     }
     std::thread::spawn(move || {
         let res = verify_oem_controller();
         let mut guard = shared.lock().unwrap();
         guard.checking = false;
+        guard.seq = guard.seq.wrapping_add(1);
         match res {
             Ok(rep) => guard.report = Some(rep),
-            Err(err) => guard.error = Some(format!("{err:#}")),
+            Err(err) => {
+                if !keep_prev_report {
+                    guard.error = Some(format!("{err:#}"));
+                }
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wave_flasher::{
+        FLASHLOADER_FCB_GET_VENDOR_ID, FLASHLOADER_FCB_W25Q128JW, RESTRICTED_IVT_FLASHLOADER,
+        parse_ota_image, verify_artifact,
+    };
+
+    #[test]
+    fn bundled_firmware_and_helpers_match_expected_sha256_and_ota_headers() {
+        verify_artifact(
+            FirmwareTarget::WifiGotham282115.entry(),
+            BUNDLED_WIFI_282115,
+        )
+        .expect("Wi-Fi 282115 binary must match SHA-256");
+        verify_artifact(
+            FirmwareTarget::BluetoothBruce337784.entry(),
+            BUNDLED_BT_337784,
+        )
+        .expect("Bluetooth 337784 binary must match SHA-256");
+        verify_artifact(&RESTRICTED_IVT_FLASHLOADER, BUNDLED_FLASHLOADER)
+            .expect("NXP flashloader binary must match SHA-256");
+        verify_artifact(&FLASHLOADER_FCB_GET_VENDOR_ID, BUNDLED_FCB_GET_VENDOR_ID)
+            .expect("FCB vendor ID binary must match SHA-256");
+        verify_artifact(&FLASHLOADER_FCB_W25Q128JW, BUNDLED_FCB_W25Q128JW)
+            .expect("FCB W25Q128JW binary must match SHA-256");
+
+        parse_ota_image(BUNDLED_WIFI_282115).expect("Wi-Fi 282115 OTA header valid");
+        parse_ota_image(BUNDLED_BT_337784).expect("Bluetooth 337784 OTA header valid");
+    }
+
+    #[test]
+    fn video_url_encoding_handles_spaces_and_resolves_bundled_clips() {
+        let mac_path = Path::new(
+            "/Applications/StadiaWave Companion.app/Contents/Resources/assets/unlock-step1-plug.mp4",
+        );
+        assert_eq!(
+            path_to_file_url(mac_path).as_deref(),
+            Some(
+                "file:///Applications/StadiaWave%20Companion.app/Contents/Resources/assets/unlock-step1-plug.mp4"
+            )
+        );
+        assert!(find_bundled_video_url(VIDEO_STEP1_FILE).is_some());
+        assert!(find_bundled_video_url(VIDEO_STEP2_FILE).is_some());
+    }
 }

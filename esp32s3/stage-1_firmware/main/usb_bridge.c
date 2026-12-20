@@ -179,6 +179,29 @@ _Static_assert(sizeof(swav_remote_report_t) == 63, "Remote report payload must b
 #define SWAV_CMD_SET_REMOTE_SLOT  0x0B
 #define SWAV_CMD_SET_TANDEM       0x0C
 #define SWAV_CMD_ATTEST_CHALLENGE 0x0D
+#define SWAV_CMD_GET_PROFILE      0x0E
+#define SWAV_CMD_SET_PROFILE      0x0F
+
+#define SWAV_PROFILE_VERSION       1
+#define SWAV_PROFILE_TARGET_DS4    0
+#define SWAV_PROFILE_TARGET_XINPUT 1
+#define SWAV_PROFILE_SLOT_SHARED   0xFF
+#define SWAV_GP_BTN_COUNT          16
+#define SWAV_GP_TURBO_ALLOW_MASK   0x3FFFU // Buttons 0..13 only (Options=14, Menu=15 excluded)
+
+typedef struct __attribute__((packed)) {
+    uint8_t  version;
+    uint8_t  target_mode;     // 0=DS4, 1=XInput
+    uint8_t  slot_scope;      // 0xFF=shared (future VIP: 0=P1, 1=P2)
+    uint8_t  turbo_hz;        // 5..25 (default 10)
+    uint16_t turbo_mask;      // bit 0..13: hold turbo
+    uint16_t turbo_auto_mask; // bit 0..13: auto/toggle turbo
+    uint8_t  remap[16];       // remap[phys_idx] = out_idx (0..15)
+    uint8_t  flags;           // bit0: enabled (default 1)
+    uint8_t  reserved[3];
+} swav_gamepad_profile_t;
+
+_Static_assert(sizeof(swav_gamepad_profile_t) == 28, "Gamepad profile must be 28 bytes");
 
 #define REPORT_ID_REMOTE_KBD    0x02
 #define REPORT_ID_REMOTE_MOUSE  0x03
@@ -198,17 +221,22 @@ static volatile uint8_t s_hid_out_tail = 0;
 #define USB_PREF_AUTO   0
 #define USB_PREF_DS4    1
 #define USB_PREF_XINPUT 2
-// Awkward manual toggle combo: L1(8) + R1(9) + Options(5) + Menu(4) held for 3s
-#define MODE_COMBO_MASK ((1U << 8) | (1U << 9) | (1U << 5) | (1U << 4))
+// 3-second manual hardware combos (no Stadia key):
+// - L1(8) + R1(9) + Options(5) [without Menu]    -> Switch driver (DS4 <-> Xbox 360)
+// - L1(8) + R1(9) + Menu(4)    [without Options] -> Switch mode   (Gamepad <-> Remote)
+#define COMBO_CHECK_MASK  ((1U << 8) | (1U << 9) | (1U << 5) | (1U << 4))
+#define DRIVER_COMBO_MASK ((1U << 8) | (1U << 9) | (1U << 5))
+#define MODE_COMBO_MASK   ((1U << 8) | (1U << 9) | (1U << 4))
 
 typedef struct {
     stadia_controller_input_t raw_input;
-    ds4_input_report_t ds4;
-    xinput_report_t xinput;
     swav_remote_report_t remote;
     uint32_t raw_buttons;
     uint32_t prev_buttons;
     int64_t stadia_press_us;
+    uint16_t prev_mapped_mask;
+    uint16_t auto_turbo_latched;
+    int64_t turbo_epoch_us;
     volatile uint8_t rumble_left;
     volatile uint8_t rumble_right;
     volatile bool rumble_dirty;
@@ -218,13 +246,9 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static usb_slot_state_t s_slots[STADIA_MAX_SLOTS] = {
     {
-        .ds4 = {.lx = 128, .ly = 128, .rx = 128, .ry = 128, .buttons0 = 0x08},
-        .xinput = {.msg_type = 0x00, .length = 0x14},
         .remote = {.proto_ver = 0x02, .battery_pct = 0xFF},
     },
     {
-        .ds4 = {.lx = 128, .ly = 128, .rx = 128, .ry = 128, .buttons0 = 0x08},
-        .xinput = {.msg_type = 0x00, .length = 0x14},
         .remote = {.proto_ver = 0x02, .battery_pct = 0xFF},
     },
 };
@@ -251,12 +275,19 @@ static volatile bool s_mode_switch_pending = false;
 static volatile usb_gamepad_mode_t s_mode_switch_target = USB_GAMEPAD_MODE_DS4;
 static volatile bool s_mode_switch_dual = false;
 static volatile bool s_mode_switch_save_nvs = false;
-static volatile bool s_mode_switch_rumble = false;
+static volatile uint8_t s_mode_switch_rumble_pulses = 0;
+static volatile uint8_t s_mode_switch_rumble_slot = 0;
 static volatile bool s_ble_prov_pending = false;
 static volatile int64_t s_bootloader_reboot_us = 0;
 static hw_attest_resp_t s_attest_resp = {0};
 static volatile bool s_attest_resp_pending = false;
 static uint8_t s_winusb_attest_req[33] = {0};
+
+static swav_gamepad_profile_t s_profiles[2];
+static volatile uint8_t s_profile_save_mask = 0;
+static uint8_t s_profile_resp[63] = {0};
+static volatile bool s_profile_resp_pending = false;
+static uint8_t s_winusb_profile_req[sizeof(swav_gamepad_profile_t)] = {0};
 
 // XInput TinyUSB custom class driver state (up to 2 XInput interfaces: P1 + P2)
 static uint8_t s_xinput_opened_count = 0;
@@ -324,13 +355,6 @@ void usb_bridge_reset_slot(uint8_t slot)
     if (slot >= STADIA_MAX_SLOTS) return;
     portENTER_CRITICAL(&s_lock);
     memset(&s_slots[slot], 0, sizeof(s_slots[slot]));
-    s_slots[slot].ds4.lx = 128;
-    s_slots[slot].ds4.ly = 128;
-    s_slots[slot].ds4.rx = 128;
-    s_slots[slot].ds4.ry = 128;
-    s_slots[slot].ds4.buttons0 = 0x08;
-    s_slots[slot].xinput.msg_type = 0x00;
-    s_slots[slot].xinput.length = 0x14;
     s_slots[slot].remote.proto_ver = 0x02;
     s_slots[slot].remote.battery_pct = 0xFF;
     portEXIT_CRITICAL(&s_lock);
@@ -342,6 +366,229 @@ void usb_bridge_reset_slot(uint8_t slot)
             s_active_remote_slot = other;
         }
     }
+}
+
+static const uint8_t s_gp_btn_bit[SWAV_GP_BTN_COUNT] = {
+    12,   // 0: A
+    13,   // 1: B
+    14,   // 2: X
+    15,   // 3: Y
+    8,    // 4: L1
+    9,    // 5: R1
+    0xFF, // 6: L2 (analog)
+    0xFF, // 7: R2 (analog)
+    6,    // 8: L3
+    7,    // 9: R3
+    0,    // 10: D-pad Up
+    1,    // 11: D-pad Down
+    2,    // 12: D-pad Left
+    3,    // 13: D-pad Right
+    5,    // 14: Options (...)
+    4,    // 15: Menu (=)
+};
+
+#define SWAV_GP_REMAPPABLE_BTN_MASK \
+    ((1U << 0) | (1U << 1) | (1U << 2) | (1U << 3) | \
+     (1U << 4) | (1U << 5) | (1U << 6) | (1U << 7) | \
+     (1U << 8) | (1U << 9) | (1U << 12) | (1U << 13) | (1U << 14) | (1U << 15))
+
+static void gamepad_profile_init_default(swav_gamepad_profile_t *p, uint8_t target_mode)
+{
+    memset(p, 0, sizeof(*p));
+    p->version = SWAV_PROFILE_VERSION;
+    p->target_mode = (target_mode == SWAV_PROFILE_TARGET_XINPUT)
+                         ? SWAV_PROFILE_TARGET_XINPUT
+                         : SWAV_PROFILE_TARGET_DS4;
+    p->slot_scope = SWAV_PROFILE_SLOT_SHARED;
+    p->turbo_hz = 10;
+    for (uint8_t i = 0; i < SWAV_GP_BTN_COUNT; i++) {
+        p->remap[i] = i;
+    }
+    p->flags = 0x01;
+}
+
+static void gamepad_profile_sanitize(swav_gamepad_profile_t *p)
+{
+    p->version = SWAV_PROFILE_VERSION;
+    p->target_mode = (p->target_mode == SWAV_PROFILE_TARGET_XINPUT)
+                         ? SWAV_PROFILE_TARGET_XINPUT
+                         : SWAV_PROFILE_TARGET_DS4;
+    p->slot_scope = SWAV_PROFILE_SLOT_SHARED;
+    if (p->turbo_hz < 5) p->turbo_hz = 5;
+    if (p->turbo_hz > 25) p->turbo_hz = 25;
+    p->turbo_auto_mask &= SWAV_GP_TURBO_ALLOW_MASK;
+    p->turbo_mask = (uint16_t)((p->turbo_mask & SWAV_GP_TURBO_ALLOW_MASK) & ~p->turbo_auto_mask);
+    for (uint8_t i = 0; i < SWAV_GP_BTN_COUNT; i++) {
+        if (p->remap[i] >= SWAV_GP_BTN_COUNT) {
+            p->remap[i] = i;
+        }
+    }
+    p->flags &= 0x01;
+    memset(p->reserved, 0, sizeof(p->reserved));
+}
+
+static void load_gamepad_profiles(void)
+{
+    gamepad_profile_init_default(&s_profiles[0], SWAV_PROFILE_TARGET_DS4);
+    gamepad_profile_init_default(&s_profiles[1], SWAV_PROFILE_TARGET_XINPUT);
+
+    nvs_handle_t nvs = 0;
+    if (nvs_open("stadia_usb", NVS_READONLY, &nvs) != ESP_OK) {
+        return;
+    }
+    const char *keys[2] = {"prof_ds4", "prof_xi"};
+    for (uint8_t mode = 0; mode < 2; mode++) {
+        size_t len = sizeof(swav_gamepad_profile_t);
+        swav_gamepad_profile_t tmp;
+        if (nvs_get_blob(nvs, keys[mode], &tmp, &len) == ESP_OK &&
+            len == sizeof(swav_gamepad_profile_t) &&
+            tmp.version == SWAV_PROFILE_VERSION) {
+            tmp.target_mode = mode;
+            gamepad_profile_sanitize(&tmp);
+            s_profiles[mode] = tmp;
+        }
+    }
+    nvs_close(nvs);
+}
+
+static void save_gamepad_profile(uint8_t target_mode)
+{
+    uint8_t idx = (target_mode == SWAV_PROFILE_TARGET_XINPUT) ? 1 : 0;
+    swav_gamepad_profile_t copy;
+    portENTER_CRITICAL(&s_lock);
+    copy = s_profiles[idx];
+    portEXIT_CRITICAL(&s_lock);
+
+    const char *key = (idx == 1) ? "prof_xi" : "prof_ds4";
+    nvs_handle_t nvs = 0;
+    if (nvs_open("stadia_usb", NVS_READWRITE, &nvs) == ESP_OK) {
+        nvs_set_blob(nvs, key, &copy, sizeof(copy));
+        nvs_commit(nvs);
+        nvs_close(nvs);
+        ESP_LOGI(TAG, "Saved gamepad profile '%s' (hz=%u, turbo=0x%04x, auto=0x%04x)",
+                 key, copy.turbo_hz, copy.turbo_mask, copy.turbo_auto_mask);
+    }
+}
+
+static void build_profile_resp(uint8_t target_mode, uint8_t out[63])
+{
+    uint8_t idx = (target_mode == SWAV_PROFILE_TARGET_XINPUT) ? 1 : 0;
+    swav_gamepad_profile_t copy;
+    portENTER_CRITICAL(&s_lock);
+    copy = s_profiles[idx];
+    portEXIT_CRITICAL(&s_lock);
+
+    memset(out, 0, 63);
+    memcpy(out, "SWAV", 4);
+    out[4] = SWAV_CMD_GET_PROFILE;
+    out[5] = 0x00;
+    memcpy(&out[6], &copy, sizeof(copy));
+}
+
+static void apply_gamepad_profile(const swav_gamepad_profile_t *incoming)
+{
+    if (!incoming || incoming->version != SWAV_PROFILE_VERSION || incoming->target_mode > 1) {
+        return;
+    }
+    swav_gamepad_profile_t clean = *incoming;
+    gamepad_profile_sanitize(&clean);
+    uint8_t idx = clean.target_mode;
+
+    portENTER_CRITICAL(&s_lock);
+    s_profiles[idx] = clean;
+    for (uint8_t s = 0; s < STADIA_MAX_SLOTS; s++) {
+        s_slots[s].auto_turbo_latched = 0;
+        s_slots[s].turbo_epoch_us = 0;
+    }
+    s_profile_save_mask |= (uint8_t)(1U << idx);
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static void apply_profile_to_input_locked(uint8_t slot,
+                                          const stadia_controller_input_t *raw,
+                                          const swav_gamepad_profile_t *prof,
+                                          int64_t now_us,
+                                          stadia_controller_input_t *out)
+{
+    *out = *raw;
+    if (!prof || !(prof->flags & 0x01)) {
+        return;
+    }
+
+    uint16_t mapped_mask = 0;
+    uint8_t mapped_l2 = 0;
+    uint8_t mapped_r2 = 0;
+
+    for (uint8_t phys = 0; phys < SWAV_GP_BTN_COUNT; phys++) {
+        uint8_t out_idx = prof->remap[phys];
+        if (out_idx >= SWAV_GP_BTN_COUNT) {
+            out_idx = phys;
+        }
+        bool pressed = false;
+        uint8_t trig_val = 0;
+        if (phys == 6) {
+            trig_val = raw->l2;
+            pressed = (trig_val > 20);
+        } else if (phys == 7) {
+            trig_val = raw->r2;
+            pressed = (trig_val > 20);
+        } else {
+            uint8_t bit = s_gp_btn_bit[phys];
+            pressed = ((raw->buttons & (1U << bit)) != 0);
+            trig_val = pressed ? 255 : 0;
+        }
+
+        if (out_idx == 6) {
+            if (trig_val > mapped_l2) mapped_l2 = trig_val;
+        } else if (out_idx == 7) {
+            if (trig_val > mapped_r2) mapped_r2 = trig_val;
+        }
+
+        if (pressed) {
+            mapped_mask |= (uint16_t)(1U << out_idx);
+        }
+    }
+
+    usb_slot_state_t *st = &s_slots[slot];
+    uint16_t rising = (uint16_t)(mapped_mask & ~st->prev_mapped_mask);
+    st->prev_mapped_mask = mapped_mask;
+
+    uint16_t auto_mask = (uint16_t)(prof->turbo_auto_mask & SWAV_GP_TURBO_ALLOW_MASK);
+    st->auto_turbo_latched = (uint16_t)((st->auto_turbo_latched ^ (rising & auto_mask)) & auto_mask);
+
+    uint16_t hold_mask = (uint16_t)((prof->turbo_mask & ~auto_mask) & SWAV_GP_TURBO_ALLOW_MASK);
+    uint16_t active_turbo = (uint16_t)((mapped_mask & hold_mask) | st->auto_turbo_latched);
+
+    uint16_t out_mask = mapped_mask;
+    if (active_turbo != 0) {
+        if (st->turbo_epoch_us == 0) {
+            st->turbo_epoch_us = now_us;
+        }
+        uint8_t hz = (prof->turbo_hz >= 5 && prof->turbo_hz <= 25) ? prof->turbo_hz : 10;
+        int64_t period_us = 1000000LL / (int64_t)hz;
+        int64_t phase_us = (now_us - st->turbo_epoch_us) % period_us;
+        bool pulse_on = phase_us < (period_us / 2);
+        out_mask = (uint16_t)((mapped_mask & ~active_turbo) | (pulse_on ? active_turbo : 0));
+        if (active_turbo & (1U << 6)) {
+            mapped_l2 = pulse_on ? (mapped_l2 > 20 ? mapped_l2 : 255) : 0;
+        }
+        if (active_turbo & (1U << 7)) {
+            mapped_r2 = pulse_on ? (mapped_r2 > 20 ? mapped_r2 : 255) : 0;
+        }
+    } else {
+        st->turbo_epoch_us = 0;
+    }
+
+    uint32_t out_buttons = raw->buttons & ~SWAV_GP_REMAPPABLE_BTN_MASK;
+    for (uint8_t idx = 0; idx < SWAV_GP_BTN_COUNT; idx++) {
+        uint8_t bit = s_gp_btn_bit[idx];
+        if (bit < 32 && (out_mask & (1U << idx))) {
+            out_buttons |= (1U << bit);
+        }
+    }
+    out->buttons = out_buttons;
+    out->l2 = mapped_l2;
+    out->r2 = mapped_r2;
 }
 
 static inline int16_t clamp_i16_sum(int32_t a, int32_t b)
@@ -426,9 +673,6 @@ void usb_bridge_update_input(uint8_t slot, const stadia_controller_input_t *in)
     if (slot >= STADIA_MAX_SLOTS || !in) return;
     s_hid_in_updates++;
 
-    ds4_input_report_t next = {0};
-    xinput_report_t xnext = {0};
-    build_ds4_and_xinput(in, &next, &xnext);
     uint32_t b = in->buttons;
 
     // Build StadiaWave Remote 63B payload
@@ -472,8 +716,6 @@ void usb_bridge_update_input(uint8_t slot, const stadia_controller_input_t *in)
 
     portENTER_CRITICAL(&s_lock);
     s_slots[slot].raw_input = *in;
-    s_slots[slot].ds4 = next;
-    s_slots[slot].xinput = xnext;
     s_slots[slot].remote = rnext;
     s_slots[slot].raw_buttons = b;
     portEXIT_CRITICAL(&s_lock);
@@ -487,7 +729,7 @@ void usb_bridge_notify_windows_host(void)
         s_mode_switch_target = USB_GAMEPAD_MODE_XINPUT;
         s_mode_switch_dual = usb_descriptors_is_dual();
         s_mode_switch_save_nvs = false;
-        s_mode_switch_rumble = false;
+        s_mode_switch_rumble_pulses = 0;
         s_mode_switch_pending = true;
     }
 }
@@ -734,7 +976,7 @@ static void set_tandem_mode(bool enabled)
             s_mode_switch_target = cur;
             s_mode_switch_dual = want_dual;
             s_mode_switch_save_nvs = false;
-            s_mode_switch_rumble = false;
+            s_mode_switch_rumble_pulses = 0;
             s_mode_switch_pending = true;
         }
     }
@@ -763,13 +1005,13 @@ static void trigger_remote_switch(bool enter_remote)
         s_mode_switch_target = USB_GAMEPAD_MODE_REMOTE;
         s_mode_switch_dual = false;
         s_mode_switch_save_nvs = false; // Never persist Remote mode to NVS
-        s_mode_switch_rumble = false;
+        s_mode_switch_rumble_pulses = 0;
         s_mode_switch_pending = true;
     } else if (!enter_remote && cur == USB_GAMEPAD_MODE_REMOTE) {
         s_mode_switch_target = s_last_gamepad_mode;
         s_mode_switch_dual = (!s_tandem_mode) && display_rpc_is_ready_slot(0) && display_rpc_is_ready_slot(1);
         s_mode_switch_save_nvs = false;
-        s_mode_switch_rumble = false;
+        s_mode_switch_rumble_pulses = 0;
         s_mode_switch_pending = true;
     }
 }
@@ -818,11 +1060,17 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
     if (stage == CONTROL_STAGE_DATA) {
         if (usb_descriptors_get_mode() == USB_GAMEPAD_MODE_XINPUT &&
             request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR &&
-            request->bRequest == 0x57 &&
-            request->wValue == 0x000C &&
-            request->wLength == sizeof(s_winusb_attest_req)) {
-            hw_attest_compute(s_winusb_attest_req[0], &s_winusb_attest_req[1], &s_attest_resp);
-            s_attest_resp_pending = true;
+            request->bRequest == 0x57) {
+            if (request->wValue == 0x000C &&
+                request->wLength == sizeof(s_winusb_attest_req)) {
+                hw_attest_compute(s_winusb_attest_req[0], &s_winusb_attest_req[1], &s_attest_resp);
+                s_attest_resp_pending = true;
+            } else if (request->wValue == 0x0010 &&
+                       request->wLength == sizeof(s_winusb_profile_req)) {
+                swav_gamepad_profile_t prof;
+                memcpy(&prof, s_winusb_profile_req, sizeof(prof));
+                apply_gamepad_profile(&prof);
+            }
         }
         return true;
     }
@@ -900,6 +1148,22 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
                         s_attest_resp_pending = false;
                         return tud_control_xfer(rhport, request, &s_attest_resp,
                                                 sizeof(s_attest_resp));
+                    }
+                    break;
+                case 0x000E: // Get DS4 profile (IN: 63B)
+                case 0x000F: // Get XInput profile (IN: 63B)
+                    if (request->bmRequestType_bit.direction == TUSB_DIR_IN) {
+                        static uint8_t s_winusb_prof_in[63];
+                        build_profile_resp((request->wValue == 0x000F) ? 1 : 0, s_winusb_prof_in);
+                        return tud_control_xfer(rhport, request, s_winusb_prof_in,
+                                                sizeof(s_winusb_prof_in));
+                    }
+                    break;
+                case 0x0010: // Set profile (OUT: 28B swav_gamepad_profile_t)
+                    if (request->bmRequestType_bit.direction == TUSB_DIR_OUT &&
+                        request->wLength == sizeof(s_winusb_profile_req)) {
+                        return tud_control_xfer(rhport, request, s_winusb_profile_req,
+                                                sizeof(s_winusb_profile_req));
                     }
                     break;
                 default:
@@ -997,6 +1261,11 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
         if (s_attest_resp_pending) {
             memcpy(buffer, &s_attest_resp, sizeof(s_attest_resp));
             s_attest_resp_pending = false;
+            return 63;
+        }
+        if (s_profile_resp_pending) {
+            memcpy(buffer, s_profile_resp, sizeof(s_profile_resp));
+            s_profile_resp_pending = false;
             return 63;
         }
         build_swav_status_payload(buffer, 63);
@@ -1165,6 +1434,21 @@ static void handle_swav_cmd(const uint8_t *payload, uint16_t len)
             if (len >= 38) {
                 hw_attest_compute(payload[5], &payload[6], &s_attest_resp);
                 s_attest_resp_pending = true;
+            }
+            break;
+        case SWAV_CMD_GET_PROFILE: {
+            uint8_t target = (len >= 6 && payload[5] == SWAV_PROFILE_TARGET_XINPUT)
+                                 ? SWAV_PROFILE_TARGET_XINPUT
+                                 : SWAV_PROFILE_TARGET_DS4;
+            build_profile_resp(target, s_profile_resp);
+            s_profile_resp_pending = true;
+            break;
+        }
+        case SWAV_CMD_SET_PROFILE:
+            if (len >= 5 + sizeof(swav_gamepad_profile_t)) {
+                swav_gamepad_profile_t prof;
+                memcpy(&prof, &payload[5], sizeof(prof));
+                apply_gamepad_profile(&prof);
             }
             break;
         default:
@@ -1584,40 +1868,91 @@ static bool publish_mode1_vendor_hid(uint8_t hid_inst, usb_gamepad_mode_t gp_mod
     return tud_hid_n_report(hid_inst, 0x10, &rout, sizeof(rout));
 }
 
+static uint8_t detect_combo_type(uint32_t raw_buttons, bool remote_active)
+{
+    uint32_t masked = raw_buttons & COMBO_CHECK_MASK;
+    if (masked == DRIVER_COMBO_MASK && !remote_active) {
+        return 1; // Driver switch: L1 + R1 + Options (no Menu)
+    }
+    if (masked == MODE_COMBO_MASK) {
+        return 2; // Mode switch: L1 + R1 + Menu (no Options)
+    }
+    return 0;
+}
+
 static void usb_hid_task(void *arg)
 {
     (void)arg;
     uint8_t seq = 0;
     uint32_t sent_5s = 0;
     uint32_t ticks = 0;
-    uint32_t combo_hold_ticks = 0;
+    uint8_t active_combo_type = 0;
+    uint8_t active_combo_slot = 0;
+    int64_t combo_start_us = 0;
     bool combo_triggered = false;
 
     while (1) {
+        int64_t task_now_us = esp_timer_get_time();
         usb_gamepad_mode_t cur_mode = usb_descriptors_get_mode();
 
-        // Check awkward 3-second manual toggle combo on either connected controller:
-        // L1 + R1 + Options(...) + Menu(=)
-        uint32_t btn0 = s_slots[0].raw_buttons;
-        uint32_t btn1 = s_slots[1].raw_buttons;
-        bool combo_held = ((btn0 & MODE_COMBO_MASK) == MODE_COMBO_MASK) ||
-                          ((btn1 & MODE_COMBO_MASK) == MODE_COMBO_MASK);
-        if (combo_held) {
-            if (!combo_triggered && ++combo_hold_ticks >= 300) {
-                combo_triggered = true;
+        // Flush deferred gamepad profile NVS saves outside TinyUSB callbacks
+        uint8_t save_mask = 0;
+        portENTER_CRITICAL(&s_lock);
+        save_mask = s_profile_save_mask;
+        s_profile_save_mask = 0;
+        portEXIT_CRITICAL(&s_lock);
+        if (save_mask & (1U << 0)) {
+            save_gamepad_profile(SWAV_PROFILE_TARGET_DS4);
+        }
+        if (save_mask & (1U << 1)) {
+            save_gamepad_profile(SWAV_PROFILE_TARGET_XINPUT);
+        }
+
+        // Check 3-second manual hardware combos on raw buttons (unaffected by remap/turbo):
+        // - L1 + R1 + Options (no Menu): switch driver DS4 <-> Xbox 360 (Gamepad mode only)
+        // - L1 + R1 + Menu (no Options): switch mode Gamepad <-> Remote
+        bool remote_active = (cur_mode == USB_GAMEPAD_MODE_REMOTE);
+        uint8_t c0 = detect_combo_type(s_slots[0].raw_buttons, remote_active);
+        uint8_t c1 = detect_combo_type(s_slots[1].raw_buttons, remote_active);
+        uint8_t combo_type = c0 ? c0 : c1;
+        uint8_t trigger_slot = c0 ? 0 : 1;
+
+        if (combo_type == 0) {
+            active_combo_type = 0;
+            combo_start_us = 0;
+            combo_triggered = false;
+        } else if (combo_type != active_combo_type || trigger_slot != active_combo_slot) {
+            active_combo_type = combo_type;
+            active_combo_slot = trigger_slot;
+            combo_start_us = task_now_us;
+            combo_triggered = false;
+        } else if (!combo_triggered && !s_mode_switch_pending &&
+                   (task_now_us - combo_start_us >= 3000000LL)) {
+            combo_triggered = true;
+            if (combo_type == 1) {
                 usb_gamepad_mode_t next_mode =
                     (cur_mode == USB_GAMEPAD_MODE_DS4)
                         ? USB_GAMEPAD_MODE_XINPUT
                         : USB_GAMEPAD_MODE_DS4;
                 s_mode_switch_target = next_mode;
-                s_mode_switch_dual = display_rpc_is_ready_slot(0) && display_rpc_is_ready_slot(1);
+                s_mode_switch_dual =
+                    (!s_tandem_mode) && display_rpc_is_ready_slot(0) && display_rpc_is_ready_slot(1);
                 s_mode_switch_save_nvs = true;
-                s_mode_switch_rumble = true;
+                s_mode_switch_rumble_pulses = (next_mode == USB_GAMEPAD_MODE_XINPUT) ? 2 : 1;
+                s_mode_switch_rumble_slot = trigger_slot;
                 s_mode_switch_pending = true;
+            } else {
+                swav_hid_out_clear();
+                if (!remote_active) {
+                    trigger_remote_switch(true);
+                    s_mode_switch_rumble_pulses = 1;
+                } else {
+                    display_rpc_set_mic_control_mode(2);
+                    trigger_remote_switch(false);
+                    s_mode_switch_rumble_pulses = 2;
+                }
+                s_mode_switch_rumble_slot = trigger_slot;
             }
-        } else {
-            combo_hold_ticks = 0;
-            combo_triggered = false;
         }
 
         // Dynamic Dual-Gamepad Auto-Enumeration:
@@ -1631,7 +1966,7 @@ static void usb_hid_task(void *arg)
             s_mode_switch_target = cur_mode;
             s_mode_switch_dual = true;
             s_mode_switch_save_nvs = false;
-            s_mode_switch_rumble = false;
+            s_mode_switch_rumble_pulses = 0;
             s_mode_switch_pending = true;
         }
 
@@ -1640,6 +1975,17 @@ static void usb_hid_task(void *arg)
             s_mode_switch_pending = false;
             usb_gamepad_mode_t target = s_mode_switch_target;
             bool target_dual = (target == USB_GAMEPAD_MODE_REMOTE) ? false : s_mode_switch_dual;
+            uint8_t rumble_pulses = s_mode_switch_rumble_pulses;
+            uint8_t rumble_slot = (s_mode_switch_rumble_slot < STADIA_MAX_SLOTS) ? s_mode_switch_rumble_slot : 0;
+            s_mode_switch_rumble_pulses = 0;
+
+            portENTER_CRITICAL(&s_lock);
+            for (uint8_t s = 0; s < STADIA_MAX_SLOTS; s++) {
+                s_slots[s].auto_turbo_latched = 0;
+                s_slots[s].turbo_epoch_us = 0;
+            }
+            portEXIT_CRITICAL(&s_lock);
+
             if (s_mode_switch_save_nvs && target != USB_GAMEPAD_MODE_REMOTE) {
                 save_usb_mode_pref((target == USB_GAMEPAD_MODE_XINPUT) ? USB_PREF_XINPUT : USB_PREF_DS4);
                 s_last_gamepad_mode = target;
@@ -1647,10 +1993,13 @@ static void usb_hid_task(void *arg)
             const char *tname = (target == USB_GAMEPAD_MODE_XINPUT) ? "Xbox 360 XInput" :
                                 (target == USB_GAMEPAD_MODE_REMOTE) ? "StadiaWave Remote" : "DS4 HID";
             ESP_LOGI(TAG, ">>> Switching USB mode -> %s (dual=%d) <<<", tname, target_dual);
-            if (s_mode_switch_rumble && s_rumble_cb) {
-                s_rumble_cb(0, 180, 180);
-                vTaskDelay(pdMS_TO_TICKS(180));
-                s_rumble_cb(0, 0, 0);
+            if (rumble_pulses > 0 && s_rumble_cb) {
+                for (uint8_t p = 0; p < rumble_pulses; p++) {
+                    if (p > 0) vTaskDelay(pdMS_TO_TICKS(90));
+                    s_rumble_cb(rumble_slot, 180, 180);
+                    vTaskDelay(pdMS_TO_TICKS(140));
+                    s_rumble_cb(rumble_slot, 0, 0);
+                }
             }
             tud_disconnect();
             vTaskDelay(pdMS_TO_TICKS(250));
@@ -1696,20 +2045,27 @@ static void usb_hid_task(void *arg)
                         (esp_timer_get_time() - s_usb_mounted_us >= 1500000);
         if (allow_gp) {
             if (cur_mode == USB_GAMEPAD_MODE_XINPUT) {
+                swav_gamepad_profile_t prof;
+                portENTER_CRITICAL(&s_lock);
+                prof = s_profiles[SWAV_PROFILE_TARGET_XINPUT];
+                portEXIT_CRITICAL(&s_lock);
+
                 if (s_tandem_mode) {
-                    stadia_controller_input_t in0, in1;
+                    stadia_controller_input_t eff0, eff1;
                     portENTER_CRITICAL(&s_lock);
-                    in0 = s_slots[0].raw_input;
-                    in1 = s_slots[1].raw_input;
+                    stadia_controller_input_t raw0 = s_slots[0].raw_input;
+                    stadia_controller_input_t raw1 = s_slots[1].raw_input;
+                    apply_profile_to_input_locked(0, &raw0, &prof, task_now_us, &eff0);
+                    apply_profile_to_input_locked(1, &raw1, &prof, task_now_us, &eff1);
                     portEXIT_CRITICAL(&s_lock);
                     stadia_controller_input_t merged = {
-                        .buttons = in0.buttons | in1.buttons,
-                        .lx = clamp_i16_sum(in0.lx, in1.lx),
-                        .ly = clamp_i16_sum(in0.ly, in1.ly),
-                        .rx = clamp_i16_sum(in0.rx, in1.rx),
-                        .ry = clamp_i16_sum(in0.ry, in1.ry),
-                        .l2 = (in0.l2 > in1.l2) ? in0.l2 : in1.l2,
-                        .r2 = (in0.r2 > in1.r2) ? in0.r2 : in1.r2,
+                        .buttons = eff0.buttons | eff1.buttons,
+                        .lx = clamp_i16_sum(eff0.lx, eff1.lx),
+                        .ly = clamp_i16_sum(eff0.ly, eff1.ly),
+                        .rx = clamp_i16_sum(eff0.rx, eff1.rx),
+                        .ry = clamp_i16_sum(eff0.ry, eff1.ry),
+                        .l2 = (eff0.l2 > eff1.l2) ? eff0.l2 : eff1.l2,
+                        .r2 = (eff0.r2 > eff1.r2) ? eff0.r2 : eff1.r2,
                     };
                     xinput_report_t xout;
                     build_ds4_and_xinput(&merged, NULL, &xout);
@@ -1720,10 +2076,13 @@ static void usb_hid_task(void *arg)
                     uint8_t n_logical = is_dual ? STADIA_MAX_SLOTS : 1;
                     for (uint8_t l = 0; l < n_logical; l++) {
                         uint8_t phys = logical_to_phys(l);
-                        xinput_report_t xout;
+                        stadia_controller_input_t eff;
                         portENTER_CRITICAL(&s_lock);
-                        xout = s_slots[phys].xinput;
+                        stadia_controller_input_t raw = s_slots[phys].raw_input;
+                        apply_profile_to_input_locked(phys, &raw, &prof, task_now_us, &eff);
                         portEXIT_CRITICAL(&s_lock);
+                        xinput_report_t xout;
+                        build_ds4_and_xinput(&eff, NULL, &xout);
                         if (xinput_send_report(l, &xout)) {
                             sent_5s++;
                         }
@@ -1783,21 +2142,28 @@ static void usb_hid_task(void *arg)
                 }
             } else if (cur_mode == USB_GAMEPAD_MODE_DS4) {
                 uint8_t next_seq = seq++;
+                swav_gamepad_profile_t prof;
+                portENTER_CRITICAL(&s_lock);
+                prof = s_profiles[SWAV_PROFILE_TARGET_DS4];
+                portEXIT_CRITICAL(&s_lock);
+
                 if (s_tandem_mode) {
                     if (tud_hid_n_ready(0)) {
-                        stadia_controller_input_t in0, in1;
+                        stadia_controller_input_t eff0, eff1;
                         portENTER_CRITICAL(&s_lock);
-                        in0 = s_slots[0].raw_input;
-                        in1 = s_slots[1].raw_input;
+                        stadia_controller_input_t raw0 = s_slots[0].raw_input;
+                        stadia_controller_input_t raw1 = s_slots[1].raw_input;
+                        apply_profile_to_input_locked(0, &raw0, &prof, task_now_us, &eff0);
+                        apply_profile_to_input_locked(1, &raw1, &prof, task_now_us, &eff1);
                         portEXIT_CRITICAL(&s_lock);
                         stadia_controller_input_t merged = {
-                            .buttons = in0.buttons | in1.buttons,
-                            .lx = clamp_i16_sum(in0.lx, in1.lx),
-                            .ly = clamp_i16_sum(in0.ly, in1.ly),
-                            .rx = clamp_i16_sum(in0.rx, in1.rx),
-                            .ry = clamp_i16_sum(in0.ry, in1.ry),
-                            .l2 = (in0.l2 > in1.l2) ? in0.l2 : in1.l2,
-                            .r2 = (in0.r2 > in1.r2) ? in0.r2 : in1.r2,
+                            .buttons = eff0.buttons | eff1.buttons,
+                            .lx = clamp_i16_sum(eff0.lx, eff1.lx),
+                            .ly = clamp_i16_sum(eff0.ly, eff1.ly),
+                            .rx = clamp_i16_sum(eff0.rx, eff1.rx),
+                            .ry = clamp_i16_sum(eff0.ry, eff1.ry),
+                            .l2 = (eff0.l2 > eff1.l2) ? eff0.l2 : eff1.l2,
+                            .r2 = (eff0.r2 > eff1.r2) ? eff0.r2 : eff1.r2,
                         };
                         ds4_input_report_t out;
                         build_ds4_and_xinput(&merged, &out, NULL);
@@ -1811,10 +2177,13 @@ static void usb_hid_task(void *arg)
                     for (uint8_t l = 0; l < n_logical; l++) {
                         if (!tud_hid_n_ready(l)) continue;
                         uint8_t phys = logical_to_phys(l);
-                        ds4_input_report_t out;
+                        stadia_controller_input_t eff;
                         portENTER_CRITICAL(&s_lock);
-                        out = s_slots[phys].ds4;
+                        stadia_controller_input_t raw = s_slots[phys].raw_input;
+                        apply_profile_to_input_locked(phys, &raw, &prof, task_now_us, &eff);
                         portEXIT_CRITICAL(&s_lock);
+                        ds4_input_report_t out;
+                        build_ds4_and_xinput(&eff, &out, NULL);
 
                         out.buttons2 = (out.buttons2 & 0x03) | (uint8_t)((next_seq & 0x3F) << 2);
                         if (tud_hid_n_report(l, 0x01, &out, sizeof(out))) {
@@ -2081,6 +2450,7 @@ static void usb_core1_init_task(void *arg)
 esp_err_t usb_bridge_init(void)
 {
     load_usb_mode_pref();
+    load_gamepad_profiles();
     // Keep 32KB speaker ring in PSRAM, but place 16KB mic ring in internal SRAM so
     // Core 1 1ms UAC Mic ISR and Core 0 Opus decode never contend with Core 1 Stereo Opus on the PSRAM bus.
     s_spk_ring.buf = heap_caps_calloc(1, SPK_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

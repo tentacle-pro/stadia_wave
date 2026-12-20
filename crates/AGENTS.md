@@ -14,3 +14,5 @@
 - **`crates/behavior` (`wave-behavior`)**：
   - `src/lib.rs`、`src/broker.rs`、`src/script.rs`、`src/tests.rs`：按键组合/长短按/摇杆阈值/脚本化行为编排状态机与单元测试。
   - 所有核心编排规则必须补充单元测试并在修改后运行 `cargo test -p wave-behavior`，同时同步更新 [docs/behavior-runtime.md](../docs/behavior-runtime.md)。
+- **`crates/entitlement` (`wave-entitlement`)**：
+  - `src/kdf.rs`、`src/keys.rs`、`src/token.rs`、`src/api.rs`、`src/swr.rs`：纯 Rust 两级硬件防伪 KDF（`K_master -> K_batch -> K_device`）、四把密钥隔离校验、Ed25519 90 天 `Entitlement Token` 编解码以及客户端 Stale-While-Revalidate (SWR) 离线缓存/静默刷新引擎。

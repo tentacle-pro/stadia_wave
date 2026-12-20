@@ -356,3 +356,113 @@ fn write_wav_16bit_mono(path: &Path, sample_rate: u32, samples: &[i16]) -> Resul
     }
     fs::write(path, wav).context("写入 WAV 录音文件失败")
 }
+
+/// Play a gentle 3-note ascending chime (C5 -> E5 -> G5) on the OS default output device.
+/// Gracefully no-ops if no audio output device is available.
+pub fn play_ready_chime() {
+    use std::f32::consts::TAU;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let host = cpal::default_host();
+    let Some(device) = host.default_output_device() else {
+        log::debug!("play_ready_chime: no default output device");
+        return;
+    };
+    let config = match device.default_output_config() {
+        Ok(c) => c,
+        Err(err) => {
+            log::debug!("play_ready_chime: default_output_config failed: {err}");
+            return;
+        }
+    };
+
+    let sample_rate = config.sample_rate().0 as f32;
+    let channels = config.channels() as usize;
+    let notes: [f32; 3] = [523.25, 659.25, 783.99];
+    let note_frames = (sample_rate * 0.110) as usize;
+    let gap_frames = (sample_rate * 0.015) as usize;
+    let stride = note_frames + gap_frames;
+    let total_frames = notes.len() * stride;
+    let peak = 0.22f32;
+
+    let mut pcm = Vec::with_capacity(total_frames);
+    for &freq in &notes {
+        for i in 0..note_frames {
+            let t = i as f32 / sample_rate;
+            let env = 0.5 - 0.5 * ((TAU * i as f32) / note_frames as f32).cos();
+            pcm.push((TAU * freq * t).sin() * env * peak);
+        }
+        pcm.extend(std::iter::repeat_n(0.0f32, gap_frames));
+    }
+    let pcm = Arc::new(pcm);
+    let cursor = Arc::new(AtomicUsize::new(0));
+    let stream_cfg = config.clone().into();
+    let err_fn = |err| log::debug!("play_ready_chime stream error: {err}");
+
+    let stream = match config.sample_format() {
+        SampleFormat::F32 => {
+            let pcm = Arc::clone(&pcm);
+            let cursor = Arc::clone(&cursor);
+            device.build_output_stream(
+                &stream_cfg,
+                move |data: &mut [f32], _| {
+                    for frame in data.chunks_mut(channels) {
+                        let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                        let s = pcm.get(idx).copied().unwrap_or(0.0);
+                        frame.fill(s);
+                    }
+                },
+                err_fn,
+                None,
+            )
+        }
+        SampleFormat::I16 => {
+            let pcm = Arc::clone(&pcm);
+            let cursor = Arc::clone(&cursor);
+            device.build_output_stream(
+                &stream_cfg,
+                move |data: &mut [i16], _| {
+                    for frame in data.chunks_mut(channels) {
+                        let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                        let s = float_to_i16(pcm.get(idx).copied().unwrap_or(0.0));
+                        frame.fill(s);
+                    }
+                },
+                err_fn,
+                None,
+            )
+        }
+        SampleFormat::U16 => {
+            let pcm = Arc::clone(&pcm);
+            let cursor = Arc::clone(&cursor);
+            device.build_output_stream(
+                &stream_cfg,
+                move |data: &mut [u16], _| {
+                    for frame in data.chunks_mut(channels) {
+                        let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                        let s = pcm.get(idx).copied().unwrap_or(0.0);
+                        let u = ((s.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16;
+                        frame.fill(u);
+                    }
+                },
+                err_fn,
+                None,
+            )
+        }
+        other => {
+            log::debug!("play_ready_chime: unsupported sample format {other:?}");
+            return;
+        }
+    };
+
+    let Ok(stream) = stream else {
+        log::debug!("play_ready_chime: failed to build output stream");
+        return;
+    };
+    if let Err(err) = stream.play() {
+        log::debug!("play_ready_chime: failed to play stream: {err}");
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(480));
+}

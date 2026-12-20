@@ -61,9 +61,9 @@
 
 ---
 
-### Workstream B：产线批量烧录工装 & `builderclub.io` 硬件防伪发证后端
-- **作用域**：产线烧录工具（扩展 `commercial-PoC-2/tools/provision_efuse.py`）+ `builderclub.io` Auth/Attestation API（独立服务仓库）
-- **依赖**：Workstream A 生产固件二进制产出
+### Workstream B：产线批量烧录工装 & `builderclub.io` 硬件防伪发证后端（✅ 已实施完成）
+- **作用域**：产线烧录工具（升级 [esp32s3/commercial-PoC-2/tools/provision_efuse.py](../../esp32s3/commercial-PoC-2/tools/provision_efuse.py)）+ 共享核心库 [crates/entitlement](../../crates/entitlement/) + `builderclub.io` Auth/Attestation API [services/attest-server](../../services/attest-server/)（详见 [workstream-b-provisioning-and-attest.md](./workstream-b-provisioning-and-attest.md)）
+- **依赖**：Workstream A 生产固件二进制产出（已完成 `hw_attest_resp_t` `batch_id[8]` 最小扩展）
 
 #### 3.B.1 四把核心密钥物理隔离规范（严禁混用）
 

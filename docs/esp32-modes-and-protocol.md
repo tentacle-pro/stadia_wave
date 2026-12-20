@@ -32,7 +32,7 @@
     - 48kHz 2ch 立体声耳机下行与 48kHz 1ch PTT 麦克风上行（`Assistant` 键控制），无锁 SPSC 环形缓冲 + 阻尼异步反馈；`s_mic_ring`、`opus_spk_tx` 48KB 栈、编解码缓冲与 `rtc_endpoint.c` 收发缓冲均驻留内部 SRAM / 静态内存，避免 PSRAM 总线争抢。
   - **硬件防伪 Challenge-Response（`hw_attest` 生产版）**：
     - 仅支持物理 **eFuse `HMAC_UP`**（`BLOCK_KEY0..5`，生产固件已剥离 `0x0E` Mock 命令与软件降级分支）。
-    - **HID Feature Report `0xF0` 通道**（DS4 / Mode 1 `0xFF00` / Remote）：下发 `["SWAV", 0x0D, key_slot(1B), nonce(32B)]`（共 64B 含 Report ID），随后读取 Feature `0xF0` 63B 响应：`["SWAV"(4B), 0x0D(1B), status(1B: 0=OK/1=Err/2=NotProvisioned), mode(1B: 0=None/1=eFuse_HW), key_slot(1B), chip_mac(6B), hmac_sha256(32B), reserved(17B)]`。
+    - **HID Feature Report `0xF0` 通道**（DS4 / Mode 1 `0xFF00` / Remote）：下发 `["SWAV", 0x0D, key_slot(1B), nonce(32B)]`（共 64B 含 Report ID），随后读取 Feature `0xF0` 63B 响应：`["SWAV"(4B), 0x0D(1B), status(1B: 0=OK/1=Err/2=NotProvisioned), mode(1B: 0=None/1=eFuse_HW), key_slot(1B), chip_mac(6B), hmac_sha256(32B), batch_id(8B: eFuse BLOCK_USR_DATA[0..8] NUL-padded ASCII, 全0=无批次/直烧), reserved(9B)]`。
     - **WinUSB 控制通道**（XInput 双人让渡或无 `0xFF00` 时兜底）：`bRequest=0x57, wValue=0x000C`（OUT `slot[1]+nonce[32]` 33B）下发挑战，`bRequest=0x57, wValue=0x000D`（IN 63B）读取同构 `hw_attest_resp_t` 响应。
 
 ---

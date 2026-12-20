@@ -222,7 +222,23 @@ PY
       exit 1
     fi
 
+    # Bundle flasher unlock guide videos into Contents/Resources/assets/
+    mkdir -p "$APP_BUNDLE/Contents/Resources/assets"
+    FOUND_VIDEO=0
+    for vid in apps/companion/assets/unlock-*.mp4; do
+      if [ -f "$vid" ]; then
+        cp "$vid" "$APP_BUNDLE/Contents/Resources/assets/"
+        FOUND_VIDEO=1
+      fi
+    done
+    if [ "$FOUND_VIDEO" -eq 0 ]; then
+      echo "Error: missing apps/companion/assets/unlock-*.mp4 guide videos." >&2
+      exit 1
+    fi
+
     if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+      echo "Re-signing macOS bundle with bundled guide videos: $APP_BUNDLE"
+      codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_BUNDLE"
       echo "Verifying signed macOS bundle: $APP_BUNDLE"
       codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
@@ -261,14 +277,16 @@ PY
         rm -f "$APP_ZIP"
         xcrun stapler staple "$APP_BUNDLE"
         xcrun stapler validate "$APP_BUNDLE"
-
-        # Repack .tar.gz with the stapled .app so in-app auto-update also receives a notarized bundle
-        rm -f "$MAC_ARCHIVE"
-        tar -czf "$MAC_ARCHIVE" -C "apps/companion/.nsh/out" "${APP_NAME}.app"
       else
         echo "Note: notarization env vars not set; skipping notarization."
       fi
+    fi
 
+    # Repack .tar.gz after adding guide videos (and optional re-sign/staple)
+    rm -f "$MAC_ARCHIVE"
+    tar -czf "$MAC_ARCHIVE" -C "apps/companion/.nsh/out" "${APP_NAME}.app"
+
+    if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
       case "$(uname -m)" in
         arm64) DMG_ARCH="arm64" ;;
         x86_64) DMG_ARCH="x86_64" ;;

@@ -2,11 +2,17 @@ pub mod attest;
 pub mod audio;
 #[cfg(target_os = "macos")]
 mod macos_hid;
+pub mod profile;
 
 pub use attest::{
     ATTEST_HMAC_LEN, ATTEST_KEY_SLOT_DEFAULT, ATTEST_MAX_KEY_SLOT, ATTEST_NONCE_LEN, AttestMode,
     AttestStatus, HardwareAttestation, build_attest_challenge_report, compute_expected_hmac,
     generate_nonce, probe_hardware_attestation, verify_hardware_attestation,
+};
+pub use profile::{
+    CMD_GET_PROFILE, CMD_SET_PROFILE, GP_BTN_COUNT, GamepadProfile, PROFILE_SLOT_SHARED,
+    PROFILE_VERSION, PROFILE_WIRE_LEN, ProfileTarget, TURBO_ALLOW_MASK, TURBO_HZ_PRESETS,
+    TurboMode,
 };
 
 use std::thread;
@@ -728,6 +734,26 @@ impl GamepadConnection {
             Self::XInput(itf, idx) => attest::exchange_winusb_attest(itf, *idx, key_slot, nonce),
         }
     }
+
+    pub fn get_profile(&self, target: ProfileTarget) -> Result<GamepadProfile> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => profile::exchange_macos_ds4_get_profile(target),
+            #[cfg(not(target_os = "macos"))]
+            Self::Ds4(dev) => profile::exchange_hid_get_profile(dev, target),
+            Self::XInput(itf, idx) => profile::exchange_winusb_get_profile(itf, *idx, target),
+        }
+    }
+
+    pub fn set_profile(&self, prof: &GamepadProfile) -> Result<()> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Ds4 => profile::send_macos_ds4_set_profile(prof),
+            #[cfg(not(target_os = "macos"))]
+            Self::Ds4(dev) => profile::send_hid_set_profile(dev, prof),
+            Self::XInput(itf, idx) => profile::send_winusb_set_profile(itf, *idx, prof),
+        }
+    }
 }
 
 /// Wait up to 5s for the Remote HID device (`1209:57A2`) to enumerate after a wake command.
@@ -939,6 +965,14 @@ impl RemoteConnection {
     ) -> Result<HardwareAttestation> {
         attest::exchange_hid_attest(&self.dev, key_slot, nonce)
     }
+
+    pub fn get_profile(&self, target: ProfileTarget) -> Result<GamepadProfile> {
+        profile::exchange_hid_get_profile(&self.dev, target)
+    }
+
+    pub fn set_profile(&self, prof: &GamepadProfile) -> Result<()> {
+        profile::send_hid_set_profile(&self.dev, prof)
+    }
 }
 
 #[cfg(test)]
@@ -996,10 +1030,15 @@ mod tests {
     }
 
     #[test]
-    fn parse_status_payload_rejects_attestation_cmd_frames() {
+    fn parse_status_payload_rejects_attestation_and_profile_cmd_frames() {
         let mut att = [0u8; 63];
         att[0..4].copy_from_slice(SWAV_MAGIC);
         att[4] = attest::CMD_ATTEST_CHALLENGE;
         assert!(parse_status_payload(&att).is_none());
+
+        let mut prof = [0u8; 63];
+        prof[0..4].copy_from_slice(SWAV_MAGIC);
+        prof[4] = CMD_GET_PROFILE;
+        assert!(parse_status_payload(&prof).is_none());
     }
 }

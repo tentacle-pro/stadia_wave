@@ -132,6 +132,17 @@ try {
         throw "The packaged dxcompiler.dll does not match the application EXE architecture ($exeArch). Check the NSH runtime."
     }
 
+    # Bundle flasher unlock guide videos into <appDir>\assets\ and update the auto-update ZIP.
+    $appAssetsDir = Join-Path $appDir 'assets'
+    $videoFiles = @(Get-ChildItem -LiteralPath (Join-Path $app 'assets') -File -Filter 'unlock-*.mp4')
+    if ($videoFiles.Count -eq 0) {
+        throw 'Missing apps\companion\assets\unlock-*.mp4 guide videos.'
+    }
+    New-Item -ItemType Directory -Path $appAssetsDir -Force | Out-Null
+    foreach ($vf in $videoFiles) {
+        Copy-Item -LiteralPath $vf.FullName -Destination (Join-Path $appAssetsDir $vf.Name) -Force
+    }
+
     # A count of zero means Explorer would have to use a fallback icon.
     Add-Type -Name 'ExecutableIcon' -Namespace 'StadiaWave' -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
@@ -144,8 +155,16 @@ public static extern uint ExtractIconExW(string path, int index, System.IntPtr l
     Write-Host "Verified embedded application icon ($icons icon groups)."
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [System.IO.Compression.ZipFile]::OpenRead($archive.FullName)
+    $zip = [System.IO.Compression.ZipFile]::Open($archive.FullName, [System.IO.Compression.ZipArchiveMode]::Update)
     try {
+        foreach ($vf in $videoFiles) {
+            $entryName = "$appName/assets/$($vf.Name)"
+            $existing = $zip.GetEntry($entryName)
+            if ($existing) {
+                $existing.Delete()
+            }
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $appAssetsDir $vf.Name), $entryName) | Out-Null
+        }
         $entry = $zip.GetEntry("$appName/$exeName")
         if (-not $entry) {
             throw 'The Windows ZIP does not contain the application executable.'
@@ -158,6 +177,12 @@ public static extern uint ExtractIconExW(string path, int index, System.IntPtr l
         } finally {
             $stream.Dispose()
         }
+        foreach ($requiredVideo in @('unlock-step1-plug.mp4', 'unlock-step2-combo.mp4')) {
+            if (-not $zip.GetEntry("$appName/assets/$requiredVideo")) {
+                throw "The Windows ZIP is missing assets/$requiredVideo."
+            }
+        }
+        Write-Host "Bundled and verified flasher guide videos in ZIP ($($videoFiles.Count) files)."
     } finally {
         $zip.Dispose()
     }

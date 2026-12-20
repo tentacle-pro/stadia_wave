@@ -13,6 +13,8 @@ extern "C" {
 #define HW_ATTEST_MODE_NONE              0
 #define HW_ATTEST_MODE_EFUSE_HW          1
 
+#define HW_ATTEST_BATCH_ID_LEN           8
+
 typedef struct __attribute__((packed)) {
     uint8_t magic[4];      // "SWAV"
     uint8_t cmd;           // 0x0D
@@ -21,7 +23,8 @@ typedef struct __attribute__((packed)) {
     uint8_t key_slot;      // 0..5 (BLOCK_KEY0..BLOCK_KEY5)
     uint8_t chip_mac[6];   // Factory-burned unique ESP32-S3 Base MAC
     uint8_t hmac[32];      // HMAC-SHA256(K_device, nonce[32])
-    uint8_t reserved[17];  // Pad to 63 bytes (HID Feature Report 0xF0 / WinUSB payload)
+    uint8_t batch_id[HW_ATTEST_BATCH_ID_LEN]; // Offset 46..53: 8B ASCII batch_id from eFuse BLOCK_USR_DATA (NUL-padded; all 0 = legacy/direct)
+    uint8_t reserved[9];                      // Offset 54..62: Pad to 63 bytes (HID Feature Report 0xF0 / WinUSB payload)
 } hw_attest_resp_t;
 
 _Static_assert(sizeof(hw_attest_resp_t) == 63, "hw_attest_resp_t must be 63 bytes");

@@ -95,6 +95,15 @@ licenses="$contents/Resources/Licenses"
 mkdir -p "$contents/MacOS" "$licenses"
 install -m 755 "$target_dir/release/wave-companion" "$contents/MacOS/wave-companion"
 cp apps/companion/assets/StadiaWave.icns "$contents/Resources/"
+mkdir -p "$contents/Resources/assets"
+found_video=0
+for vid in apps/companion/assets/unlock-*.mp4; do
+    if [ -f "$vid" ]; then
+        cp "$vid" "$contents/Resources/assets/"
+        found_video=1
+    fi
+done
+[ "$found_video" = 1 ] || die 'Missing apps/companion/assets/unlock-*.mp4 guide videos.'
 cp scripts/companion-Info.plist "$contents/Info.plist"
 cp LICENSE "$licenses/Stadia-Wave-LICENSE.txt"
 rust_docs="$(rustc --print sysroot)/share/doc/rust"

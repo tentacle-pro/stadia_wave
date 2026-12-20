@@ -1,5 +1,13 @@
 [workspace]
-members = ["apps/companion", "crates/adapter", "crates/flasher", "crates/protocol", "crates/behavior"]
+members = [
+  "apps/companion",
+  "crates/adapter",
+  "crates/behavior",
+  "crates/entitlement",
+  "crates/flasher",
+  "crates/protocol",
+  "services/attest-server",
+]
 resolver = "2"
 
 [workspace.package]
@@ -23,6 +31,7 @@ sha2 = "0.10"
 hex = "0.4"
 wave-protocol = { path = "crates/protocol" }
 wave-adapter = { path = "crates/adapter" }
+wave-entitlement = { path = "crates/entitlement" }
 wave-flasher = { path = "crates/flasher" }
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

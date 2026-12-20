@@ -21,6 +21,10 @@ void hw_attest_compute(uint8_t key_slot, const uint8_t nonce[32], hw_attest_resp
         memset(out->chip_mac, 0, sizeof(out->chip_mac));
     }
 
+    if (esp_efuse_read_block(EFUSE_BLK_USER_DATA, out->batch_id, 0, HW_ATTEST_BATCH_ID_LEN * 8) != ESP_OK) {
+        memset(out->batch_id, 0, sizeof(out->batch_id));
+    }
+
     if (key_slot > 5 || !nonce) {
         out->status = HW_ATTEST_STATUS_NOT_PROVISIONED;
         out->mode = HW_ATTEST_MODE_NONE;

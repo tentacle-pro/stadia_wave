@@ -17,7 +17,7 @@ Google Stadia 手柄无线接收器固件（Mode 1 物理硬件版）：无需�
   - **耳机下行（`StadiaWave Headphone`）**：48kHz 2ch 真立体声，ISR 直写无锁 SPSC 环形缓冲 + 阻尼异步反馈锁相 + Core 1 Opus 编码（48KB 栈与编解码缓冲驻留内部 SRAM）+ WMM `AC_VO` 语音队列 + `rtc_endpoint.c` 静态零 `malloc` 热路径缓冲，支持系统音量滑块（`-50dB..0dB`）与静音。
   - **麦克风上行（`StadiaWave Mic`）**：Core 0 独立 Opus 解码 + `s_mic_ring`（16KB）内部 SRAM + 默认 `+12dB` 拾音增益（支持 `-12dB..+24dB` 系统音量滑块与静音）；**标准 PTT 模式**（开机默认静音、白灯常亮，按住 `Assistant` 键开麦并自动静音前 3 帧硬件咔嗒声，松开即停）。
 - **生产级物理防伪验签（`hw_attest`）**：
-  - 仅支持 ESP32-S3 物理 **eFuse `HMAC_UP`**（`BLOCK_KEY0..5`），生产固件已剥离测试 Mock 后门；支持 HID Feature Report `0xF0`（`0x0D`）与 WinUSB `0x57`（`0x000C`/`0x000D`）Challenge-Response 验签。
+  - 仅支持 ESP32-S3 物理 **eFuse `HMAC_UP`**（`BLOCK_KEY0..5`），生产固件已剥离测试 Mock 后门；支持 HID Feature Report `0xF0`（`0x0D`）与 WinUSB `0x57`（`0x000C`/`0x000D`）Challenge-Response 验签，并在 63B 响应的 `46..53` 字节携带 `BLOCK_USR_DATA` 中的 8 字节 `batch_id`（全 0 表示直烧或早期样机）。
 
 ---
 

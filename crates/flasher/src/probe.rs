@@ -17,7 +17,7 @@ pub const NXP_MBOOT_PID: u16 = 0x0073;
 
 /// Build numbers at or below this threshold are Wi-Fi (Gotham); above are Bluetooth (Bruce).
 pub const GOTHAM_MAX_BUILD: u32 = 320_480;
-pub const MIN_BATTERY_PERCENT: u16 = 10;
+pub const MIN_BATTERY_PERCENT: u16 = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsbDeviceState {
@@ -63,6 +63,12 @@ pub struct VerifyReport {
 }
 
 impl VerifyReport {
+    /// Whether the controller's battery was read and meets the minimum flashing threshold.
+    pub fn is_battery_ready(&self) -> bool {
+        self.battery_percent
+            .is_some_and(|pct| pct >= MIN_BATTERY_PERCENT)
+    }
+
     /// Check whether flashing `target` is permitted under all safety guardrails.
     pub fn check_allowed(&self, target: FirmwareTarget) -> Result<()> {
         if self.hardware == HardwareRevision::Dvt && target == FirmwareTarget::WifiGotham282115 {
@@ -291,12 +297,24 @@ mod tests {
             hardware: HardwareRevision::Pvt,
             build_number: 337_784,
             mode: FirmwareMode::BluetoothBruce,
-            battery_percent: Some(8),
+            battery_percent: Some(19),
         };
+        assert!(!low_batt.is_battery_ready());
         assert!(
             low_batt
                 .check_allowed(FirmwareTarget::WifiGotham282115)
                 .is_err()
+        );
+
+        let ready_batt = VerifyReport {
+            battery_percent: Some(20),
+            ..low_batt
+        };
+        assert!(ready_batt.is_battery_ready());
+        assert!(
+            ready_batt
+                .check_allowed(FirmwareTarget::WifiGotham282115)
+                .is_ok()
         );
     }
 }

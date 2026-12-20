@@ -17,6 +17,7 @@ pub const ATTEST_KEY_SLOT_DEFAULT: u8 = 0;
 pub const ATTEST_MAX_KEY_SLOT: u8 = 5;
 pub const ATTEST_NONCE_LEN: usize = 32;
 pub const ATTEST_HMAC_LEN: usize = 32;
+pub const ATTEST_BATCH_ID_LEN: usize = 8;
 
 pub const CMD_ATTEST_CHALLENGE: u8 = 0x0D;
 pub const WINUSB_REQ_ATTEST_CHALLENGE: u16 = 0x000C;
@@ -65,6 +66,7 @@ pub struct HardwareAttestation {
     pub key_slot: u8,
     pub chip_mac: [u8; 6],
     pub hmac: [u8; ATTEST_HMAC_LEN],
+    pub batch_id: [u8; ATTEST_BATCH_ID_LEN],
 }
 
 impl HardwareAttestation {
@@ -78,6 +80,23 @@ impl HardwareAttestation {
             self.chip_mac[4],
             self.chip_mac[5]
         )
+    }
+
+    pub fn batch_id_string(&self) -> Option<String> {
+        let end = self
+            .batch_id
+            .iter()
+            .rposition(|&b| b != 0)
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        if end == 0 {
+            return None;
+        }
+        let slice = &self.batch_id[..end];
+        if !slice.iter().all(|&b| (0x21..=0x7E).contains(&b)) {
+            return None;
+        }
+        String::from_utf8(slice.to_vec()).ok()
     }
 
     pub fn is_provisioned_hardware(&self) -> bool {
@@ -99,12 +118,17 @@ impl HardwareAttestation {
         chip_mac.copy_from_slice(&payload[8..14]);
         let mut hmac = [0u8; ATTEST_HMAC_LEN];
         hmac.copy_from_slice(&payload[14..46]);
+        let mut batch_id = [0u8; ATTEST_BATCH_ID_LEN];
+        if payload.len() >= 54 {
+            batch_id.copy_from_slice(&payload[46..54]);
+        }
         Ok(Self {
             status: AttestStatus::from(payload[5]),
             mode: AttestMode::from(payload[6]),
             key_slot: payload[7],
             chip_mac,
             hmac,
+            batch_id,
         })
     }
 
@@ -420,6 +444,22 @@ mod tests {
             .expect("parse error status");
         assert!(!err.is_provisioned_hardware());
         assert!(err.verify_hmac(&key, &nonce).is_err());
+    }
+
+    #[test]
+    fn parse_batch_id_present_and_empty() {
+        let mut payload = sample_response_payload(0, 1, [0x11u8; 32]);
+        let empty = HardwareAttestation::parse_payload(&payload).expect("parse empty batch_id");
+        assert_eq!(empty.batch_id, [0u8; 8]);
+        assert_eq!(empty.batch_id_string(), None);
+
+        payload[46..52].copy_from_slice(b"FA2604");
+        let with_batch = HardwareAttestation::parse_payload(&payload).expect("parse FA2604");
+        assert_eq!(with_batch.batch_id_string().as_deref(), Some("FA2604"));
+
+        let legacy_46b = &payload[..46];
+        let compat = HardwareAttestation::parse_payload(legacy_46b).expect("parse legacy 46B");
+        assert_eq!(compat.batch_id_string(), None);
     }
 
     #[test]

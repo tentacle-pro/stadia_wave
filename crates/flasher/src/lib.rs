@@ -23,8 +23,8 @@ pub use catalog::{
 };
 pub use mboot::{FlashChip, FlashProgress, flash_firmware_image, wait_for_flashloader};
 pub use probe::{
-    FirmwareMode, HardwareRevision, UsbDeviceState, VerifyReport, classify_build, classify_serial,
-    detect_usb_state, verify_oem_controller,
+    FirmwareMode, HardwareRevision, MIN_BATTERY_PERCENT, UsbDeviceState, VerifyReport,
+    classify_build, classify_serial, detect_usb_state, verify_oem_controller,
 };
 pub use sdp::upload_flashloader;
 
@@ -34,6 +34,22 @@ pub struct FlashBundle {
     pub flashloader: Vec<u8>,
     pub fcb_get_vendor_id: Vec<u8>,
     pub fcb_w25q128jw: Vec<u8>,
+}
+
+/// Prepare a flash bundle directly from in-app bundled firmware and NXP helper bytes (100% offline).
+pub fn prepare_bundled_bundle(
+    firmware: &[u8],
+    flashloader: &[u8],
+    fcb_get_vendor_id: &[u8],
+    fcb_w25q128jw: &[u8],
+) -> Result<FlashBundle> {
+    parse_ota_image(firmware)?;
+    Ok(FlashBundle {
+        firmware: firmware.to_vec(),
+        flashloader: flashloader.to_vec(),
+        fcb_get_vendor_id: fcb_get_vendor_id.to_vec(),
+        fcb_w25q128jw: fcb_w25q128jw.to_vec(),
+    })
 }
 
 /// Download (or load from verified local cache) all required binaries for `target`.

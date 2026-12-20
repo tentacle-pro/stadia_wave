@@ -6,7 +6,8 @@ use directories::ProjectDirs;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 use wave_adapter::{
-    AdapterMode, GamepadConnection, HidApi, RemoteConnection, audio::ActiveRecording, diff_buttons,
+    AdapterMode, GamepadConnection, GamepadProfile, HidApi, ProfileTarget, RemoteConnection,
+    audio::ActiveRecording, diff_buttons,
 };
 use wave_protocol::{ControllerState, HardwareState};
 
@@ -45,6 +46,13 @@ pub struct ViewState {
     pub tandem_mode: bool,
     pub active_remote_slot: u8,
     pub slots: [wave_adapter::SlotTelemetry; 2],
+    pub ds4_profile: GamepadProfile,
+    pub xinput_profile: GamepadProfile,
+    pub profiles_loaded: bool,
+    pub profile_saving: bool,
+    pub profile_feedback: String,
+    pub profile_feedback_is_error: bool,
+    pub profile_sync_seq: u64,
     pub recording: Option<String>,
     pub audio: Option<ReceivedRecording>,
     pub command_result: String,
@@ -74,6 +82,13 @@ impl Default for ViewState {
             tandem_mode: false,
             active_remote_slot: 0,
             slots: [wave_adapter::SlotTelemetry::default(); 2],
+            ds4_profile: GamepadProfile::default_for(ProfileTarget::Ds4),
+            xinput_profile: GamepadProfile::default_for(ProfileTarget::XInput),
+            profiles_loaded: false,
+            profile_saving: false,
+            profile_feedback: String::new(),
+            profile_feedback_is_error: false,
+            profile_sync_seq: 0,
             recording: None,
             audio: None,
             command_result: String::new(),
@@ -100,6 +115,8 @@ pub enum Command {
         slot: u8,
     },
     SetTandemMode(bool),
+    FetchProfiles,
+    SaveProfile(GamepadProfile),
     TriggerBleProv,
     EnterBootloader,
     HidKeyboard {
@@ -156,6 +173,7 @@ fn save_mode_preference(remote: bool) -> std::io::Result<()> {
 struct ModeRestore {
     prefer_remote: bool,
     attempted: bool,
+    in_remote_session: bool,
     disconnected_since: Option<Instant>,
 }
 
@@ -163,26 +181,104 @@ impl ModeRestore {
     fn select(&mut self, remote: bool) {
         self.prefer_remote = remote;
         self.attempted = true;
+        self.in_remote_session = remote;
         if let Err(error) = save_mode_preference(remote) {
             log::warn!("Could not save adapter mode preference: {error}");
+        }
+    }
+
+    fn on_remote_attached(&mut self) {
+        if !self.prefer_remote {
+            self.select(true);
+        } else {
+            self.in_remote_session = true;
+            self.attempted = true;
         }
     }
 
     fn observe(&mut self, mode: AdapterMode, now: Instant) -> bool {
         if mode == AdapterMode::Disconnected {
             let since = *self.disconnected_since.get_or_insert(now);
-            // A failed switch may briefly disappear during USB re-enumeration.
+            // A failed switch or hardware mode toggle briefly disappears during USB re-enumeration.
             if now.duration_since(since) >= Duration::from_secs(2) {
                 self.attempted = false;
+                self.in_remote_session = false;
             }
             return false;
         }
         self.disconnected_since = None;
+        if mode.is_gamepad() && self.in_remote_session {
+            // Adapter transitioned directly from Remote -> Gamepad on hardware (L1 + R1 + Menu).
+            // Sync preference to Gamepad so Companion never bounces the user back into Remote.
+            self.select(false);
+            return false;
+        }
         if !mode.is_gamepad() || self.attempted || !self.prefer_remote {
             return false;
         }
         self.attempted = true;
         true
+    }
+}
+
+fn fetch_profiles_from_adapter(
+    conn: &Option<RemoteConnection>,
+    gp_conn: &mut Option<GamepadConnection>,
+    api: &mut HidApi,
+) -> anyhow::Result<(GamepadProfile, GamepadProfile)> {
+    if let Some(remote) = conn {
+        let ds4 = remote.get_profile(ProfileTarget::Ds4)?;
+        let xi = remote.get_profile(ProfileTarget::XInput)?;
+        return Ok((ds4, xi));
+    }
+    if gp_conn.is_none() {
+        let mode = wave_adapter::detect_mode(api);
+        *gp_conn = GamepadConnection::open(api, mode)?;
+    }
+    let Some(gp) = gp_conn.as_ref() else {
+        anyhow::bail!("{}", crate::i18n::t("network.no_adapter"));
+    };
+    let ds4 = gp.get_profile(ProfileTarget::Ds4)?;
+    let xi = gp.get_profile(ProfileTarget::XInput)?;
+    Ok((ds4, xi))
+}
+
+fn save_profile_to_adapter(
+    conn: &Option<RemoteConnection>,
+    gp_conn: &mut Option<GamepadConnection>,
+    api: &mut HidApi,
+    profile: &GamepadProfile,
+) -> anyhow::Result<()> {
+    if let Some(remote) = conn {
+        return remote.set_profile(profile);
+    }
+    if gp_conn.is_none() {
+        let mode = wave_adapter::detect_mode(api);
+        *gp_conn = GamepadConnection::open(api, mode)?;
+    }
+    let Some(gp) = gp_conn.as_ref() else {
+        anyhow::bail!("{}", crate::i18n::t("network.no_adapter"));
+    };
+    gp.set_profile(profile)
+}
+
+fn sync_profiles_into_state(
+    state: &Arc<Mutex<ViewState>>,
+    conn: &Option<RemoteConnection>,
+    gp_conn: &mut Option<GamepadConnection>,
+    api: &mut HidApi,
+) {
+    match fetch_profiles_from_adapter(conn, gp_conn, api) {
+        Ok((ds4, xi)) => {
+            let mut s = state.lock().unwrap();
+            s.ds4_profile = ds4;
+            s.xinput_profile = xi;
+            s.profiles_loaded = true;
+            s.profile_sync_seq = s.profile_sync_seq.wrapping_add(1);
+        }
+        Err(err) => {
+            log::debug!("Could not fetch gamepad profiles: {err:#}");
+        }
     }
 }
 
@@ -326,19 +422,24 @@ fn run_usb_worker(
                                     .ok()
                                     .and_then(|t| t.firmware_version);
                                 conn = Some(remote);
+                                restore.in_remote_session = true;
                                 crate::desktop::set_hardware_hid_active(true);
                                 prev_buttons = 0;
-                                let mut s = state.lock().unwrap();
-                                s.adapter_mode = AdapterMode::Remote;
-                                s.switching_mode = false;
-                                s.connected = true;
-                                s.active_bridge = Some(USB_BRIDGE_ID.into());
-                                s.session_id = Some(USB_SESSION_ID.into());
-                                if fw_ver.is_some() {
-                                    s.firmware_version = fw_ver;
+                                {
+                                    let mut s = state.lock().unwrap();
+                                    s.adapter_mode = AdapterMode::Remote;
+                                    s.switching_mode = false;
+                                    s.connected = true;
+                                    s.active_bridge = Some(USB_BRIDGE_ID.into());
+                                    s.session_id = Some(USB_SESSION_ID.into());
+                                    if fw_ver.is_some() {
+                                        s.firmware_version = fw_ver;
+                                    }
+                                    s.status = status_for_mode(AdapterMode::Remote, false);
+                                    s.command_result =
+                                        crate::i18n::t("network.switched_remote").into();
                                 }
-                                s.status = status_for_mode(AdapterMode::Remote, false);
-                                s.command_result = crate::i18n::t("network.switched_remote").into();
+                                sync_profiles_into_state(&state, &conn, &mut gp_conn, &mut api);
                             }
                             Ok(None) => {
                                 let mode = wave_adapter::detect_mode(&mut api);
@@ -499,6 +600,43 @@ fn run_usb_worker(
                         }
                         Err(err) => {
                             state.lock().unwrap().command_result = format!("{err:#}");
+                        }
+                    }
+                }
+                Command::FetchProfiles => {
+                    sync_profiles_into_state(&state, &conn, &mut gp_conn, &mut api);
+                }
+                Command::SaveProfile(profile) => {
+                    {
+                        let mut s = state.lock().unwrap();
+                        s.profile_saving = true;
+                        s.profile_feedback.clear();
+                        s.profile_feedback_is_error = false;
+                    }
+                    let clean = profile.sanitized();
+                    let res = save_profile_to_adapter(&conn, &mut gp_conn, &mut api, &clean);
+                    let mut s = state.lock().unwrap();
+                    s.profile_saving = false;
+                    match res {
+                        Ok(()) => {
+                            match clean.target_mode {
+                                ProfileTarget::Ds4 => s.ds4_profile = clean,
+                                ProfileTarget::XInput => s.xinput_profile = clean,
+                            }
+                            s.profiles_loaded = true;
+                            s.profile_sync_seq = s.profile_sync_seq.wrapping_add(1);
+                            s.profile_feedback = crate::i18n::t("gamepad_profile.saved").into();
+                            s.profile_feedback_is_error = false;
+                        }
+                        Err(err) => {
+                            if conn.is_none() {
+                                gp_conn = None;
+                            }
+                            s.profile_feedback = crate::i18n::tf(
+                                "gamepad_profile.save_failed",
+                                &[("err", &format!("{err:#}"))],
+                            );
+                            s.profile_feedback_is_error = true;
                         }
                     }
                 }
@@ -1040,8 +1178,8 @@ fn run_usb_worker(
                     }
                     conn = None;
                     let mode = wave_adapter::detect_mode(&mut api);
-                    if mode != AdapterMode::Remote {
-                        restore.attempted = false;
+                    if mode.is_gamepad() {
+                        restore.observe(mode, Instant::now());
                     }
                     clear_remote_session(&state, mode);
                 }
@@ -1066,18 +1204,22 @@ fn run_usb_worker(
                         .ok()
                         .and_then(|t| t.firmware_version);
                     conn = Some(remote);
+                    restore.on_remote_attached();
                     crate::desktop::set_hardware_hid_active(true);
                     prev_buttons = 0;
-                    let mut s = state.lock().unwrap();
-                    s.adapter_mode = AdapterMode::Remote;
-                    s.switching_mode = false;
-                    s.connected = true;
-                    s.active_bridge = Some(USB_BRIDGE_ID.into());
-                    s.session_id = Some(USB_SESSION_ID.into());
-                    if fw_ver.is_some() {
-                        s.firmware_version = fw_ver;
+                    {
+                        let mut s = state.lock().unwrap();
+                        s.adapter_mode = AdapterMode::Remote;
+                        s.switching_mode = false;
+                        s.connected = true;
+                        s.active_bridge = Some(USB_BRIDGE_ID.into());
+                        s.session_id = Some(USB_SESSION_ID.into());
+                        if fw_ver.is_some() {
+                            s.firmware_version = fw_ver;
+                        }
+                        s.status = status_for_mode(AdapterMode::Remote, false);
                     }
-                    s.status = status_for_mode(AdapterMode::Remote, false);
+                    sync_profiles_into_state(&state, &conn, &mut gp_conn, &mut api);
                     continue;
                 }
             }
@@ -1099,8 +1241,12 @@ fn run_usb_worker(
                     s.tandem_mode = false;
                     s.active_remote_slot = 0;
                     s.slots = [wave_adapter::SlotTelemetry::default(); 2];
+                    s.profiles_loaded = false;
+                    s.profile_feedback.clear();
+                    s.profile_feedback_is_error = false;
                 }
             }
+            let need_profile_sync = mode.is_gamepad() && !s.profiles_loaded;
             drop(s);
 
             if mode.is_gamepad() && last_gp_tel.elapsed() >= Duration::from_secs(1) {
@@ -1141,6 +1287,10 @@ fn run_usb_worker(
                                 ),
                                 network_blocked: false,
                             };
+                            drop(s);
+                            if need_profile_sync {
+                                sync_profiles_into_state(&state, &conn, &mut gp_conn, &mut api);
+                            }
                         }
                         Err(_) => {
                             // Device may have unplugged or switched; drop handle so next poll re-opens cleanly
@@ -1175,5 +1325,42 @@ mod tests {
         let reconnected = unplugged + Duration::from_secs(2);
         assert!(!restore.observe(AdapterMode::Disconnected, reconnected));
         assert!(restore.observe(AdapterMode::GamepadXInput, reconnected));
+    }
+
+    #[test]
+    fn hardware_remote_to_gamepad_switch_updates_preference_without_bouncing() {
+        let now = Instant::now();
+        let mut restore = ModeRestore {
+            prefer_remote: true,
+            attempted: true,
+            in_remote_session: true,
+            disconnected_since: None,
+        };
+
+        // Brief (<2s) USB re-enumeration from L1+R1+Menu switching Remote -> Gamepad
+        assert!(!restore.observe(AdapterMode::Disconnected, now));
+        assert!(!restore.observe(
+            AdapterMode::GamepadDs4,
+            now + Duration::from_millis(350)
+        ));
+        assert!(!restore.prefer_remote);
+        assert!(!restore.in_remote_session);
+
+        // Contrast: physical unplug >= 2s in Remote mode should restore Remote on replug
+        let mut unplug = ModeRestore {
+            prefer_remote: true,
+            attempted: true,
+            in_remote_session: true,
+            disconnected_since: None,
+        };
+        assert!(!unplug.observe(AdapterMode::Disconnected, now));
+        assert!(!unplug.observe(
+            AdapterMode::Disconnected,
+            now + Duration::from_secs(2)
+        ));
+        assert!(unplug.observe(
+            AdapterMode::GamepadXInput,
+            now + Duration::from_secs(3)
+        ));
     }
 }

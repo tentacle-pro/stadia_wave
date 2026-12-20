@@ -674,6 +674,7 @@ pub fn overview(
     let ble_wizard = signal(false);
     let ble_countdown = signal(Option::<u8>::None);
     let adapter_update_open = signal(false);
+    let gamepad_profile_open = signal(false);
     set_interval(std::time::Duration::from_secs(1), move || {
         if let Some(secs) = ble_countdown.get() {
             if !ble_wizard.get() {
@@ -715,6 +716,8 @@ pub fn overview(
     let cmd_to_gamepad = commands.clone();
     let cmd_to_remote = commands.clone();
     let cmd_fw_flash = commands.clone();
+    let cmd_profile = commands.clone();
+    let cmd_profile_modal = commands.clone();
     let cmd_ble = commands;
     view()
         .flex_1()
@@ -1146,25 +1149,61 @@ pub fn overview(
                                         view()
                                             .flex_row()
                                             .items_center()
-                                            .gap_1()
+                                            .justify_between()
+                                            .gap_2()
                                             .pt_1()
                                             .child(
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(
+                                                        button()
+                                                            .on_press(move || {
+                                                                spawn(async move {
+                                                                    let _ = open_url(
+                                                                        "https://hardwaretester.com/gamepad",
+                                                                    )
+                                                                    .await;
+                                                                });
+                                                            })
+                                                            .child(
+                                                                text(move || {
+                                                                    i18n::tr(
+                                                                        locale,
+                                                                        "overview.test_in_browser",
+                                                                    )
+                                                                })
+                                                                .text_size(px(11.5))
+                                                                .text_color(rgb(MINT)),
+                                                            ),
+                                                    )
+                                                    .child(info_hint(
+                                                        locale,
+                                                        "overview.test_in_gamepad_hint",
+                                                    )),
+                                            )
+                                            .child({
+                                                let tx_prof = cmd_profile.clone();
                                                 button()
                                                     .on_press(move || {
-                                                        spawn(async move {
-                                                            let _ = open_url(
-                                                                "https://hardwaretester.com/gamepad",
-                                                            )
-                                                            .await;
-                                                        });
+                                                        let _ = tx_prof.send(Command::FetchProfiles);
+                                                        gamepad_profile_open.set(true);
                                                     })
                                                     .child(
-                                                        text(move || i18n::tr(locale, "overview.test_in_browser"))
+                                                        control().child(
+                                                            text(move || {
+                                                                i18n::tr(
+                                                                    locale,
+                                                                    "overview.gamepad_profile_btn",
+                                                                )
+                                                            })
                                                             .text_size(px(11.5))
+                                                            .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(MINT)),
-                                                    ),
-                                            )
-                                            .child(info_hint(locale, "overview.test_in_gamepad_hint")),
+                                                        ),
+                                                    )
+                                            }),
                                     )
                             },
                         ))
@@ -1271,6 +1310,13 @@ pub fn overview(
                                         .child(rule()),
                                 )
                                 .child(compact_row(locale, "overview.headphone", "StadiaWave Headphone".into()))
+                                .child(
+                                    text(move || {
+                                        i18n::tr(locale, "overview.remote_mode_switch_hint")
+                                    })
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MUTED)),
+                                )
                                 .child(
                                     view().pt_1().child(
                                         button()
@@ -2070,6 +2116,12 @@ pub fn overview(
             fw_update_shared,
             model,
             cmd_fw_flash,
+        ))
+        .child(crate::gamepad_profile_modal::modal(
+            locale,
+            gamepad_profile_open,
+            model,
+            cmd_profile_modal,
         ))
 }
 

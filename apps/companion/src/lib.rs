@@ -9,6 +9,7 @@ mod desktop;
 mod diag_log;
 mod dictation;
 mod flasher_modal;
+mod gamepad_profile_modal;
 mod i18n;
 mod llm;
 mod mapping;
@@ -100,7 +101,7 @@ pub fn App() -> impl IntoElement {
     let update_notice = signal(String::new());
     let mut window_attributes = WindowAttributes::default();
     window_attributes.close_on_press = Some(false);
-    window_attributes.min_size = Some(Some(Size::new(px(1020.0), px(520.0))));
+    window_attributes.min_size = Some(Some(Size::new(px(1020.0), px(635.0))));
     #[cfg(target_os = "macos")]
     {
         let mut title_bar = TitleBarOptions::default();
@@ -312,7 +313,7 @@ pub fn App() -> impl IntoElement {
         .id("main")
         .kind(WindowKind::Normal)
         .title(main_title)
-        .default_size(Size::new(px(1020.0), px(520.0)))
+        .default_size(Size::new(px(1020.0), px(635.0)))
         .default_position(WindowPosition::Center)
         .attributes(window_attributes)
         .content(move || {
