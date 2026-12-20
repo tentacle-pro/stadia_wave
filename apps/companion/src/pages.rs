@@ -97,33 +97,6 @@ fn compact_row(locale: Signal<Locale>, key: &'static str, value: String) -> impl
         .child(rule())
 }
 
-fn compact_row_tr(
-    locale: Signal<Locale>,
-    key: &'static str,
-    val_key: &'static str,
-) -> impl IntoElement {
-    view()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .py_1()
-                .child(
-                    text(move || i18n::tr(locale, key))
-                        .text_size(px(12.0))
-                        .text_color(rgb(MUTED)),
-                )
-                .child(
-                    text(move || i18n::tr(locale, val_key))
-                        .text_size(px(12.0))
-                        .text_color(rgb(INK)),
-                ),
-        )
-        .child(rule())
-}
-
 pub(crate) const INK: u32 = 0x172321;
 pub(crate) const MUTED: u32 = 0x4c605b;
 pub(crate) const MINT: u32 = 0x126b58;
@@ -506,137 +479,168 @@ pub fn about(
         )
 }
 
-fn usb_c_plug(pointing_right: bool, active: bool) -> impl IntoElement {
-    let body = rgb(if active { 0x2c4b43 } else { 0x8f9e99 });
-    let metal = rgb(if active { 0x8ba39c } else { 0xbcc7c3 });
-    let stroke = rgb(if active { 0x5aa795 } else { RULE });
-    let mut p = Painter::new();
-    if pointing_right {
-        // Strain relief -> plug body -> silver Type-C tongue pointing right
+fn kbd_chip(label: &'static str) -> impl IntoElement {
+    view()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded_sm()
+        .bg(rgb(0xffffff))
+        .border_1()
+        .border_color(rgb(0xc8d8d3))
+        .child(
+            text(label)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(INK)),
+        )
+}
+
+fn shortcut_row(
+    keys: &[&'static str],
+    hold_suffix: Option<&'static str>,
+    desc: impl Fn() -> String + 'static,
+) -> impl IntoElement {
+    let mut left = view().flex_row().items_center().gap(px(3.0));
+    for (idx, k) in keys.iter().enumerate() {
+        if idx > 0 {
+            left = left.child(
+                text("+")
+                    .text_size(px(10.0))
+                    .text_color(rgb(0x7a908a)),
+            );
+        }
+        left = left.child(kbd_chip(k));
+    }
+    if let Some(sfx) = hold_suffix {
+        left = left.child(
+            text(sfx)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(MUTED))
+                .pl(px(2.0)),
+        );
+    }
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(left)
+        .child(
+            text(desc)
+                .text_size(px(10.5))
+                .text_color(rgb(MUTED)),
+        )
+}
+
+fn status_badge(label: String, bg_hex: u32, border_hex: u32, text_hex: u32) -> impl IntoElement {
+    view()
+        .px_2()
+        .py(px(2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(border_hex))
+        .bg(rgb(bg_hex))
+        .child(
+            text(label)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(text_hex)),
+        )
+}
+
+fn compact_badge_row(
+    locale: Signal<Locale>,
+    key: &'static str,
+    val_key: &'static str,
+    active: bool,
+) -> impl IntoElement {
+    view()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .py_1()
+                .child(
+                    text(move || i18n::tr(locale, key))
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED)),
+                )
+                .child(
+                    view()
+                        .px_2()
+                        .py(px(1.5))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(if active { 0xa9d4c7 } else { RULE }))
+                        .bg(rgb(if active { 0xedf7f4 } else { 0xf4f6f5 }))
+                        .child(
+                            text(move || i18n::tr(locale, val_key))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if active { MINT } else { MUTED })),
+                        ),
+                ),
+        )
+        .child(rule())
+}
+
+fn draw_wifi_arcs(mut p: Painter, cx: f32, cy: f32, pointing_right: bool) -> Painter {
+    let dir = if pointing_right { 1.0_f32 } else { -1.0_f32 };
+    for (r, dy) in [(7.0_f32, 6.0_f32), (12.0_f32, 10.5_f32)] {
         p = p
-            .fill_style(stroke)
             .begin_path()
-            .rect(bounds(point(px(0.0), px(7.0)), size(px(4.0), px(4.0))))
+            .move_to(cx + dir * (r * 0.55), cy - dy)
+            .quadratic_curve_to(
+                point(px(cx + dir * (r * 1.15)), px(cy)),
+                point(px(cx + dir * (r * 0.55)), px(cy + dy)),
+            )
+            .stroke();
+    }
+    p
+}
+
+fn draw_usb_cap(mut p: Painter, x: f32, y: f32, color_hex: u32, filled: bool) -> Painter {
+    if filled {
+        p = p
+            .fill_style(rgb(color_hex))
+            .begin_path()
+            .round_rect(bounds(point(px(x - 4.5), px(y - 4.5)), size(px(9.0), px(9.0))), px(4.5))
             .fill()
-            .fill_style(body)
+            .fill_style(rgb(0xffffff))
             .begin_path()
-            .rect(bounds(point(px(4.0), px(4.0)), size(px(11.0), px(10.0))))
-            .fill()
-            .fill_style(metal)
-            .begin_path()
-            .rect(bounds(point(px(15.0), px(6.0)), size(px(7.0), px(6.0))))
+            .round_rect(bounds(point(px(x - 2.0), px(y - 2.0)), size(px(4.0), px(4.0))), px(2.0))
             .fill();
     } else {
-        // Silver Type-C tongue pointing left -> plug body -> strain relief
         p = p
-            .fill_style(metal)
+            .fill_style(rgb(0xf4f9f7))
+            .stroke_style(rgb(color_hex))
+            .line_width(1.6)
+            .line_dash(&[])
             .begin_path()
-            .rect(bounds(point(px(0.0), px(6.0)), size(px(7.0), px(6.0))))
+            .round_rect(bounds(point(px(x - 4.0), px(y - 4.0)), size(px(8.0), px(8.0))), px(4.0))
             .fill()
-            .fill_style(body)
-            .begin_path()
-            .rect(bounds(point(px(7.0), px(4.0)), size(px(11.0), px(10.0))))
-            .fill()
-            .fill_style(stroke)
-            .begin_path()
-            .rect(bounds(point(px(18.0), px(7.0)), size(px(4.0), px(4.0))))
-            .fill();
+            .stroke();
     }
-    canvas(p).w(px(22.0)).h(px(18.0)).flex_none()
+    p
 }
 
-fn usb_c_cable(
-    label: impl Fn() -> String + 'static,
-    active: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
+fn micro_action_btn_view(label: String) -> nsh_core::element::View {
     view()
-        .flex_1()
-        .flex_row()
-        .items_center()
-        .child(dynamic(move || usb_c_plug(false, active())))
+        .px_2()
+        .py(px(2.5))
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(0xc3d6d0))
+        .bg(rgb(0xffffff))
+        .hover(|s| s.bg(rgb(0xeaf5f2)).border_color(rgb(0x8bc0b1)))
         .child(
-            view()
-                .flex_1()
-                .h(px(2.0))
-                .bg(move || rgb(if active() { 0x5aa795 } else { RULE })),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py_1()
-                .rounded_full()
-                .border_1()
-                .border_color(move || rgb(if active() { 0xb8ddd4 } else { RULE }))
-                .bg(move || rgb(if active() { 0xedf7f4 } else { 0xf2f5f4 }))
-                .child(
-                    view()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(move || rgb(if active() { MINT } else { 0x94a49e })),
-                )
-                .child(
-                    text(label)
-                        .text_size(px(11.0))
-                        .text_color(move || rgb(if active() { MINT } else { MUTED })),
-                ),
-        )
-        .child(
-            view()
-                .flex_1()
-                .h(px(2.0))
-                .bg(move || rgb(if active() { 0x5aa795 } else { RULE })),
-        )
-        .child(dynamic(move || usb_c_plug(true, active())))
-}
-
-fn connection(
-    label: impl Fn() -> String + 'static,
-    active: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(
-            view()
-                .flex_1()
-                .h(px(1.0))
-                .bg(move || rgb(if active() { 0x6cb5a3 } else { RULE })),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py_1()
-                .rounded_full()
-                .border_1()
-                .border_color(move || rgb(if active() { 0xb8ddd4 } else { RULE }))
-                .bg(move || rgb(if active() { 0xedf7f4 } else { 0xf2f5f4 }))
-                .child(
-                    view()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(move || rgb(if active() { MINT } else { 0x94a49e })),
-                )
-                .child(
-                    text(label)
-                        .text_size(px(11.0))
-                        .text_color(move || rgb(if active() { MINT } else { MUTED })),
-                ),
-        )
-        .child(
-            view()
-                .flex_1()
-                .h(px(1.0))
-                .bg(move || rgb(if active() { 0x6cb5a3 } else { RULE })),
+            text(label)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(MINT)),
         )
 }
 
@@ -675,6 +679,7 @@ pub fn overview(
     let ble_countdown = signal(Option::<u8>::None);
     let adapter_update_open = signal(false);
     let gamepad_profile_open = signal(false);
+    let direct_usb = signal(wave_flasher::detect_usb_state());
     set_interval(std::time::Duration::from_secs(1), move || {
         if let Some(secs) = ble_countdown.get() {
             if !ble_wizard.get() {
@@ -682,6 +687,10 @@ pub fn overview(
             } else if secs > 0 {
                 ble_countdown.set(Some(secs - 1));
             }
+        }
+        let next_usb = wave_flasher::detect_usb_state();
+        if next_usb != direct_usb.get() {
+            direct_usb.set(next_usb);
         }
     });
     set_interval(std::time::Duration::from_millis(750), move || {
@@ -722,7 +731,7 @@ pub fn overview(
     view()
         .flex_1()
         .p_5()
-        .gap_4()
+        .gap_3()
         .text_color(rgb(INK))
         .text_size(px(12.5))
         .child(
@@ -810,136 +819,659 @@ pub fn overview(
         )
         .child(rule())
         .child(
-            // Hardware topology studio strip: Left MacBook Pro --(Type-C Cable)-- Center Slim Adapter --(Wi-Fi)-- Right Controller
+            // Triangle Hardware Topology Stage:
+            //   Top-Center: MacBook / Wave Companion (with inline ASR link)
+            //   Bottom-Left: Stadia Wave Adapter
+            //   Bottom-Right: Stadia Controller(s)
             view()
-                .flex_row()
+                .w_full()
                 .items_center()
-                .px_2()
+                .rounded_xl()
+                .bg(rgb(0xf4f9f7))
+                .border_1()
+                .border_color(rgb(0xdce8e4))
                 .py_1()
-                .gap_2()
-                .child(macbook_photo(106.0))
-                .child(usb_c_cable(
-                    move || {
-                        if model.get().adapter_mode.is_connected() {
-                            i18n::tr(locale, "overview.usb_connected")
-                        } else {
-                            i18n::tr(locale, "overview.usb_unplugged")
-                        }
-                    },
-                    adapter_present,
-                ))
-                .child(adapter_photo(156.0))
                 .child(
                     view()
-                        .flex_1()
-                        .flex_col()
-                        .items_center()
-                        .gap_1()
-                        .child(view().h(px(16.0)))
-                        .child(connection(
-                            move || {
+                        .relative()
+                        .w(px(780.0))
+                        .h(px(184.0))
+                        // Layer 1: Vector link canvas
+                        .child(
+                            canvas(move || {
                                 let s = model.get();
-                                let ready_count =
-                                    s.slots.iter().filter(|slot| slot.ready).count();
-                                if ready_count >= 2 {
-                                    "Wi-Fi · 2P".into()
-                                } else if let Some(c) = s.hardware.controllers.iter().find(|c| c.ready) {
-                                    if let Some(pct) = c.battery_percent {
-                                        format!("Wi-Fi · {pct}%")
-                                    } else {
-                                        i18n::tr(locale, "overview.wifi_connected")
-                                    }
-                                } else if s.adapter_mode.is_connected() {
-                                    i18n::tr(locale, "overview.waiting_controller")
+                                let adapter_ok = s.adapter_mode.is_connected();
+                                let p1_ready = s.slots[0].ready;
+                                let p2_ready = s.slots[1].ready;
+                                let any_ready = p1_ready
+                                    || p2_ready
+                                    || s.hardware.controllers.iter().any(|c| c.ready);
+                                let dual_ready = p1_ready && p2_ready;
+                                let tandem = s.tandem_mode;
+                                let ble_active =
+                                    ble_wizard.get() || ble_countdown.get().is_some();
+                                let direct_usb_active = direct_usb.get()
+                                    != wave_flasher::UsbDeviceState::Disconnected
+                                    || flash_wizard.get();
+
+                                let mut p = Painter::new()
+                                    .line_cap(nsh_core::canvas::LineCap::Round);
+
+                                // Edge 1 — Top-Left Diagonal: PC <-> Adapter (USB-C wired)
+                                if adapter_ok {
+                                    p = p
+                                        .line_dash(&[])
+                                        .stroke_style(rgb(MINT))
+                                        .line_width(2.5)
+                                        .begin_path()
+                                        .move_to(306.0, 48.0)
+                                        .quadratic_curve_to(
+                                            point(px(202.0), px(62.0)),
+                                            point(px(156.0), px(110.0)),
+                                        )
+                                        .stroke();
+                                    p = draw_usb_cap(p, 306.0, 48.0, MINT, true);
+                                    p = draw_usb_cap(p, 156.0, 110.0, MINT, true);
                                 } else {
-                                    i18n::tr(locale, "overview.disconnected")
+                                    p = p
+                                        .line_dash(&[px(5.0), px(5.0)])
+                                        .stroke_style(rgb(0xb2c2bc))
+                                        .line_width(1.6)
+                                        .begin_path()
+                                        .move_to(306.0, 48.0)
+                                        .quadratic_curve_to(
+                                            point(px(202.0), px(62.0)),
+                                            point(px(156.0), px(110.0)),
+                                        )
+                                        .stroke();
+                                    p = draw_usb_cap(p, 306.0, 48.0, 0x9cb0a9, false);
+                                    p = draw_usb_cap(p, 156.0, 110.0, 0x9cb0a9, false);
                                 }
-                            },
-                            controller_ready,
-                        ))
-                        .child(dynamic(move || {
-                            let s = model.get();
-                            if s.slots[0].ready && s.slots[1].ready {
-                                text(i18n::tr(locale, "overview.max_two_controllers"))
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED))
-                                    .into_element()
-                            } else {
-                                button()
-                                    .on_press(move || {
-                                        ble_countdown.set(None);
-                                        ble_wizard.set(true);
-                                    })
-                                    .child(
-                                        text(move || i18n::tr(locale, "overview.new_controller_pair"))
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(MINT)),
-                                    )
-                                    .into_element()
-                            }
-                        })),
-                )
-                .child(controller(110.0)),
-        )
-        .child(
-            // 3-Column info row: Left Companion | Center HERO Adapter Card | Right Stadia Controller
-            view()
-                .flex_row()
-                .items_start()
-                .gap_4()
-                .child(
-                    // Left column: Companion essentials (clean, no redundant title)
-                    view()
-                        .flex_1()
-                        .gap_1()
-                        .pt_3()
+
+                                // Edge 2 — Top-Right Diagonal: PC <-> Controller (Direct USB for FW flash)
+                                if direct_usb_active {
+                                    p = p
+                                        .line_dash(&[])
+                                        .stroke_style(rgb(0xd97706))
+                                        .line_width(2.5)
+                                        .begin_path()
+                                        .move_to(474.0, 48.0)
+                                        .quadratic_curve_to(
+                                            point(px(578.0), px(62.0)),
+                                            point(px(640.0), px(110.0)),
+                                        )
+                                        .stroke();
+                                    p = draw_usb_cap(p, 474.0, 48.0, 0xd97706, true);
+                                    p = draw_usb_cap(p, 640.0, 110.0, 0xd97706, true);
+                                } else {
+                                    p = p
+                                        .line_dash(&[px(4.0), px(5.0)])
+                                        .stroke_style(rgb(0xcbd8d3))
+                                        .line_width(1.2)
+                                        .begin_path()
+                                        .move_to(474.0, 48.0)
+                                        .quadratic_curve_to(
+                                            point(px(578.0), px(62.0)),
+                                            point(px(640.0), px(110.0)),
+                                        )
+                                        .stroke();
+                                }
+
+                                // Edge 3 — Bottom Horizontal: Adapter <-> Controller (Wi-Fi 2.4G / BLE pairing)
+                                if ble_active {
+                                    p = p
+                                        .line_dash(&[px(6.0), px(4.0)])
+                                        .stroke_style(rgb(0x2563eb))
+                                        .line_width(1.8)
+                                        .begin_path()
+                                        .move_to(186.0, 136.0)
+                                        .line_to(608.0, 136.0)
+                                        .move_to(186.0, 144.0)
+                                        .line_to(608.0, 144.0)
+                                        .stroke()
+                                        .line_dash(&[])
+                                        .line_width(1.6);
+                                    p = draw_wifi_arcs(p, 188.0, 140.0, true);
+                                    p = draw_wifi_arcs(p, 606.0, 140.0, false);
+                                } else if dual_ready && tandem {
+                                    p = p
+                                        .line_dash(&[])
+                                        .stroke_style(rgb(0x14967f))
+                                        .line_width(1.8)
+                                        .begin_path()
+                                        .move_to(608.0, 128.0)
+                                        .bezier_curve_to(
+                                            point(px(480.0), px(128.0)),
+                                            point(px(390.0), px(140.0)),
+                                            point(px(330.0), px(140.0)),
+                                        )
+                                        .stroke()
+                                        .begin_path()
+                                        .move_to(608.0, 152.0)
+                                        .bezier_curve_to(
+                                            point(px(480.0), px(152.0)),
+                                            point(px(390.0), px(140.0)),
+                                            point(px(330.0), px(140.0)),
+                                        )
+                                        .stroke()
+                                        .line_width(2.6)
+                                        .begin_path()
+                                        .move_to(330.0, 140.0)
+                                        .line_to(186.0, 140.0)
+                                        .stroke()
+                                        .fill_style(rgb(0x14967f))
+                                        .begin_path()
+                                        .round_rect(
+                                            bounds(point(px(326.5), px(136.5)), size(px(7.0), px(7.0))),
+                                            px(3.5),
+                                        )
+                                        .fill()
+                                        .line_width(1.6);
+                                    p = draw_wifi_arcs(p, 188.0, 140.0, true);
+                                } else if dual_ready {
+                                    p = p
+                                        .line_dash(&[])
+                                        .stroke_style(rgb(0x14967f))
+                                        .line_width(1.9)
+                                        .begin_path()
+                                        .move_to(186.0, 134.0)
+                                        .quadratic_curve_to(
+                                            point(px(397.0), px(122.0)),
+                                            point(px(608.0), px(134.0)),
+                                        )
+                                        .move_to(186.0, 146.0)
+                                        .quadratic_curve_to(
+                                            point(px(397.0), px(158.0)),
+                                            point(px(608.0), px(146.0)),
+                                        )
+                                        .stroke()
+                                        .line_width(1.5);
+                                    p = draw_wifi_arcs(p, 188.0, 140.0, true);
+                                    p = draw_wifi_arcs(p, 606.0, 140.0, false);
+                                } else if any_ready {
+                                    p = p
+                                        .line_dash(&[])
+                                        .stroke_style(rgb(0x14967f))
+                                        .line_width(2.0)
+                                        .begin_path()
+                                        .move_to(186.0, 140.0)
+                                        .line_to(608.0, 140.0)
+                                        .stroke()
+                                        .line_width(1.6);
+                                    p = draw_wifi_arcs(p, 188.0, 140.0, true);
+                                    p = draw_wifi_arcs(p, 606.0, 140.0, false);
+                                } else {
+                                    p = p
+                                        .line_dash(&[px(3.0), px(4.0)])
+                                        .stroke_style(rgb(0xc6d4cf))
+                                        .line_width(1.4)
+                                        .begin_path()
+                                        .move_to(186.0, 140.0)
+                                        .line_to(608.0, 140.0)
+                                        .stroke();
+                                }
+                                p
+                            })
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .w(px(780.0))
+                            .h(px(184.0)),
+                        )
+                        // Layer 2 — Top-Center Vertex: MacBook / Wave Companion
                         .child(
                             view()
+                                .absolute()
+                                .left(px(235.0))
+                                .top(px(8.0))
+                                .w(px(310.0))
+                                .items_center()
                                 .child(
                                     view()
                                         .flex_row()
                                         .items_center()
-                                        .justify_between()
                                         .gap_2()
+                                        .px_3()
                                         .py_1()
+                                        .rounded_lg()
+                                        .bg(rgb(0xffffff))
+                                        .border_1()
+                                        .border_color(rgb(0xdce8e4))
+                                        .child(macbook_photo(54.0))
                                         .child(
-                                            text(move || i18n::tr(locale, "overview.asr_title"))
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(MUTED)),
-                                        )
-                                        .child(
-                                            button()
-                                                .on_press(move || page.set(2))
+                                            view()
+                                                .gap(px(1.0))
                                                 .child(
-                                                    text(move || {
-                                                        let p = asr::provider_by_id(&provider.get());
-                                                        if p.id == asr::VOXTMINI_ID {
-                                                            "VoxtMini ↗".to_string()
-                                                        } else if !endpoint.get().trim().is_empty() {
-                                                            format!("{} ↗", p.localized_label(locale.get()))
-                                                        } else {
-                                                            i18n::tr(locale, "overview.configure")
-                                                        }
-                                                    })
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(MINT)),
+                                                    text("Wave Companion")
+                                                        .text_size(px(11.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(INK)),
+                                                )
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            text(move || {
+                                                                i18n::tr(locale, "overview.asr_title")
+                                                            })
+                                                            .text_size(px(10.5))
+                                                            .text_color(rgb(MUTED)),
+                                                        )
+                                                        .child(
+                                                            button()
+                                                                .on_press(move || page.set(2))
+                                                                .child(
+                                                                    text(move || {
+                                                                        let p = asr::provider_by_id(
+                                                                            &provider.get(),
+                                                                        );
+                                                                        if p.id == asr::VOXTMINI_ID
+                                                                        {
+                                                                            "VoxtMini ↗".to_string()
+                                                                        } else if !endpoint
+                                                                            .get()
+                                                                            .trim()
+                                                                            .is_empty()
+                                                                        {
+                                                                            format!(
+                                                                                "{} ↗",
+                                                                                p.localized_label(
+                                                                                    locale.get()
+                                                                                )
+                                                                            )
+                                                                        } else {
+                                                                            i18n::tr(
+                                                                                locale,
+                                                                                "overview.configure",
+                                                                            )
+                                                                        }
+                                                                    })
+                                                                    .text_size(px(10.5))
+                                                                    .text_color(rgb(MINT))
+                                                                    .hover(|s| s.underline()),
+                                                                ),
+                                                        ),
                                                 ),
                                         ),
+                                ),
+                        )
+                        // Layer 2 — Bottom-Left Vertex: Stadia Wave Adapter
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(46.0))
+                                .top(px(104.0))
+                                .child(adapter_photo(128.0)),
+                        )
+                        // Layer 2 — Bottom-Right Vertex: Stadia Controller(s)
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(616.0))
+                                .top(px(112.0))
+                                .child(
+                                    view()
+                                        .relative()
+                                        .child(controller(108.0))
+                                        .child(when(
+                                            move || {
+                                                let s = model.get();
+                                                s.slots[0].ready && s.slots[1].ready
+                                            },
+                                            move || {
+                                                view()
+                                                    .absolute()
+                                                    .top(px(-8.0))
+                                                    .right(px(-4.0))
+                                                    .px(px(6.0))
+                                                    .py(px(1.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(MINT))
+                                                    .child(
+                                                        text(move || {
+                                                            if model.get().tandem_mode {
+                                                                "Tandem"
+                                                            } else {
+                                                                "×2"
+                                                            }
+                                                        })
+                                                        .text_size(px(9.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(0xffffff)),
+                                                    )
+                                            },
+                                        )),
+                                ),
+                        )
+                        // Layer 3 — Top-Left Edge Midpoint: USB status badge
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(136.0))
+                                .top(px(58.0))
+                                .w(px(124.0))
+                                .items_center()
+                                .child(dynamic(move || {
+                                    let active = adapter_present();
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_2()
+                                        .py(px(2.5))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(rgb(if active { 0xa9d4c7 } else { RULE }))
+                                        .bg(rgb(if active { 0xedf7f4 } else { 0xf4f6f5 }))
+                                        .child(
+                                            view()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded_full()
+                                                .bg(rgb(if active { MINT } else { 0x94a49e })),
+                                        )
+                                        .child(
+                                            text(i18n::tr(
+                                                locale,
+                                                if active {
+                                                    "overview.usb_connected"
+                                                } else {
+                                                    "overview.usb_unplugged"
+                                                },
+                                            ))
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(if active { MINT } else { MUTED })),
+                                        )
+                                })),
+                        )
+                        // Layer 3 — Top-Right Edge Midpoint: Flash FW button + info tooltip + live USB status
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(476.0))
+                                .top(px(50.0))
+                                .w(px(222.0))
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            button()
+                                                .on_press(move || flash_wizard.set(true))
+                                                .child(dynamic(move || {
+                                                    let highlighted = direct_usb.get()
+                                                        != wave_flasher::UsbDeviceState::Disconnected
+                                                        || flash_wizard.get();
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .px(px(9.0))
+                                                        .py(px(3.0))
+                                                        .rounded_full()
+                                                        .border_1()
+                                                        .border_color(rgb(if highlighted {
+                                                            0xf59e0b
+                                                        } else {
+                                                            0xc8d8d3
+                                                        }))
+                                                        .bg(rgb(if highlighted {
+                                                            0xfff7ed
+                                                        } else {
+                                                            0xffffff
+                                                        }))
+                                                        .hover(move |s| {
+                                                            if highlighted {
+                                                                s.bg(rgb(0xffedd5))
+                                                                    .border_color(rgb(0xd97706))
+                                                            } else {
+                                                                s.bg(rgb(0xedf7f4))
+                                                                    .border_color(rgb(0x7fb8a8))
+                                                            }
+                                                        })
+                                                        .child(
+                                                            text(format!(
+                                                                "↻ {}",
+                                                                i18n::tr(
+                                                                    locale,
+                                                                    "overview.direct_usb_btn"
+                                                                )
+                                                            ))
+                                                            .text_size(px(10.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(if highlighted {
+                                                                0xb45309
+                                                            } else {
+                                                                0x3a524c
+                                                            })),
+                                                        )
+                                                })),
+                                        )
+                                        .child(info_hint(locale, "overview.direct_usb_hint")),
                                 )
-                                .child(rule()),
+                                .child(when(
+                                    move || {
+                                        direct_usb.get()
+                                            != wave_flasher::UsbDeviceState::Disconnected
+                                    },
+                                    move || {
+                                        let label = match direct_usb.get() {
+                                            wave_flasher::UsbDeviceState::OemController {
+                                                product,
+                                                ..
+                                            } => i18n::tfr(
+                                                locale,
+                                                "overview.direct_usb_connected",
+                                                &[(
+                                                    "product",
+                                                    product
+                                                        .as_deref()
+                                                        .unwrap_or("Stadia Controller rev. A"),
+                                                )],
+                                            ),
+                                            wave_flasher::UsbDeviceState::NxpSdp
+                                            | wave_flasher::UsbDeviceState::NxpFlashloader => {
+                                                i18n::tr(locale, "overview.direct_usb_unlocked")
+                                            }
+                                            wave_flasher::UsbDeviceState::Disconnected => {
+                                                String::new()
+                                            }
+                                        };
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .px_2()
+                                            .py(px(1.5))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(rgb(0xfcd34d))
+                                            .bg(rgb(0xfffbeb))
+                                            .child(
+                                                view()
+                                                    .w(px(5.0))
+                                                    .h(px(5.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(0xd97706)),
+                                            )
+                                            .child(
+                                                text(label)
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(0xb45309))
+                                                    .truncate(),
+                                            )
+                                    },
+                                )),
+                        )
+                        // Layer 3 — Bottom Edge Midpoint: Wi-Fi / BLE badge + Pair button
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(260.0))
+                                .top(px(124.0))
+                                .w(px(270.0))
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(dynamic(move || {
+                                    let s = model.get();
+                                    let ble_cd = ble_countdown.get();
+                                    let ble_active = ble_wizard.get() || ble_cd.is_some();
+                                    let dual_ready = s.slots[0].ready && s.slots[1].ready;
+                                    let any_ready = dual_ready
+                                        || s.slots[0].ready
+                                        || s.slots[1].ready
+                                        || s.hardware.controllers.iter().any(|c| c.ready);
+
+                                    let (label, bg_hex, border_hex, dot_hex, text_hex) =
+                                        if ble_active {
+                                            let txt = if let Some(sec) = ble_cd {
+                                                i18n::tfr(
+                                                    locale,
+                                                    "overview.ble_pairing_link_sec",
+                                                    &[("sec", &sec.to_string())],
+                                                )
+                                            } else {
+                                                i18n::tr(locale, "overview.ble_pairing_link")
+                                            };
+                                            (txt, 0xeff6ff, 0x93c5fd, 0x2563eb, 0x1d4ed8)
+                                        } else if dual_ready && s.tandem_mode {
+                                            (
+                                                i18n::tr(locale, "overview.wifi_24g_tandem"),
+                                                0xedf7f4,
+                                                0x9ecfc1,
+                                                MINT,
+                                                MINT,
+                                            )
+                                        } else if dual_ready {
+                                            (
+                                                i18n::tr(locale, "overview.wifi_24g_dual"),
+                                                0xedf7f4,
+                                                0x9ecfc1,
+                                                MINT,
+                                                MINT,
+                                            )
+                                        } else if any_ready {
+                                            let txt = if let Some(c) =
+                                                s.hardware.controllers.iter().find(|c| c.ready)
+                                            {
+                                                if let Some(pct) = c.battery_percent {
+                                                    format!("Wi-Fi 2.4G · {pct}%")
+                                                } else {
+                                                    i18n::tr(locale, "overview.wifi_24g_connected")
+                                                }
+                                            } else {
+                                                i18n::tr(locale, "overview.wifi_24g_connected")
+                                            };
+                                            (txt, 0xedf7f4, 0x9ecfc1, MINT, MINT)
+                                        } else if s.adapter_mode.is_connected() {
+                                            (
+                                                i18n::tr(locale, "overview.waiting_controller"),
+                                                0xf4f6f5,
+                                                RULE,
+                                                0x94a49e,
+                                                MUTED,
+                                            )
+                                        } else {
+                                            (
+                                                i18n::tr(locale, "overview.disconnected"),
+                                                0xf4f6f5,
+                                                RULE,
+                                                0x94a49e,
+                                                MUTED,
+                                            )
+                                        };
+
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .px(px(10.0))
+                                        .py(px(3.0))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(rgb(border_hex))
+                                        .bg(rgb(bg_hex))
+                                        .child(
+                                            view()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded_full()
+                                                .bg(rgb(dot_hex)),
+                                        )
+                                        .child(
+                                            text(label)
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(text_hex)),
+                                        )
+                                }))
+                                .child(dynamic(move || {
+                                    let s = model.get();
+                                    if s.slots[0].ready && s.slots[1].ready {
+                                        text(i18n::tr(locale, "overview.max_two_controllers"))
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(MUTED))
+                                            .into_element()
+                                    } else {
+                                        button()
+                                            .on_press(move || {
+                                                ble_countdown.set(None);
+                                                ble_wizard.set(true);
+                                            })
+                                            .child(
+                                                view()
+                                                    .px(px(10.0))
+                                                    .py(px(2.5))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(0xa3cec2))
+                                                    .bg(rgb(0xffffff))
+                                                    .hover(|s| {
+                                                        s.bg(rgb(0xe8f5f1))
+                                                            .border_color(rgb(MINT))
+                                                    })
+                                                    .child(
+                                                        text(format!(
+                                                            "＋ {}",
+                                                            i18n::tr(
+                                                                locale,
+                                                                "overview.pair_new_btn"
+                                                            )
+                                                        ))
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(MINT)),
+                                                    ),
+                                            )
+                                            .into_element()
+                                    }
+                                })),
                         ),
-                )
+                ),
+        )
+        .child(
+            // Symmetrical 2-Column Control Panels: Left Adapter Card | Right Controller Card
+            view()
+                .flex_row()
+                .items_stretch()
+                .gap_3()
                 .child(
-                    // Center column: HERO elevated white card for StadiaWave Adapter & Mode Switch
+                    // Left Card: Stadia Wave Adapter & Mode Switch
                     view()
-                        .w(px(292.0))
-                        .flex_none()
+                        .flex_1()
                         .p_3()
                         .gap_2()
                         .rounded_lg()
                         .bg(rgb(0xffffff))
                         .border_1()
-                        .border_color(rgb(0xb8ddd4))
+                        .border_color(rgb(0xd4e4df))
                         .child(
                             view()
                                 .flex_row()
@@ -969,9 +1501,13 @@ pub fn overview(
                                     .items_center()
                                     .justify_between()
                                     .child(
-                                        text(i18n::tfr(locale, "overview.firmware_ver", &[("ver", &cur_label)]))
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(MUTED)),
+                                        text(i18n::tfr(
+                                            locale,
+                                            "overview.firmware_ver",
+                                            &[("ver", &cur_label)],
+                                        ))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(MUTED)),
                                     )
                                     .child(
                                         button()
@@ -986,39 +1522,102 @@ pub fn overview(
                                                 }
                                                 adapter_update_open.set(true);
                                             })
-                                            .child(
-                                                text(if !has_fw_ver {
-                                                    if st.checking {
-                                                        i18n::tr(locale, "overview.fw_checking")
-                                                    } else {
+                                            .child(if needs_action && !st.checking {
+                                                let txt = if !has_fw_ver {
+                                                    format!(
+                                                        "⚡ {}",
                                                         i18n::tr(locale, "overview.fw_flash_btn")
-                                                    }
-                                                } else if has_update {
-                                                    i18n::tr(locale, "overview.fw_update_found")
-                                                } else if st.checking {
-                                                    i18n::tr(locale, "overview.fw_checking")
-                                                } else if st.latest.is_some() {
-                                                    i18n::tr(locale, "overview.fw_up_to_date")
+                                                    )
                                                 } else {
-                                                    i18n::tr(locale, "overview.fw_check_btn")
-                                                })
-                                                .text_size(px(11.5))
-                                                .font_weight(if needs_action && !st.checking {
-                                                    FontWeight::MEDIUM
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(rgb(if needs_action && !st.checking {
-                                                    0xc2410c
-                                                } else {
-                                                    MINT
-                                                })),
-                                            ),
+                                                    format!(
+                                                        "↑ {}",
+                                                        i18n::tr(
+                                                            locale,
+                                                            "overview.fw_update_found"
+                                                        )
+                                                    )
+                                                };
+                                                view()
+                                                    .px_2()
+                                                    .py(px(2.0))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(0xf59e0b))
+                                                    .bg(rgb(0xfff7ed))
+                                                    .hover(|s| {
+                                                        s.bg(rgb(0xffedd5))
+                                                            .border_color(rgb(0xd97706))
+                                                    })
+                                                    .child(
+                                                        text(txt)
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(0xb45309)),
+                                                    )
+                                            } else if st.checking {
+                                                view()
+                                                    .px_2()
+                                                    .py(px(2.0))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(RULE))
+                                                    .bg(rgb(0xf4f6f5))
+                                                    .child(
+                                                        text(i18n::tr(
+                                                            locale,
+                                                            "overview.fw_checking",
+                                                        ))
+                                                        .text_size(px(10.5))
+                                                        .text_color(rgb(MUTED)),
+                                                    )
+                                            } else if st.latest.is_some() {
+                                                view()
+                                                    .px_2()
+                                                    .py(px(2.0))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(0xd4e5df))
+                                                    .bg(rgb(0xedf5f2))
+                                                    .hover(|s| s.bg(rgb(0xdfeee9)))
+                                                    .child(
+                                                        text(format!(
+                                                            "✓ {}",
+                                                            i18n::tr(
+                                                                locale,
+                                                                "overview.fw_up_to_date"
+                                                            )
+                                                        ))
+                                                        .text_size(px(10.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(0x3a6359)),
+                                                    )
+                                            } else {
+                                                view()
+                                                    .px_2()
+                                                    .py(px(2.0))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(0xc3d6d0))
+                                                    .bg(rgb(0xffffff))
+                                                    .hover(|s| {
+                                                        s.bg(rgb(0xeaf5f2))
+                                                            .border_color(rgb(0x8bc0b1))
+                                                    })
+                                                    .child(
+                                                        text(i18n::tr(
+                                                            locale,
+                                                            "overview.fw_check_btn",
+                                                        ))
+                                                        .text_size(px(10.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(MINT)),
+                                                    )
+                                            }),
                                     )
                             }
                         }))
                         .child(
-                            // Segmented Mode Switch Pill
+                            // Segmented Mode Switch Pill (sole primary hero switch)
                             view()
                                 .flex_row()
                                 .p_1()
@@ -1051,20 +1650,22 @@ pub fn overview(
                                                     })
                                                 })
                                                 .child(
-                                                    text(move || i18n::tr(locale, "overview.gamepad_mode"))
-                                                        .text_size(px(12.0))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(move || {
-                                                            rgb(if model
-                                                                .get()
-                                                                .adapter_mode
-                                                                .is_gamepad()
-                                                            {
-                                                                0xffffff
-                                                            } else {
-                                                                INK
-                                                            })
-                                                        }),
+                                                    text(move || {
+                                                        i18n::tr(locale, "overview.gamepad_mode")
+                                                    })
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || {
+                                                        rgb(if model
+                                                            .get()
+                                                            .adapter_mode
+                                                            .is_gamepad()
+                                                        {
+                                                            0xffffff
+                                                        } else {
+                                                            INK
+                                                        })
+                                                    }),
                                                 ),
                                         ),
                                 )
@@ -1092,20 +1693,22 @@ pub fn overview(
                                                     })
                                                 })
                                                 .child(
-                                                    text(move || i18n::tr(locale, "overview.remote_mode"))
-                                                        .text_size(px(12.0))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(move || {
-                                                            rgb(if model
-                                                                .get()
-                                                                .adapter_mode
-                                                                .is_remote()
-                                                            {
-                                                                0xffffff
-                                                            } else {
-                                                                INK
-                                                            })
-                                                        }),
+                                                    text(move || {
+                                                        i18n::tr(locale, "overview.remote_mode")
+                                                    })
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || {
+                                                        rgb(if model
+                                                            .get()
+                                                            .adapter_mode
+                                                            .is_remote()
+                                                        {
+                                                            0xffffff
+                                                        } else {
+                                                            INK
+                                                        })
+                                                    }),
                                                 ),
                                         ),
                                 ),
@@ -1114,36 +1717,76 @@ pub fn overview(
                             move || !is_remote(),
                             move || {
                                 view()
-                                    .gap_1()
+                                    .gap_2()
                                     .child(dynamic(move || {
                                         let m = model.get();
-                                        let kind = match (m.adapter_mode, m.tandem_mode, m.dual_usb_active) {
+                                        let kind = match (
+                                            m.adapter_mode,
+                                            m.tandem_mode,
+                                            m.dual_usb_active,
+                                        ) {
                                             (wave_adapter::AdapterMode::GamepadDs4, true, _) => {
                                                 "DualShock 4 (Tandem)"
                                             }
-                                            (wave_adapter::AdapterMode::GamepadDs4, false, true) => {
-                                                "DualShock 4 ×2"
-                                            }
-                                            (wave_adapter::AdapterMode::GamepadDs4, false, false) => {
-                                                "DualShock 4 Controller"
-                                            }
-                                            (wave_adapter::AdapterMode::GamepadXInput, true, _) => {
-                                                "Xbox 360 (Tandem)"
-                                            }
-                                            (wave_adapter::AdapterMode::GamepadXInput, false, true) => {
-                                                "Xbox 360 ×2"
-                                            }
-                                            (wave_adapter::AdapterMode::GamepadXInput, false, false) => {
-                                                "Xbox 360 Controller"
-                                            }
+                                            (
+                                                wave_adapter::AdapterMode::GamepadDs4,
+                                                false,
+                                                true,
+                                            ) => "DualShock 4 ×2",
+                                            (
+                                                wave_adapter::AdapterMode::GamepadDs4,
+                                                false,
+                                                false,
+                                            ) => "DualShock 4 Controller",
+                                            (
+                                                wave_adapter::AdapterMode::GamepadXInput,
+                                                true,
+                                                _,
+                                            ) => "Xbox 360 (Tandem)",
+                                            (
+                                                wave_adapter::AdapterMode::GamepadXInput,
+                                                false,
+                                                true,
+                                            ) => "Xbox 360 ×2",
+                                            (
+                                                wave_adapter::AdapterMode::GamepadXInput,
+                                                false,
+                                                false,
+                                            ) => "Xbox 360 Controller",
                                             _ => "—",
                                         };
                                         compact_row(locale, "overview.emulated_device", kind.into())
                                     }))
                                     .child(
-                                        text(move || i18n::tr(locale, "overview.mode_switch_hint"))
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(MUTED)),
+                                        // Tactile Keycap Shortcut Box
+                                        view()
+                                            .px_2()
+                                            .py(px(6.0))
+                                            .gap(px(5.0))
+                                            .rounded_md()
+                                            .bg(rgb(0xf6faf8))
+                                            .border_1()
+                                            .border_color(rgb(0xe2ede9))
+                                            .child(shortcut_row(
+                                                &["L1", "R1", "Options"],
+                                                Some("3s"),
+                                                move || {
+                                                    i18n::tr(
+                                                        locale,
+                                                        "overview.shortcut_switch_driver",
+                                                    )
+                                                },
+                                            ))
+                                            .child(shortcut_row(
+                                                &["L1", "R1", "Menu"],
+                                                Some("3s"),
+                                                move || {
+                                                    i18n::tr(
+                                                        locale,
+                                                        "overview.shortcut_switch_mode",
+                                                    )
+                                                },
+                                            )),
                                     )
                                     .child(
                                         view()
@@ -1175,7 +1818,8 @@ pub fn overview(
                                                                     )
                                                                 })
                                                                 .text_size(px(11.5))
-                                                                .text_color(rgb(MINT)),
+                                                                .text_color(rgb(MINT))
+                                                                .hover(|s| s.underline()),
                                                             ),
                                                     )
                                                     .child(info_hint(
@@ -1191,17 +1835,31 @@ pub fn overview(
                                                         gamepad_profile_open.set(true);
                                                     })
                                                     .child(
-                                                        control().child(
-                                                            text(move || {
-                                                                i18n::tr(
-                                                                    locale,
-                                                                    "overview.gamepad_profile_btn",
-                                                                )
+                                                        view()
+                                                            .px(px(10.0))
+                                                            .py(px(4.0))
+                                                            .rounded_md()
+                                                            .border_1()
+                                                            .border_color(rgb(0xb7d2ca))
+                                                            .bg(rgb(0xf4f9f7))
+                                                            .hover(|s| {
+                                                                s.bg(rgb(0xe4f2ee))
+                                                                    .border_color(rgb(MINT))
                                                             })
-                                                            .text_size(px(11.5))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(rgb(MINT)),
-                                                        ),
+                                                            .child(
+                                                                text(move || {
+                                                                    format!(
+                                                                        "⚙ {}",
+                                                                        i18n::tr(
+                                                                            locale,
+                                                                            "overview.gamepad_profile_btn",
+                                                                        )
+                                                                    )
+                                                                })
+                                                                .text_size(px(11.5))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(rgb(MINT)),
+                                                            ),
                                                     )
                                             }),
                                     )
@@ -1209,7 +1867,7 @@ pub fn overview(
                         ))
                         .child(when(is_remote, move || {
                             view()
-                                .gap_1()
+                                .gap_2()
                                 .child(
                                     view()
                                         .child(
@@ -1309,39 +1967,58 @@ pub fn overview(
                                         )
                                         .child(rule()),
                                 )
-                                .child(compact_row(locale, "overview.headphone", "StadiaWave Headphone".into()))
+                                .child(compact_row(
+                                    locale,
+                                    "overview.headphone",
+                                    "StadiaWave Headphone".into(),
+                                ))
                                 .child(
-                                    text(move || {
-                                        i18n::tr(locale, "overview.remote_mode_switch_hint")
-                                    })
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED)),
+                                    view()
+                                        .px_2()
+                                        .py(px(6.0))
+                                        .rounded_md()
+                                        .bg(rgb(0xf6faf8))
+                                        .border_1()
+                                        .border_color(rgb(0xe2ede9))
+                                        .child(shortcut_row(
+                                            &["L1", "R1", "Menu"],
+                                            Some("3s"),
+                                            move || {
+                                                i18n::tr(locale, "overview.shortcut_back_gamepad")
+                                            },
+                                        )),
                                 )
                                 .child(
                                     view().pt_1().child(
                                         button()
                                             .on_press(move || page.set(1))
                                             .child(
-                                                text(move || i18n::tr(locale, "overview.view_remote_keys"))
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgb(MINT)),
+                                                text(move || {
+                                                    i18n::tr(locale, "overview.view_remote_keys")
+                                                })
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(MINT))
+                                                .hover(|s| s.underline()),
                                             ),
                                     ),
                                 )
                         })),
                 )
                 .child(
-                    // Right column: Stadia Controller
+                    // Right Card: Stadia Controller (symmetrical elevated white card)
                     view()
                         .flex_1()
-                        .gap_1()
-                        .pt_2()
+                        .p_3()
+                        .gap_2()
+                        .rounded_lg()
+                        .bg(rgb(0xffffff))
+                        .border_1()
+                        .border_color(rgb(0xd4e4df))
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .pb_1()
                                 .child(heading_tr(locale, "overview.controller_title", 13.5))
                                 .child(info_hint(locale, "overview.controller_hint")),
                         )
@@ -1359,7 +2036,7 @@ pub fn overview(
                                     || p2.ready
                                     || state.hardware.controllers.iter().any(|c| c.ready);
                                 if !any_ready {
-                                    return view().gap_2().child(
+                                    let mut empty = view().gap_2().child(
                                         text(if state.adapter_mode.is_connected() {
                                             i18n::tr(locale, "overview.waiting_wireless")
                                         } else {
@@ -1368,6 +2045,40 @@ pub fn overview(
                                         .text_size(px(12.0))
                                         .text_color(rgb(MUTED)),
                                     );
+                                    let usb_st = direct_usb.get();
+                                    if usb_st != wave_flasher::UsbDeviceState::Disconnected {
+                                        let prod = match &usb_st {
+                                            wave_flasher::UsbDeviceState::OemController {
+                                                product,
+                                                ..
+                                            } => product
+                                                .as_deref()
+                                                .unwrap_or("Stadia Controller rev. A"),
+                                            wave_flasher::UsbDeviceState::NxpSdp
+                                            | wave_flasher::UsbDeviceState::NxpFlashloader => {
+                                                "NXP Bootloader"
+                                            }
+                                            wave_flasher::UsbDeviceState::Disconnected => "",
+                                        };
+                                        empty = empty.child(
+                                            view()
+                                                .p_2()
+                                                .rounded_md()
+                                                .bg(rgb(0xfffbeb))
+                                                .border_1()
+                                                .border_color(rgb(0xfde68a))
+                                                .child(
+                                                    text(i18n::tfr(
+                                                        locale,
+                                                        "overview.direct_usb_card_note",
+                                                        &[("product", prod)],
+                                                    ))
+                                                    .text_size(px(11.0))
+                                                    .text_color(rgb(0x92400e)),
+                                                ),
+                                        );
+                                    }
+                                    return empty;
                                 }
 
                                 let fmt_batt = |slot: wave_adapter::SlotTelemetry, is_p1: bool| {
@@ -1411,23 +2122,24 @@ pub fn overview(
                                         .px_2()
                                         .py_1()
                                         .rounded_md()
-                                        .bg(rgb(0xf2f7f5))
+                                        .bg(rgb(0xf4f9f7))
                                         .border_1()
-                                        .border_color(rgb(0xd7e6e1))
+                                        .border_color(rgb(0xdce8e4))
                                         .child(
                                             view()
                                                 .flex_row()
                                                 .items_center()
                                                 .gap_2()
-                                                .child(
-                                                    text(tag)
-                                                        .text_size(px(11.0))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(MINT)),
-                                                )
+                                                .child(status_badge(
+                                                    tag.into(),
+                                                    0xe0f2ec,
+                                                    0xadd7cb,
+                                                    MINT,
+                                                ))
                                                 .child(
                                                     text(fmt_batt(slot, is_p1))
                                                         .text_size(px(11.5))
+                                                        .font_weight(FontWeight::MEDIUM)
                                                         .text_color(rgb(INK)),
                                                 )
                                                 .child(when(
@@ -1453,14 +2165,10 @@ pub fn overview(
                                                             count: slot_idx + 1,
                                                         });
                                                     })
-                                                    .child(
-                                                        text(i18n::tr(
-                                                            locale,
-                                                            "overview.dual_find_btn",
-                                                        ))
-                                                        .text_size(px(11.0))
-                                                        .text_color(rgb(MINT)),
-                                                    )
+                                                    .child(micro_action_btn_view(i18n::tr(
+                                                        locale,
+                                                        "overview.dual_find_btn",
+                                                    )))
                                             },
                                         ))
                                 };
@@ -1497,66 +2205,72 @@ pub fn overview(
                                                         )),
                                                 )
                                                 .child(
-                                                    button()
-                                                        .on_press(move || {
-                                                            let _ = cmd_td.send(
-                                                                Command::SetTandemMode(!tandem_on),
-                                                            );
-                                                        })
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2()
                                                         .child(
-                                                            view()
-                                                                .px_2()
-                                                                .py_1()
-                                                                .rounded_full()
-                                                                .border_1()
-                                                                .border_color(rgb(if tandem_on {
-                                                                    MINT
-                                                                } else {
-                                                                    0xb9cbc5
-                                                                }))
-                                                                .bg(rgb(if tandem_on {
-                                                                    MINT
-                                                                } else {
-                                                                    0xedf4f2
-                                                                }))
-                                                                .child(
-                                                                    text(i18n::tr(
+                                                            button()
+                                                                .on_press(move || {
+                                                                    let _ = cmd_sw
+                                                                        .send(Command::SwapSlots);
+                                                                })
+                                                                .child(micro_action_btn_view(
+                                                                    i18n::tr(
                                                                         locale,
-                                                                        if tandem_on {
-                                                                            "overview.tandem_on"
-                                                                        } else {
-                                                                            "overview.tandem_off"
-                                                                        },
-                                                                    ))
-                                                                    .text_size(px(10.5))
-                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(rgb(if tandem_on {
-                                                                        0xffffff
-                                                                    } else {
-                                                                        INK
-                                                                    })),
-                                                                ),
-                                                        ),
-                                                ),
-                                        )
-                                        .child(
-                                            view()
-                                                .flex_row()
-                                                .items_center()
-                                                .justify_between()
-                                                .pt_1()
-                                                .child(
-                                                    button()
-                                                        .on_press(move || {
-                                                            let _ = cmd_sw.send(Command::SwapSlots);
-                                                        })
+                                                                        "overview.dual_swap_btn",
+                                                                    ),
+                                                                )),
+                                                        )
                                                         .child(
-                                                            text(i18n::tr(
-                                                                locale,
-                                                                "overview.dual_swap_btn",
-                                                            ))
-                                                            .text_size(px(11.0))
-                                                            .text_color(rgb(MINT)),
+                                                            button()
+                                                                .on_press(move || {
+                                                                    let _ = cmd_td.send(
+                                                                        Command::SetTandemMode(
+                                                                            !tandem_on,
+                                                                        ),
+                                                                    );
+                                                                })
+                                                                .child(
+                                                                    view()
+                                                                        .px_2()
+                                                                        .py(px(2.5))
+                                                                        .rounded_full()
+                                                                        .border_1()
+                                                                        .border_color(rgb(
+                                                                            if tandem_on {
+                                                                                MINT
+                                                                            } else {
+                                                                                0xb9cbc5
+                                                                            },
+                                                                        ))
+                                                                        .bg(rgb(if tandem_on {
+                                                                            MINT
+                                                                        } else {
+                                                                            0xedf4f2
+                                                                        }))
+                                                                        .child(
+                                                                            text(i18n::tr(
+                                                                                locale,
+                                                                                if tandem_on {
+                                                                                    "overview.tandem_on"
+                                                                                } else {
+                                                                                    "overview.tandem_off"
+                                                                                },
+                                                                            ))
+                                                                            .text_size(px(10.5))
+                                                                            .font_weight(
+                                                                                FontWeight::MEDIUM,
+                                                                            )
+                                                                            .text_color(rgb(
+                                                                                if tandem_on {
+                                                                                    0xffffff
+                                                                                } else {
+                                                                                    INK
+                                                                                },
+                                                                            )),
+                                                                        ),
+                                                                ),
                                                         ),
                                                 ),
                                         );
@@ -1594,13 +2308,21 @@ pub fn overview(
                                                                     .child(
                                                                         view()
                                                                             .px_2()
-                                                                            .py_1()
+                                                                            .py(px(2.5))
                                                                             .rounded_md()
+                                                                            .border_1()
+                                                                            .border_color(rgb(
+                                                                                if active_slot == 0 {
+                                                                                    MINT
+                                                                                } else {
+                                                                                    0xc3d6d0
+                                                                                },
+                                                                            ))
                                                                             .bg(rgb(
                                                                                 if active_slot == 0 {
                                                                                     MINT
                                                                                 } else {
-                                                                                    0xedf4f2
+                                                                                    0xffffff
                                                                                 },
                                                                             ))
                                                                             .child(
@@ -1608,6 +2330,9 @@ pub fn overview(
                                                                                     .text_size(px(
                                                                                         11.0,
                                                                                     ))
+                                                                                    .font_weight(
+                                                                                        FontWeight::MEDIUM,
+                                                                                    )
                                                                                     .text_color(rgb(
                                                                                         if active_slot
                                                                                             == 0
@@ -1632,13 +2357,21 @@ pub fn overview(
                                                                     .child(
                                                                         view()
                                                                             .px_2()
-                                                                            .py_1()
+                                                                            .py(px(2.5))
                                                                             .rounded_md()
+                                                                            .border_1()
+                                                                            .border_color(rgb(
+                                                                                if active_slot == 1 {
+                                                                                    MINT
+                                                                                } else {
+                                                                                    0xc3d6d0
+                                                                                },
+                                                                            ))
                                                                             .bg(rgb(
                                                                                 if active_slot == 1 {
                                                                                     MINT
                                                                                 } else {
-                                                                                    0xedf4f2
+                                                                                    0xffffff
                                                                                 },
                                                                             ))
                                                                             .child(
@@ -1646,6 +2379,9 @@ pub fn overview(
                                                                                     .text_size(px(
                                                                                         11.0,
                                                                                     ))
+                                                                                    .font_weight(
+                                                                                        FontWeight::MEDIUM,
+                                                                                    )
                                                                                     .text_color(rgb(
                                                                                         if active_slot
                                                                                             == 1
@@ -1679,7 +2415,7 @@ pub fn overview(
                                 }
 
                                 col = col
-                                    .child(compact_row_tr(
+                                    .child(compact_badge_row(
                                         locale,
                                         "overview.headset_35mm",
                                         if state.headset {
@@ -1687,40 +2423,53 @@ pub fn overview(
                                         } else {
                                             "overview.not_inserted"
                                         },
+                                        state.headset,
                                     ))
                                     .child(when(
                                         move || state.headset,
                                         move || {
                                             let label = out_label.clone();
                                             view()
-                                                .flex_row()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap_1()
-                                                .py_1()
                                                 .child(
-                                                    text(move || {
-                                                        i18n::tr(locale, "overview.default_output")
-                                                    })
-                                                    .text_size(px(11.0))
-                                                    .text_color(rgb(MUTED)),
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap_1()
+                                                        .py_1()
+                                                        .child(
+                                                            text(move || {
+                                                                i18n::tr(
+                                                                    locale,
+                                                                    "overview.default_output",
+                                                                )
+                                                            })
+                                                            .text_size(px(12.0))
+                                                            .text_color(rgb(MUTED)),
+                                                        )
+                                                        .child(
+                                                            text(if out_is_stadia {
+                                                                format!("✓ {label}")
+                                                            } else {
+                                                                label
+                                                            })
+                                                            .text_size(px(11.5))
+                                                            .font_weight(if out_is_stadia {
+                                                                FontWeight::MEDIUM
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .text_color(rgb(if out_is_stadia {
+                                                                MINT
+                                                            } else {
+                                                                MUTED
+                                                            })),
+                                                        ),
                                                 )
-                                                .child(
-                                                    text(if out_is_stadia {
-                                                        format!("✓ {label}")
-                                                    } else {
-                                                        label
-                                                    })
-                                                    .text_size(px(11.0))
-                                                    .text_color(rgb(if out_is_stadia {
-                                                        MINT
-                                                    } else {
-                                                        MUTED
-                                                    })),
-                                                )
+                                                .child(rule())
                                         },
                                     ))
-                                    .child(compact_row_tr(
+                                    .child(compact_badge_row(
                                         locale,
                                         "overview.mic",
                                         if state.mic_on {
@@ -1728,24 +2477,21 @@ pub fn overview(
                                         } else {
                                             "overview.mic_standby"
                                         },
+                                        state.mic_on,
                                     ));
 
                                 if !both_ready {
                                     col = col.child(
-                                        view().pt_1().child(
+                                        view().pt_1().flex_row().items_center().child(
                                             button()
                                                 .on_press(move || {
                                                     ble_countdown.set(None);
                                                     ble_wizard.set(true);
                                                 })
-                                                .child(
-                                                    text(i18n::tr(
-                                                        locale,
-                                                        "overview.dual_add_second",
-                                                    ))
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgb(MINT)),
-                                                ),
+                                                .child(micro_action_btn_view(i18n::tr(
+                                                    locale,
+                                                    "overview.dual_add_second",
+                                                ))),
                                         ),
                                     );
                                 }
@@ -1765,7 +2511,7 @@ pub fn overview(
                             },
                             move || {
                                 let cmd = cmd_rumble.clone();
-                                view().pt_2().child(
+                                view().pt_1().child(
                                     button()
                                         .on_press(move || {
                                             let _ = cmd.send(Command::Rumble {
@@ -1775,25 +2521,30 @@ pub fn overview(
                                             });
                                         })
                                         .child(
-                                            control()
+                                            view()
                                                 .w_full()
+                                                .py_1()
+                                                .px_3()
                                                 .items_center()
-                                                .child(text(move || i18n::tr(locale, "overview.test_rumble")).text_size(px(11.5))),
+                                                .rounded_md()
+                                                .border_1()
+                                                .border_color(rgb(0xb7d2ca))
+                                                .bg(rgb(0xf4f9f7))
+                                                .hover(|s| {
+                                                    s.bg(rgb(0xe4f2ee)).border_color(rgb(MINT))
+                                                })
+                                                .child(
+                                                    text(move || {
+                                                        i18n::tr(locale, "overview.test_rumble")
+                                                    })
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(MINT)),
+                                                ),
                                         ),
                                 )
                             },
-                        ))
-                        .child(
-                            view().pt_1().child(
-                                button()
-                                    .on_press(move || flash_wizard.set(true))
-                                    .child(
-                                        text(move || i18n::tr(locale, "overview.flash_official_fw"))
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(MINT)),
-                                    ),
-                            ),
-                        ),
+                        )),
                 ),
         )
         .child(view().flex_1())
