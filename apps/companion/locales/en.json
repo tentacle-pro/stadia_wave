@@ -834,7 +834,7 @@
   "asr_stream.err_gemini_result_timeout": "Timed out waiting for Gemini transcription result",
 
   "onboarding.title": "Welcome to Stadia Wave Companion",
-  "onboarding.body": "Stadia Wave works best with the official Wi-Fi firmware (282115). We recommend plugging your Stadia controller into your computer via USB to check its firmware version—if it is already 282115 you can jump straight to wireless pairing, or flash Wi-Fi 282115 offline in one flow.",
+  "onboarding.body": "Stadia Wave works best with the official Wi-Fi firmware (282115). We recommend plugging your Stadia controller into your computer via USB to check its firmware version.",
   "onboarding.tip": "You can also open this firmware check & flash wizard anytime from the Overview page by clicking \"Flash Controller FW\".",
   "onboarding.btn_close": "Not Now",
   "onboarding.btn_flash": "Check Controller Firmware"

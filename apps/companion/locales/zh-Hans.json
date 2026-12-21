@@ -834,7 +834,7 @@
   "asr_stream.err_gemini_result_timeout": "等待 Gemini 识别结果超时",
 
   "onboarding.title": "欢迎使用 Stadia Wave Companion",
-  "onboarding.body": "与本应用完美配合的 Stadia 手柄固件是官方 Wi-Fi 版（282115）。建议先用 USB 数据线将手柄直连电脑检测当前固件版本——若已是 282115 可直接去无线配网；若是蓝牙版或旧版，可离线一键刷入 Wi-Fi 282115 固件。",
+  "onboarding.body": "与本应用完美配合的 Stadia 手柄固件是官方 Wi-Fi 版（282115）。建议先用 USB 数据线将手柄直连电脑检测当前固件版本。",
   "onboarding.tip": "你也可以随时在「概览」页右上连线点击「刷写手柄固件」打开本检测与刷机向导。",
   "onboarding.btn_close": "稍后再说",
   "onboarding.btn_flash": "插线检测手柄固件"
