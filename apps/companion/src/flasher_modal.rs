@@ -63,7 +63,7 @@ fn path_to_file_url(path: &Path) -> Option<String> {
         .map(|u| u.to_string())
 }
 
-fn find_bundled_video_url(filename: &str) -> Option<String> {
+pub(crate) fn find_bundled_video_url(filename: &str) -> Option<String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
@@ -1601,5 +1601,8 @@ mod tests {
         );
         assert!(find_bundled_video_url(VIDEO_STEP1_FILE).is_some());
         assert!(find_bundled_video_url(VIDEO_STEP2_FILE).is_some());
+        let ble_url = find_bundled_video_url("ble-pair.mp4").expect("ble-pair.mp4 must resolve");
+        assert!(ble_url.starts_with("file://"));
+        assert!(ble_url.ends_with("ble-pair.mp4"));
     }
 }

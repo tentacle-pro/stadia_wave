@@ -42,6 +42,7 @@ icon_destination="$bundle/Contents/Resources/StadiaWave.icns"
 assets_destination="$bundle/Contents/Resources/assets"
 video1_source="$project_dir/apps/companion/assets/unlock-step1-plug.mp4"
 video2_source="$project_dir/apps/companion/assets/unlock-step2-combo.mp4"
+video3_source="$project_dir/apps/companion/assets/ble-pair.mp4"
 plist_source="$project_dir/scripts/companion-Info.plist"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$assets_destination"
 if [ -f "$bundle/Contents/MacOS/wave-companion" ] &&
@@ -50,6 +51,7 @@ if [ -f "$bundle/Contents/MacOS/wave-companion" ] &&
    cmp -s "$icon_source" "$icon_destination" &&
    cmp -s "$video1_source" "$assets_destination/unlock-step1-plug.mp4" &&
    cmp -s "$video2_source" "$assets_destination/unlock-step2-combo.mp4" &&
+   cmp -s "$video3_source" "$assets_destination/ble-pair.mp4" &&
    cmp -s "$plist_source" "$bundle/Contents/Info.plist" &&
    codesign --verify --strict "$bundle" 2>/dev/null; then
     [ "${WAVE_PACKAGE_ONLY:-0}" = 1 ] || open "$bundle"
@@ -57,7 +59,7 @@ if [ -f "$bundle/Contents/MacOS/wave-companion" ] &&
 fi
 cp "$project_dir/target/debug/wave-companion" "$bundle/Contents/MacOS/wave-companion"
 cp "$icon_source" "$icon_destination"
-for vid in "$project_dir"/apps/companion/assets/unlock-*.mp4; do
+for vid in "$project_dir"/apps/companion/assets/*.mp4; do
     [ -f "$vid" ] && cp "$vid" "$assets_destination/"
 done
 cp "$plist_source" "$bundle/Contents/Info.plist"

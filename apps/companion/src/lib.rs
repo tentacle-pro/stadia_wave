@@ -1015,7 +1015,7 @@ pub fn App() -> impl IntoElement {
                                                 .bg(rgba(0x17232148))
                                                 .child(
                                                     view()
-                                                        .w(px(460.0))
+                                                        .w(px(488.0))
                                                         .p_5()
                                                         .gap_3()
                                                         .rounded_xl()
@@ -1108,6 +1108,7 @@ pub fn App() -> impl IntoElement {
                                                                         ),
                                                                 ),
                                                         )
+                                                        .child(pages::controller_quick_guide(locale))
                                                         .child(
                                                             text(move || i18n::tr(locale, "onboarding.body"))
                                                                 .text_size(px(12.5))

@@ -222,19 +222,19 @@ PY
       exit 1
     fi
 
-    # Bundle flasher unlock guide videos into Contents/Resources/assets/
+    # Bundle flasher & BLE pairing guide videos into Contents/Resources/assets/
     mkdir -p "$APP_BUNDLE/Contents/Resources/assets"
-    FOUND_VIDEO=0
-    for vid in apps/companion/assets/unlock-*.mp4; do
+    for vid in apps/companion/assets/*.mp4; do
       if [ -f "$vid" ]; then
         cp "$vid" "$APP_BUNDLE/Contents/Resources/assets/"
-        FOUND_VIDEO=1
       fi
     done
-    if [ "$FOUND_VIDEO" -eq 0 ]; then
-      echo "Error: missing apps/companion/assets/unlock-*.mp4 guide videos." >&2
-      exit 1
-    fi
+    for req in unlock-step1-plug.mp4 unlock-step2-combo.mp4 ble-pair.mp4; do
+      if [ ! -f "$APP_BUNDLE/Contents/Resources/assets/$req" ]; then
+        echo "Error: missing apps/companion/assets/$req guide video." >&2
+        exit 1
+      fi
+    done
 
     if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
       echo "Re-signing macOS bundle with bundled guide videos: $APP_BUNDLE"

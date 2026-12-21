@@ -26,12 +26,13 @@ fn main() -> impl std::process::Termination {
     }
     logger.init();
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<wave_companion::App>()),
+        platform::AppSource::Rust(
+            platform::Root::of::<wave_companion::App>().app_id("dev.stadiawave.companion"),
+        ),
         platform::AppOptions {
             title: std::env::var("WAVE_COMPANION_PROFILE")
                 .map(|profile| format!("Stadia Wave Companion · {profile}"))
                 .unwrap_or_else(|_| "Stadia Wave Companion".to_owned()),
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "dev.stadiawave.companion".to_owned(),
             #[cfg(target_os = "macos")]
             icon: app_icon(),

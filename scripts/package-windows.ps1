@@ -132,11 +132,11 @@ try {
         throw "The packaged dxcompiler.dll does not match the application EXE architecture ($exeArch). Check the NSH runtime."
     }
 
-    # Bundle flasher unlock guide videos into <appDir>\assets\ and update the auto-update ZIP.
+    # Bundle flasher & BLE pairing guide videos into <appDir>\assets\ and update the auto-update ZIP.
     $appAssetsDir = Join-Path $appDir 'assets'
-    $videoFiles = @(Get-ChildItem -LiteralPath (Join-Path $app 'assets') -File -Filter 'unlock-*.mp4')
+    $videoFiles = @(Get-ChildItem -LiteralPath (Join-Path $app 'assets') -File -Filter '*.mp4')
     if ($videoFiles.Count -eq 0) {
-        throw 'Missing apps\companion\assets\unlock-*.mp4 guide videos.'
+        throw 'Missing apps\companion\assets\*.mp4 guide videos.'
     }
     New-Item -ItemType Directory -Path $appAssetsDir -Force | Out-Null
     foreach ($vf in $videoFiles) {
@@ -177,7 +177,7 @@ public static extern uint ExtractIconExW(string path, int index, System.IntPtr l
         } finally {
             $stream.Dispose()
         }
-        foreach ($requiredVideo in @('unlock-step1-plug.mp4', 'unlock-step2-combo.mp4')) {
+        foreach ($requiredVideo in @('unlock-step1-plug.mp4', 'unlock-step2-combo.mp4', 'ble-pair.mp4')) {
             if (-not $zip.GetEntry("$appName/assets/$requiredVideo")) {
                 throw "The Windows ZIP is missing assets/$requiredVideo."
             }

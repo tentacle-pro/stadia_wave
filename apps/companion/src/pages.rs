@@ -6,7 +6,7 @@ use crate::{
 };
 use base64::Engine;
 use nsh_base::{SelectEntry, SelectItem, button, dialog, select, tooltip};
-use nsh_core::element::{ImageSrc, Painter, canvas, image, input};
+use nsh_core::element::{ImageSrc, Painter, canvas, image, input, video};
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
 use std::path::PathBuf;
@@ -40,6 +40,75 @@ fn macbook_image() -> nsh_core::element::Image {
         format!("data:image/png;base64,{data}")
     });
     image(ImageSrc::from(uri.as_str()))
+}
+
+fn ble_guide_image() -> nsh_core::element::Image {
+    static BLE_GUIDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let uri = BLE_GUIDE.get_or_init(|| {
+        let data = base64::engine::general_purpose::STANDARD
+            .encode(include_bytes!("../assets/BLE.webp"));
+        format!("data:image/webp;base64,{data}")
+    });
+    image(ImageSrc::from(uri.as_str()))
+}
+
+fn ready_controller_count(s: &ViewState) -> usize {
+    let slot_cnt = s.slots.iter().filter(|slot| slot.ready).count();
+    if slot_cnt > 0 {
+        slot_cnt
+    } else {
+        usize::from(s.hardware.controllers.iter().any(|c| c.ready))
+    }
+}
+
+fn draw_ble_confetti(frame: u32) -> Painter {
+    let mut p = Painter::new();
+    if frame == 0 {
+        return p;
+    }
+    let t = (frame as f32) / 30.0;
+    let alpha = if frame < 60 {
+        1.0
+    } else {
+        ((95.0 - frame as f32) / 35.0).clamp(0.0, 1.0)
+    };
+    if alpha <= 0.01 {
+        return p;
+    }
+    let palette: [u32; 8] = [
+        0x126b58, 0x14b8a6, 0xf59e0b, 0xef4444, 0x3b82f6, 0xec4899, 0x8b5cf6, 0x10b981,
+    ];
+    p = p.global_alpha(alpha);
+    for i in 0..28u32 {
+        let fi = i as f32;
+        let angle = -std::f32::consts::PI * 0.92 + (fi / 27.0) * (std::f32::consts::PI * 0.84);
+        let speed = 110.0 + ((i * 37) % 100) as f32 * 1.45;
+        let vx = angle.cos() * speed;
+        let vy = angle.sin() * speed - 45.0;
+        let gravity = 190.0;
+        let x = 220.0 + vx * t + (t * 2.8 + fi * 1.3).sin() * 6.0;
+        let y = 128.0 + vy * t + 0.5 * gravity * t * t;
+        if x < -12.0 || x > 452.0 || y < -12.0 || y > 188.0 {
+            continue;
+        }
+        let color = palette[(i as usize) % palette.len()];
+        let spin = t * (4.0 + (i % 5) as f32 * 1.3) + fi * 0.7;
+        let w = if i.is_multiple_of(3) { 6.0 } else { 8.0 };
+        let h = if i.is_multiple_of(3) { 6.0 } else { 3.5 };
+        p = p
+            .save()
+            .translate(x, y)
+            .rotate(Radians(spin))
+            .fill_style(rgb(color))
+            .begin_path()
+            .round_rect(
+                bounds(point(px(-w * 0.5), px(-h * 0.5)), size(px(w), px(h))),
+                px(if i.is_multiple_of(3) { 3.0 } else { 1.0 }),
+            )
+            .fill()
+            .restore();
+    }
+    p
 }
 
 fn controller(width: f32) -> impl IntoElement {
@@ -479,6 +548,259 @@ pub fn about(
         )
 }
 
+fn guide_label_chip(label: &'static str, highlight: bool) -> impl IntoElement {
+    view()
+        .px(px(7.0))
+        .py(px(2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if highlight { 0xf59e0b } else { 0xb8d4cc }))
+        .bg(rgb(if highlight { 0xfff7ed } else { 0xffffff }))
+        .child(
+            text(label)
+                .text_size(px(10.0))
+                .font_weight(if highlight {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(if highlight { 0xb45309 } else { INK })),
+        )
+}
+
+fn draw_guide_ring(mut p: Painter, cx: f32, cy: f32, r: f32, color_hex: u32) -> Painter {
+    p = p
+        .stroke_style(rgb(color_hex))
+        .line_width(1.6)
+        .line_dash(&[])
+        .begin_path()
+        .round_rect(
+            bounds(point(px(cx - r), px(cy - r)), size(px(r * 2.0), px(r * 2.0))),
+            px(r),
+        )
+        .stroke();
+    p
+}
+
+pub(crate) fn controller_quick_guide(locale: Signal<Locale>) -> impl IntoElement {
+    // Exact button centers mapped from mapping_page.rs::ALL_HOTSPOTS
+    // controller.webp: 470x235 drawn at (60, 42) with size 300x150 (scale = 300 / 470)
+    const OPT_X: f32 = 181.9;
+    const OPT_Y: f32 = 69.4;
+    const MENU_X: f32 = 236.8;
+    const MENU_Y: f32 = 69.4;
+    const ASST_X: f32 = 192.1;
+    const ASST_Y: f32 = 86.0;
+    const CAP_X: f32 = 226.6;
+    const CAP_Y: f32 = 86.0;
+    const STADIA_X: f32 = 210.0;
+    const STADIA_Y: f32 = 116.0;
+
+    view()
+        .gap_2()
+        .child(
+            view()
+                .w_full()
+                .items_center()
+                .rounded_lg()
+                .bg(rgb(0xf4f9f7))
+                .border_1()
+                .border_color(rgb(0xdce8e4))
+                .py_1()
+                .child(
+                    view()
+                        .relative()
+                        .w(px(420.0))
+                        .h(px(222.0))
+                        .child(
+                            controller_image()
+                                .absolute()
+                                .left(px(60.0))
+                                .top(px(42.0))
+                                .w(px(300.0))
+                                .h(px(150.0)),
+                        )
+                        .child(
+                            canvas(move || {
+                                let mut p = Painter::new()
+                                    .line_cap(nsh_core::canvas::LineCap::Round)
+                                    .line_dash(&[])
+                                    .line_width(1.4);
+
+                                // Options (top-left)
+                                p = p
+                                    .stroke_style(rgb(MINT))
+                                    .begin_path()
+                                    .move_to(OPT_X, OPT_Y - 6.0)
+                                    .line_to(OPT_X, 16.0)
+                                    .line_to(114.0, 16.0)
+                                    .stroke();
+                                p = draw_guide_ring(p, OPT_X, OPT_Y, 6.0, MINT);
+
+                                // Menu (top-right)
+                                p = p
+                                    .stroke_style(rgb(MINT))
+                                    .line_width(1.4)
+                                    .begin_path()
+                                    .move_to(MENU_X, MENU_Y - 6.0)
+                                    .line_to(MENU_X, 16.0)
+                                    .line_to(306.0, 16.0)
+                                    .stroke();
+                                p = draw_guide_ring(p, MENU_X, MENU_Y, 6.0, MINT);
+
+                                // Assistant (mid-left)
+                                p = p
+                                    .stroke_style(rgb(0x2563eb))
+                                    .line_width(1.4)
+                                    .begin_path()
+                                    .move_to(ASST_X, ASST_Y - 6.0)
+                                    .line_to(ASST_X, 39.0)
+                                    .line_to(102.0, 39.0)
+                                    .stroke();
+                                p = draw_guide_ring(p, ASST_X, ASST_Y, 6.0, 0x2563eb);
+
+                                // Capture (mid-right)
+                                p = p
+                                    .stroke_style(rgb(0x64748b))
+                                    .line_width(1.4)
+                                    .begin_path()
+                                    .move_to(CAP_X, CAP_Y - 6.0)
+                                    .line_to(CAP_X, 39.0)
+                                    .line_to(318.0, 39.0)
+                                    .stroke();
+                                p = draw_guide_ring(p, CAP_X, CAP_Y, 6.0, 0x64748b);
+
+                                // Stadia (bottom-center, amber highlight)
+                                p = p
+                                    .stroke_style(rgb(0xd97706))
+                                    .line_width(1.6)
+                                    .begin_path()
+                                    .move_to(STADIA_X, STADIA_Y + 8.5)
+                                    .line_to(STADIA_X, 194.0)
+                                    .stroke();
+                                draw_guide_ring(p, STADIA_X, STADIA_Y, 8.5, 0xd97706)
+                            })
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .w(px(420.0))
+                            .h(px(222.0)),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(8.0))
+                                .top(px(6.0))
+                                .child(guide_label_chip("Options · •••", false)),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .right(px(8.0))
+                                .top(px(6.0))
+                                .child(guide_label_chip("Menu · ☰", false)),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(8.0))
+                                .top(px(29.0))
+                                .child(guide_label_chip("Assistant", false)),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .right(px(8.0))
+                                .top(px(29.0))
+                                .child(guide_label_chip("Capture", false)),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(154.0))
+                                .top(px(194.0))
+                                .w(px(112.0))
+                                .items_center()
+                                .child(guide_label_chip("Stadia (S)", true)),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_1()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded_md()
+                        .bg(rgb(0xf6faf8))
+                        .border_1()
+                        .border_color(rgb(0xe2ede9))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(kbd_chip("Stadia"))
+                                .child(
+                                    text("1s")
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(MUTED)),
+                                ),
+                        )
+                        .child(
+                            text(move || i18n::tr(locale, "guide.power_on"))
+                                .text_size(px(11.0))
+                                .text_color(rgb(INK)),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded_md()
+                        .bg(rgb(0xf6faf8))
+                        .border_1()
+                        .border_color(rgb(0xe2ede9))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(kbd_chip("Stadia"))
+                                .child(
+                                    text("4s")
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(MUTED)),
+                                ),
+                        )
+                        .child(
+                            text(move || i18n::tr(locale, "guide.power_off"))
+                                .text_size(px(11.0))
+                                .text_color(rgb(INK)),
+                        ),
+                ),
+        )
+        .child(
+            text(move || i18n::tr(locale, "guide.extra_tips"))
+                .text_size(px(10.5))
+                .text_color(rgb(MUTED)),
+        )
+}
+
 fn kbd_chip(label: &'static str) -> impl IntoElement {
     view()
         .px(px(5.0))
@@ -677,12 +999,43 @@ pub fn overview(
     let input_devices = signal(input_device_options(&selected_mic.get()));
     let ble_wizard = signal(false);
     let ble_countdown = signal(Option::<u8>::None);
+    let ble_was_open = signal(false);
+    let ble_baseline_count = signal(0usize);
+    let ble_paired_success = signal(false);
+    let ble_confetti_frame = signal(0u32);
     let adapter_update_open = signal(false);
     let gamepad_profile_open = signal(false);
+    let controller_guide_open = signal(false);
     let direct_usb = signal(wave_flasher::detect_usb_state());
+    effect(move || {
+        let open = ble_wizard.get();
+        let cur_cnt = ready_controller_count(&model.get());
+        if open && !ble_was_open.get() {
+            ble_was_open.set(true);
+            ble_baseline_count.set(cur_cnt);
+            ble_paired_success.set(false);
+            ble_confetti_frame.set(0);
+        } else if !open && ble_was_open.get() {
+            ble_was_open.set(false);
+            ble_paired_success.set(false);
+            ble_confetti_frame.set(0);
+        } else if open && !ble_paired_success.get() && cur_cnt > ble_baseline_count.get() {
+            ble_paired_success.set(true);
+            ble_countdown.set(None);
+            ble_confetti_frame.set(1);
+        }
+    });
+    set_interval(std::time::Duration::from_millis(33), move || {
+        if ble_wizard.get() && ble_paired_success.get() {
+            let f = ble_confetti_frame.get();
+            if f > 0 && f < 95 {
+                ble_confetti_frame.set(f + 1);
+            }
+        }
+    });
     set_interval(std::time::Duration::from_secs(1), move || {
         if let Some(secs) = ble_countdown.get() {
-            if !ble_wizard.get() {
+            if !ble_wizard.get() || ble_paired_success.get() {
                 ble_countdown.set(None);
             } else if secs > 0 {
                 ble_countdown.set(Some(secs - 1));
@@ -2003,7 +2356,41 @@ pub fn overview(
                                 .items_center()
                                 .justify_between()
                                 .child(heading_tr(locale, "overview.controller_title", 13.5))
-                                .child(info_hint(locale, "overview.controller_hint")),
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            button()
+                                                .on_press(move || controller_guide_open.set(true))
+                                                .child(
+                                                    view()
+                                                        .px(px(8.0))
+                                                        .py(px(2.0))
+                                                        .rounded_full()
+                                                        .border_1()
+                                                        .border_color(rgb(0xc3d6d0))
+                                                        .bg(rgb(0xf4f9f7))
+                                                        .hover(|s| {
+                                                            s.bg(rgb(0xe4f2ee))
+                                                                .border_color(rgb(MINT))
+                                                        })
+                                                        .child(
+                                                            text(move || {
+                                                                i18n::tr(
+                                                                    locale,
+                                                                    "overview.controller_guide_btn",
+                                                                )
+                                                            })
+                                                            .text_size(px(10.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(MINT)),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(info_hint(locale, "overview.controller_hint")),
+                                ),
                         )
                         .child(dynamic({
                             let cmd_pulse = cmd_pulse.clone();
@@ -2028,6 +2415,13 @@ pub fn overview(
                                         .text_size(px(12.0))
                                         .text_color(rgb(MUTED)),
                                     );
+                                    if state.adapter_mode.is_connected() {
+                                        empty = empty.child(
+                                            text(i18n::tr(locale, "overview.waiting_power_tip"))
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(MUTED)),
+                                        );
+                                    }
                                     let usb_st = direct_usb.get();
                                     if usb_st != wave_flasher::UsbDeviceState::Disconnected {
                                         let prod = match &usb_st {
@@ -2637,10 +3031,10 @@ pub fn overview(
                         .bg(rgba(0x17232155))
                         .child(
                             view()
-                                .w(px(440.0))
+                                .w(px(480.0))
                                 .p_5()
                                 .gap_3()
-                                .rounded_lg()
+                                .rounded_xl()
                                 .bg(rgb(0xffffff))
                                 .border_1()
                                 .border_color(rgb(0xb8ddd4))
@@ -2664,108 +3058,187 @@ pub fn overview(
                                         ),
                                 )
                                 .child(rule())
-                                .child(
-                                    view()
-                                        .gap_2()
-                                        .child(
-                                            text(move || i18n::tr(locale, "overview.ble_step1"))
-                                                .text_size(px(12.5))
-                                                .text_color(rgb(INK)),
-                                        )
-                                        .child(
-                                            text(move || i18n::tr(locale, "overview.ble_step2"))
-                                                .text_size(px(12.5))
-                                                .text_color(rgb(INK)),
-                                        )
-                                        .child(
-                                            text(move || i18n::tr(locale, "overview.ble_step3"))
-                                                .text_size(px(12.5))
-                                                .text_color(rgb(INK)),
-                                        )
-                                        .child(
-                                            text(move || i18n::tr(locale, "overview.ble_step4"))
-                                                .text_size(px(12.5))
-                                                .text_color(rgb(MINT)),
-                                        )
-                                        .child(
-                                            view()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(
-                                                    view()
-                                                        .flex_row()
-                                                        .items_center()
-                                                        .flex_wrap()
-                                                        .child(
-                                                            text(move || i18n::tr(locale, "overview.ble_step5_pre"))
-                                                                .text_size(px(12.5))
-                                                                .text_color(rgb(INK)),
-                                                        )
-                                                        .child(
-                                                            button()
-                                                                .on_press(move || {
-                                                                    spawn(async move {
-                                                                        let _ = open_url(
-                                                                            "https://hardwaretester.com/gamepad",
-                                                                        )
-                                                                        .await;
-                                                                    });
-                                                                })
-                                                                .child(
-                                                                    text(move || i18n::tr(locale, "overview.ble_step5_link"))
-                                                                        .text_size(px(12.5))
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .text_color(rgb(MINT)),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            text(move || i18n::tr(locale, "overview.ble_step5_post"))
-                                                                .text_size(px(12.5))
-                                                                .text_color(rgb(INK)),
-                                                        ),
-                                                )
-                                                .child(when(
-                                                    move || ble_countdown.get().is_some(),
-                                                    move || {
+                                .child(dynamic(move || {
+                                    if ble_paired_success.get() {
+                                        view()
+                                            .relative()
+                                            .w_full()
+                                            .h(px(176.0))
+                                            .rounded_lg()
+                                            .overflow_hidden()
+                                            .bg(rgb(0xedf7f4))
+                                            .border_1()
+                                            .border_color(rgb(0x9ecfc1))
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                canvas(move || {
+                                                    draw_ble_confetti(ble_confetti_frame.get())
+                                                })
+                                                .absolute()
+                                                .left(px(0.0))
+                                                .top(px(0.0))
+                                                .w(px(440.0))
+                                                .h(px(176.0)),
+                                            )
+                                            .child(
+                                                view()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .px_4()
+                                                    .child(
                                                         view()
-                                                            .px_3()
-                                                            .py_2()
-                                                            .rounded_md()
-                                                            .border_1()
-                                                            .border_color(rgb(0xb8ddd4))
-                                                            .bg(rgb(0xedf7f4))
+                                                            .w(px(42.0))
+                                                            .h(px(42.0))
+                                                            .rounded_full()
+                                                            .bg(rgb(MINT))
+                                                            .items_center()
+                                                            .justify_center()
                                                             .child(
-                                                                text(move || {
-                                                                    match ble_countdown.get() {
-                                                                        Some(s) if s > 0 => i18n::tfr(
-                                                                            locale,
-                                                                            "overview.ble_countdown",
-                                                                            &[("sec", &s.to_string())],
-                                                                        ),
-                                                                        _ => i18n::tr(locale, "overview.ble_countdown_done"),
-                                                                    }
-                                                                })
-                                                                .text_size(px(11.5))
-                                                                .text_color(rgb(MINT)),
+                                                                text("✓")
+                                                                    .text_size(px(20.0))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(rgb(0xffffff)),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        text(move || {
+                                                            i18n::tr(
+                                                                locale,
+                                                                "overview.ble_success_title",
                                                             )
-                                                    },
-                                                )),
-                                        ),
-                                )
+                                                        })
+                                                        .text_size(px(15.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(MINT)),
+                                                    )
+                                                    .child(
+                                                        text(move || {
+                                                            i18n::tr(
+                                                                locale,
+                                                                "overview.ble_success_subtitle",
+                                                            )
+                                                        })
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(MUTED)),
+                                                    ),
+                                            )
+                                            .into_element()
+                                    } else if let Some(url) =
+                                        crate::flasher_modal::find_bundled_video_url("ble-pair.mp4")
+                                    {
+                                        view()
+                                            .w_full()
+                                            .h(px(176.0))
+                                            .rounded_lg()
+                                            .overflow_hidden()
+                                            .bg(rgb(0x162220))
+                                            .child(
+                                                video(url)
+                                                    .muted(true)
+                                                    .repeat(true)
+                                                    .controls(false)
+                                                    .paused(false)
+                                                    .w_full()
+                                                    .h(px(176.0)),
+                                            )
+                                            .into_element()
+                                    } else {
+                                        view()
+                                            .w_full()
+                                            .h(px(176.0))
+                                            .rounded_lg()
+                                            .overflow_hidden()
+                                            .bg(rgb(0x162220))
+                                            .items_center()
+                                            .justify_center()
+                                            .child(ble_guide_image().w_full().h(px(176.0)))
+                                            .into_element()
+                                    }
+                                }))
                                 .child(when(
-                                    move || !adapter_present(),
+                                    move || !ble_paired_success.get(),
                                     move || {
                                         view()
-                                            .p_2()
-                                            .rounded_md()
-                                            .bg(rgb(0xf4f8f7))
+                                            .gap_2()
                                             .child(
-                                                text(move || i18n::tr(locale, "overview.ble_no_adapter"))
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgb(MUTED)),
+                                                view()
+                                                    .p_3()
+                                                    .gap_2()
+                                                    .rounded_md()
+                                                    .bg(rgb(0xf6faf8))
+                                                    .border_1()
+                                                    .border_color(rgb(0xe2ede9))
+                                                    .child(
+                                                        text(move || {
+                                                            i18n::tr(locale, "overview.ble_step1")
+                                                        })
+                                                        .text_size(px(12.5))
+                                                        .text_color(rgb(INK)),
+                                                    )
+                                                    .child(
+                                                        text(move || {
+                                                            i18n::tr(locale, "overview.ble_step2")
+                                                        })
+                                                        .text_size(px(12.5))
+                                                        .text_color(rgb(INK)),
+                                                    )
+                                                    .child(
+                                                        text(move || {
+                                                            i18n::tr(locale, "overview.ble_step3")
+                                                        })
+                                                        .text_size(px(12.5))
+                                                        .text_color(rgb(MINT)),
+                                                    ),
                                             )
+                                            .child(when(
+                                                move || ble_countdown.get().is_some(),
+                                                move || {
+                                                    view()
+                                                        .px_3()
+                                                        .py_2()
+                                                        .rounded_md()
+                                                        .border_1()
+                                                        .border_color(rgb(0xb8ddd4))
+                                                        .bg(rgb(0xedf7f4))
+                                                        .child(
+                                                            text(move || {
+                                                                match ble_countdown.get() {
+                                                                    Some(s) if s > 0 => i18n::tfr(
+                                                                        locale,
+                                                                        "overview.ble_countdown",
+                                                                        &[("sec", &s.to_string())],
+                                                                    ),
+                                                                    _ => i18n::tr(
+                                                                        locale,
+                                                                        "overview.ble_countdown_done",
+                                                                    ),
+                                                                }
+                                                            })
+                                                            .text_size(px(11.5))
+                                                            .text_color(rgb(MINT)),
+                                                        )
+                                                },
+                                            ))
+                                            .child(when(
+                                                move || !adapter_present(),
+                                                move || {
+                                                    view()
+                                                        .p_2()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xf4f8f7))
+                                                        .child(
+                                                            text(move || {
+                                                                i18n::tr(
+                                                                    locale,
+                                                                    "overview.ble_no_adapter",
+                                                                )
+                                                            })
+                                                            .text_size(px(11.5))
+                                                            .text_color(rgb(MUTED)),
+                                                        )
+                                                },
+                                            ))
                                     },
                                 ))
                                 .child(
@@ -2781,55 +3254,198 @@ pub fn overview(
                                                     ble_wizard.set(false);
                                                 })
                                                 .child(
-                                                    control().child(
-                                                        text(move || {
-                                                            if ble_countdown.get().is_some() {
-                                                                i18n::tr(locale, "common.close")
-                                                            } else {
-                                                                i18n::tr(locale, "overview.cancel")
-                                                            }
-                                                        })
-                                                        .text_size(px(12.0)),
-                                                    ),
+                                                    view()
+                                                        .px_4()
+                                                        .py(px(6.0))
+                                                        .rounded_full()
+                                                        .border_1()
+                                                        .border_color(rgb(0xb9cbc5))
+                                                        .bg(rgb(0xffffff))
+                                                        .hover(|s| s.bg(rgb(0xedf4f2)))
+                                                        .child(
+                                                            text(move || {
+                                                                if ble_paired_success.get()
+                                                                    || ble_countdown
+                                                                        .get()
+                                                                        .is_some()
+                                                                {
+                                                                    i18n::tr(locale, "common.close")
+                                                                } else {
+                                                                    i18n::tr(
+                                                                        locale,
+                                                                        "overview.cancel",
+                                                                    )
+                                                                }
+                                                            })
+                                                            .text_size(px(12.0))
+                                                            .text_color(rgb(INK)),
+                                                        ),
                                                 ),
                                         )
-                                        .child(
-                                            button()
-                                                .disabled(move || {
-                                                    !adapter_present()
-                                                        || ble_countdown
+                                        .child(dynamic({
+                                            let cmd_ble = cmd_ble.clone();
+                                            move || {
+                                                if ble_paired_success.get() {
+                                                    button()
+                                                        .on_press(move || {
+                                                            spawn(async move {
+                                                                let _ = open_url(
+                                                                    "https://hardwaretester.com/gamepad",
+                                                                )
+                                                                .await;
+                                                            });
+                                                            ble_countdown.set(None);
+                                                            ble_wizard.set(false);
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .px_4()
+                                                                .py(px(6.0))
+                                                                .rounded_full()
+                                                                .bg(rgb(MINT))
+                                                                .hover(|s| s.bg(rgb(0x0f5a4a)))
+                                                                .child(
+                                                                    text(move || {
+                                                                        i18n::tr(
+                                                                            locale,
+                                                                            "overview.ble_success_test_btn",
+                                                                        )
+                                                                    })
+                                                                    .text_size(px(12.0))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(rgb(0xffffff)),
+                                                                ),
+                                                        )
+                                                        .into_element()
+                                                } else {
+                                                    let cmd_btn = cmd_ble.clone();
+                                                    let active = adapter_present()
+                                                        && !ble_countdown
                                                             .get()
-                                                            .is_some_and(|s| s > 0)
-                                                })
+                                                            .is_some_and(|s| s > 0);
+                                                    button()
+                                                        .disabled(move || !active)
+                                                        .on_press(move || {
+                                                            let _ = cmd_btn
+                                                                .send(Command::TriggerBleProv);
+                                                            ble_countdown.set(Some(40));
+                                                        })
+                                                        .child(
+                                                            view()
+                                                                .px_4()
+                                                                .py(px(6.0))
+                                                                .rounded_full()
+                                                                .bg(rgb(if active {
+                                                                    MINT
+                                                                } else {
+                                                                    0xc5d3ce
+                                                                }))
+                                                                .hover(move |s| {
+                                                                    if active {
+                                                                        s.bg(rgb(0x0f5a4a))
+                                                                    } else {
+                                                                        s
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    text(move || {
+                                                                        match ble_countdown.get() {
+                                                                            Some(s) if s > 0 => {
+                                                                                i18n::tfr(
+                                                                                    locale,
+                                                                                    "overview.ble_provisioning",
+                                                                                    &[(
+                                                                                        "sec",
+                                                                                        &s.to_string(),
+                                                                                    )],
+                                                                                )
+                                                                            }
+                                                                            Some(0) => i18n::tr(
+                                                                                locale,
+                                                                                "overview.ble_reprovision",
+                                                                            ),
+                                                                            _ => i18n::tr(
+                                                                                locale,
+                                                                                "overview.ble_provision",
+                                                                            ),
+                                                                        }
+                                                                    })
+                                                                    .text_size(px(12.0))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(rgb(0xffffff)),
+                                                                ),
+                                                        )
+                                                        .into_element()
+                                                }
+                                            }
+                                        })),
+                                ),
+                        ),
+                )
+            },
+        ))
+        .child(when(
+            move || controller_guide_open.get(),
+            move || {
+                dialog()
+                    .on_cancel(move || controller_guide_open.set(false))
+                    .child(
+                        view()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .p_6()
+                            .bg(rgba(0x17232148))
+                            .child(
+                                view()
+                                    .w(px(488.0))
+                                    .p_5()
+                                    .gap_3()
+                                    .rounded_xl()
+                                    .bg(rgb(0xffffff))
+                                    .border_1()
+                                    .border_color(rgb(0xb8ddd4))
+                                    .shadow_lg()
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(heading_tr(
+                                                locale,
+                                                "overview.controller_guide_title",
+                                                15.0,
+                                            ))
+                                            .child(
+                                                button()
+                                                    .on_press(move || {
+                                                        controller_guide_open.set(false);
+                                                    })
+                                                    .child(
+                                                        text("✕")
+                                                            .text_size(px(13.0))
+                                                            .text_color(rgb(MUTED)),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(rule())
+                                    .child(controller_quick_guide(locale))
+                                    .child(
+                                        view().flex_row().justify_end().pt_1().child(
+                                            button()
                                                 .on_press(move || {
-                                                    let _ = cmd_ble.send(Command::TriggerBleProv);
-                                                    ble_countdown.set(Some(40));
+                                                    controller_guide_open.set(false);
                                                 })
                                                 .child(
                                                     view()
                                                         .px_4()
-                                                        .py_1()
-                                                        .rounded_md()
-                                                        .bg(move || {
-                                                            let active = adapter_present()
-                                                                && !ble_countdown
-                                                                    .get()
-                                                                    .is_some_and(|s| s > 0);
-                                                            rgb(if active {
-                                                                MINT
-                                                            } else {
-                                                                0xc5d3ce
-                                                            })
-                                                        })
+                                                        .py(px(6.0))
+                                                        .rounded_full()
+                                                        .bg(rgb(MINT))
+                                                        .hover(|s| s.bg(rgb(0x0f5a4a)))
                                                         .child(
                                                             text(move || {
-                                                                match ble_countdown.get() {
-                                                                    Some(s) if s > 0 => {
-                                                                        i18n::tfr(locale, "overview.ble_provisioning", &[("sec", &s.to_string())])
-                                                                    }
-                                                                    Some(0) => i18n::tr(locale, "overview.ble_reprovision"),
-                                                                    _ => i18n::tr(locale, "overview.ble_provision"),
-                                                                }
+                                                                i18n::tr(locale, "guide.got_it")
                                                             })
                                                             .text_size(px(12.0))
                                                             .font_weight(FontWeight::MEDIUM)
@@ -2837,9 +3453,9 @@ pub fn overview(
                                                         ),
                                                 ),
                                         ),
-                                ),
-                        ),
-                )
+                                    ),
+                            ),
+                    )
             },
         ))
         .child(crate::flasher_modal::wizard(locale, flash_wizard, ble_wizard))
