@@ -8,14 +8,15 @@ use nsh_base::{button, dialog};
 use nsh_core::element::video;
 use nsh_core::prelude::*;
 use wave_flasher::{
-    FirmwareTarget, MIN_BATTERY_PERCENT, UsbDeviceState, VerifyReport, detect_usb_state,
-    flash_unlocked_controller, prepare_bundled_bundle, verify_oem_controller,
+    FirmwareMode, FirmwareTarget, MIN_BATTERY_PERCENT, UsbDeviceState, VerifyReport,
+    detect_usb_state, flash_unlocked_controller, prepare_bundled_bundle, verify_oem_controller,
 };
 
 use crate::i18n::{self, Locale};
 use crate::pages::{INK, MINT, MUTED, control, rule};
 
 const STADIAMEMORIES_FIRMWARE_URL: &str = "https://github.com/StadiaMemories/firmware";
+const RECOMMENDED_WIFI_BUILD: u32 = 282_115;
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 const VIDEO_STEP1_FILE: &str = "unlock-step1-plug.mp4";
@@ -516,6 +517,7 @@ pub(crate) fn wizard(
             let close_cancel = reset_all.clone();
             let close_done = reset_all.clone();
             let close_to_ble = reset_all.clone();
+            let close_step0_to_ble = reset_all.clone();
             let v_retry = verify_shared.clone();
             let p_retry = poll_shared.clone();
             let do_flash = start_flash.clone();
@@ -585,6 +587,7 @@ pub(crate) fn wizard(
                                     move || {
                                         let v_retry = v_retry.clone();
                                         let p_retry = p_retry.clone();
+                                        let close_step0_to_ble = close_step0_to_ble.clone();
                                         let can_proceed = move || {
                                             if matches!(
                                                 usb_state.get(),
@@ -647,6 +650,7 @@ pub(crate) fn wizard(
                                                 UsbDeviceState::OemController { .. } => {
                                                     let rep_opt = verify_report.get();
                                                     let is_checking = verify_checking.get();
+                                                    let go_ble_step0 = close_step0_to_ble.clone();
                                                     if is_checking && rep_opt.is_none() {
                                                         return view()
                                                             .p_3()
@@ -682,6 +686,9 @@ pub(crate) fn wizard(
                                                             .battery_percent
                                                             .filter(|&pct| pct < MIN_BATTERY_PERCENT);
                                                         let need_manual = rep.battery_percent.is_none();
+                                                        let is_latest_wifi = rep.build_number
+                                                            == RECOMMENDED_WIFI_BUILD
+                                                            && rep.mode == FirmwareMode::WifiGotham;
                                                         return view()
                                                             .gap_2()
                                                             .child(
@@ -748,6 +755,62 @@ pub(crate) fn wizard(
                                                                         },
                                                                     )),
                                                             )
+                                                            .child(when(
+                                                                move || is_latest_wifi,
+                                                                move || {
+                                                                    let go_ble = go_ble_step0.clone();
+                                                                    view()
+                                                                        .p_3()
+                                                                        .gap_2()
+                                                                        .rounded_md()
+                                                                        .bg(rgb(0xedf7f4))
+                                                                        .border_1()
+                                                                        .border_color(rgb(0x9ecfc1))
+                                                                        .child(
+                                                                            text(i18n::tr(
+                                                                                locale,
+                                                                                "flasher.already_wifi_282115_title",
+                                                                            ))
+                                                                            .text_size(px(12.5))
+                                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                                            .text_color(rgb(MINT)),
+                                                                        )
+                                                                        .child(
+                                                                            text(i18n::tr(
+                                                                                locale,
+                                                                                "flasher.already_wifi_282115_desc",
+                                                                            ))
+                                                                            .text_size(px(11.5))
+                                                                            .text_color(rgb(INK)),
+                                                                        )
+                                                                        .child(
+                                                                            view()
+                                                                                .flex_row()
+                                                                                .justify_end()
+                                                                                .child(
+                                                                                    button()
+                                                                                        .on_press(move || {
+                                                                                            go_ble();
+                                                                                            ble_wizard.set(true);
+                                                                                        })
+                                                                                        .child(
+                                                                                            view()
+                                                                                                .px_4()
+                                                                                                .py(px(6.0))
+                                                                                                .rounded_full()
+                                                                                                .bg(rgb(MINT))
+                                                                                                .hover(|s| s.bg(rgb(0x0f5a4a)))
+                                                                                                .child(
+                                                                                                    text(move || i18n::tr(locale, "flasher.go_pair_now"))
+                                                                                                        .text_size(px(12.0))
+                                                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                                                        .text_color(rgb(0xffffff)),
+                                                                                                ),
+                                                                                        ),
+                                                                                ),
+                                                                        )
+                                                                },
+                                                            ))
                                                             .child(when(
                                                                 move || low_batt.is_some(),
                                                                 move || {
@@ -827,10 +890,19 @@ pub(crate) fn wizard(
                                                                 trigger_verify(v_retry.clone(), false);
                                                             })
                                                             .child(
-                                                                control().child(
-                                                                    text(move || i18n::tr(locale, "flasher.reverify"))
-                                                                        .text_size(px(12.0)),
-                                                                ),
+                                                                view()
+                                                                    .px_4()
+                                                                    .py(px(5.0))
+                                                                    .rounded_full()
+                                                                    .border_1()
+                                                                    .border_color(rgb(0xb9cbc5))
+                                                                    .bg(rgb(0xffffff))
+                                                                    .hover(|s| s.bg(rgb(0xedf4f2)))
+                                                                    .child(
+                                                                        text(move || i18n::tr(locale, "flasher.reverify"))
+                                                                            .text_size(px(12.0))
+                                                                            .text_color(rgb(INK)),
+                                                                    ),
                                                             ),
                                                     )
                                                     .child(
@@ -840,8 +912,8 @@ pub(crate) fn wizard(
                                                             .child(
                                                                 view()
                                                                     .px_4()
-                                                                    .py_1()
-                                                                    .rounded_md()
+                                                                    .py(px(5.0))
+                                                                    .rounded_full()
                                                                     .bg(move || {
                                                                         rgb(if can_proceed() {
                                                                             MINT

@@ -162,6 +162,9 @@
   "flasher.charging_wait_title": "Battery at {pct}% (needs ≥ 20%) — charging via USB…",
   "flasher.charging_wait_countdown": "Auto-checking again in {sec} s; Next unlocks with a chime once battery reaches 20%.",
   "flasher.battery_ready_notice": "✓ Battery reached 20% — ready to continue!",
+  "flasher.already_wifi_282115_title": "✓ Already running official Wi-Fi 282115 firmware — no flashing needed",
+  "flasher.already_wifi_282115_desc": "You can unplug the USB cable now and jump straight to the BLE pairing wizard to connect wirelessly to your Stadia Wave adapter (or click Next if you want to switch to Bluetooth firmware).",
+  "flasher.go_pair_now": "Unplug & Open Pairing Wizard →",
   "flasher.battery_checked": "☑ I confirm controller battery is above 20%",
   "flasher.battery_unchecked": "☐ Battery could not be read automatically; check to confirm ≥ 20%",
   "flasher.prev_step": "← Back",
@@ -821,8 +824,8 @@
   "asr_stream.err_gemini_result_timeout": "Timed out waiting for Gemini transcription result",
 
   "onboarding.title": "Welcome to Stadia Wave Companion",
-  "onboarding.body": "The Stadia Controller firmware designed to work best with this app is the official Wi-Fi firmware (282115). If your controller was switched to Bluetooth mode or you're unsure of its version, we recommend flashing Wi-Fi 282115 now for full low-latency wireless, rumble, and audio support.",
-  "onboarding.tip": "You can also open the firmware flasher anytime from Overview → Controller.",
+  "onboarding.body": "Stadia Wave works best with the official Wi-Fi firmware (282115). We recommend plugging your Stadia controller into your computer via USB to check its firmware version—if it is already 282115 you can jump straight to wireless pairing, or flash Wi-Fi 282115 offline in one flow.",
+  "onboarding.tip": "You can also open this firmware check & flash wizard anytime from the Overview page by clicking \"Flash Controller FW\".",
   "onboarding.btn_close": "Not Now",
-  "onboarding.btn_flash": "Update Controller Firmware"
+  "onboarding.btn_flash": "Check Controller Firmware"
 }

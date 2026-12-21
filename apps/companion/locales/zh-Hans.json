@@ -162,6 +162,9 @@
   "flasher.charging_wait_title": "电量不足 {pct}%，正在通过 USB 充电中…",
   "flasher.charging_wait_countdown": "将在 {sec} 秒后自动重新检测电量；充满至 20% 将自动解锁下一步并播放提示音。",
   "flasher.battery_ready_notice": "✓ 电量已达到 20%，可以继续下一步刷机了！",
+  "flasher.already_wifi_282115_title": "✓ 当前手柄已是最新官方 Wi-Fi 282115 固件，无需刷机",
+  "flasher.already_wifi_282115_desc": "现在可以拔掉 USB 数据线，直接跳转到 BLE 配网向导将手柄无线连接到 Stadia Wave 适配器（如需改刷蓝牙版，仍可点击「下一步：选择固件」）。",
+  "flasher.go_pair_now": "拔线并前往配网向导 →",
   "flasher.battery_checked": "☑ 我已确认手柄电量在 20% 以上",
   "flasher.battery_unchecked": "☐ 电量未能自动读取，请勾选确认电量 ≥ 20%",
   "flasher.prev_step": "← 上一步",
@@ -821,8 +824,8 @@
   "asr_stream.err_gemini_result_timeout": "等待 Gemini 识别结果超时",
 
   "onboarding.title": "欢迎使用 Stadia Wave Companion",
-  "onboarding.body": "与本应用完美配合的 Stadia 手柄固件是官方 Wi-Fi 版（282115）。如果你的手柄曾刷过蓝牙模式，或不确定当前固件版本，建议现在一键刷入 Wi-Fi 282115 固件以获得完整低延迟无线、震动与语音体验。",
-  "onboarding.tip": "你也可以随时在「概览」页右侧点击「刷写官方 Wi-Fi / 蓝牙固件」打开向导。",
+  "onboarding.body": "与本应用完美配合的 Stadia 手柄固件是官方 Wi-Fi 版（282115）。建议先用 USB 数据线将手柄直连电脑检测当前固件版本——若已是 282115 可直接去无线配网；若是蓝牙版或旧版，可离线一键刷入 Wi-Fi 282115 固件。",
+  "onboarding.tip": "你也可以随时在「概览」页右上连线点击「刷写手柄固件」打开本检测与刷机向导。",
   "onboarding.btn_close": "稍后再说",
-  "onboarding.btn_flash": "更新手柄固件"
+  "onboarding.btn_flash": "插线检测手柄固件"
 }

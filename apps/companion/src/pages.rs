@@ -629,9 +629,9 @@ fn draw_usb_cap(mut p: Painter, x: f32, y: f32, color_hex: u32, filled: bool) ->
 
 fn micro_action_btn_view(label: String) -> nsh_core::element::View {
     view()
-        .px_2()
+        .px(px(10.0))
         .py(px(2.5))
-        .rounded_md()
+        .rounded_full()
         .border_1()
         .border_color(rgb(0xc3d6d0))
         .bg(rgb(0xffffff))
@@ -1159,12 +1159,10 @@ pub fn overview(
                                         .flex_row()
                                         .items_center()
                                         .gap_1()
-                                        .px_2()
-                                        .py(px(2.5))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(if active { 0xa9d4c7 } else { RULE }))
-                                        .bg(rgb(if active { 0xedf7f4 } else { 0xf4f6f5 }))
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .bg(rgb(0xf4f9f7))
                                         .child(
                                             view()
                                                 .w(px(6.0))
@@ -1329,75 +1327,64 @@ pub fn overview(
                                         || s.slots[1].ready
                                         || s.hardware.controllers.iter().any(|c| c.ready);
 
-                                    let (label, bg_hex, border_hex, dot_hex, text_hex) =
-                                        if ble_active {
-                                            let txt = if let Some(sec) = ble_cd {
-                                                i18n::tfr(
-                                                    locale,
-                                                    "overview.ble_pairing_link_sec",
-                                                    &[("sec", &sec.to_string())],
-                                                )
-                                            } else {
-                                                i18n::tr(locale, "overview.ble_pairing_link")
-                                            };
-                                            (txt, 0xeff6ff, 0x93c5fd, 0x2563eb, 0x1d4ed8)
-                                        } else if dual_ready && s.tandem_mode {
-                                            (
-                                                i18n::tr(locale, "overview.wifi_24g_tandem"),
-                                                0xedf7f4,
-                                                0x9ecfc1,
-                                                MINT,
-                                                MINT,
-                                            )
-                                        } else if dual_ready {
-                                            (
-                                                i18n::tr(locale, "overview.wifi_24g_dual"),
-                                                0xedf7f4,
-                                                0x9ecfc1,
-                                                MINT,
-                                                MINT,
-                                            )
-                                        } else if any_ready {
-                                            let txt = if let Some(c) =
-                                                s.hardware.controllers.iter().find(|c| c.ready)
-                                            {
-                                                if let Some(pct) = c.battery_percent {
-                                                    format!("Wi-Fi 2.4G · {pct}%")
-                                                } else {
-                                                    i18n::tr(locale, "overview.wifi_24g_connected")
-                                                }
-                                            } else {
-                                                i18n::tr(locale, "overview.wifi_24g_connected")
-                                            };
-                                            (txt, 0xedf7f4, 0x9ecfc1, MINT, MINT)
-                                        } else if s.adapter_mode.is_connected() {
-                                            (
-                                                i18n::tr(locale, "overview.waiting_controller"),
-                                                0xf4f6f5,
-                                                RULE,
-                                                0x94a49e,
-                                                MUTED,
+                                    let (label, dot_hex, text_hex) = if ble_active {
+                                        let txt = if let Some(sec) = ble_cd {
+                                            i18n::tfr(
+                                                locale,
+                                                "overview.ble_pairing_link_sec",
+                                                &[("sec", &sec.to_string())],
                                             )
                                         } else {
-                                            (
-                                                i18n::tr(locale, "overview.disconnected"),
-                                                0xf4f6f5,
-                                                RULE,
-                                                0x94a49e,
-                                                MUTED,
-                                            )
+                                            i18n::tr(locale, "overview.ble_pairing_link")
                                         };
+                                        (txt, 0x2563eb, 0x1d4ed8)
+                                    } else if dual_ready && s.tandem_mode {
+                                        (
+                                            i18n::tr(locale, "overview.wifi_24g_tandem"),
+                                            MINT,
+                                            MINT,
+                                        )
+                                    } else if dual_ready {
+                                        (
+                                            i18n::tr(locale, "overview.wifi_24g_dual"),
+                                            MINT,
+                                            MINT,
+                                        )
+                                    } else if any_ready {
+                                        let txt = if let Some(c) =
+                                            s.hardware.controllers.iter().find(|c| c.ready)
+                                        {
+                                            if let Some(pct) = c.battery_percent {
+                                                format!("Wi-Fi 2.4G · {pct}%")
+                                            } else {
+                                                i18n::tr(locale, "overview.wifi_24g_connected")
+                                            }
+                                        } else {
+                                            i18n::tr(locale, "overview.wifi_24g_connected")
+                                        };
+                                        (txt, MINT, MINT)
+                                    } else if s.adapter_mode.is_connected() {
+                                        (
+                                            i18n::tr(locale, "overview.waiting_controller"),
+                                            0x94a49e,
+                                            MUTED,
+                                        )
+                                    } else {
+                                        (
+                                            i18n::tr(locale, "overview.disconnected"),
+                                            0x94a49e,
+                                            MUTED,
+                                        )
+                                    };
 
                                     view()
                                         .flex_row()
                                         .items_center()
                                         .gap_1()
-                                        .px(px(10.0))
-                                        .py(px(3.0))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(border_hex))
-                                        .bg(rgb(bg_hex))
+                                        .px(px(7.0))
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .bg(rgb(0xf4f9f7))
                                         .child(
                                             view()
                                                 .w(px(6.0))
@@ -1558,9 +1545,7 @@ pub fn overview(
                                                 view()
                                                     .px_2()
                                                     .py(px(2.0))
-                                                    .rounded_full()
-                                                    .border_1()
-                                                    .border_color(rgb(RULE))
+                                                    .rounded_md()
                                                     .bg(rgb(0xf4f6f5))
                                                     .child(
                                                         text(i18n::tr(
@@ -1574,9 +1559,7 @@ pub fn overview(
                                                 view()
                                                     .px_2()
                                                     .py(px(2.0))
-                                                    .rounded_full()
-                                                    .border_1()
-                                                    .border_color(rgb(0xd4e5df))
+                                                    .rounded_md()
                                                     .bg(rgb(0xedf5f2))
                                                     .hover(|s| s.bg(rgb(0xdfeee9)))
                                                     .child(
@@ -1836,9 +1819,9 @@ pub fn overview(
                                                     })
                                                     .child(
                                                         view()
-                                                            .px(px(10.0))
-                                                            .py(px(4.0))
-                                                            .rounded_md()
+                                                            .px(px(12.0))
+                                                            .py(px(4.5))
+                                                            .rounded_full()
                                                             .border_1()
                                                             .border_color(rgb(0xb7d2ca))
                                                             .bg(rgb(0xf4f9f7))
@@ -2307,9 +2290,9 @@ pub fn overview(
                                                                     })
                                                                     .child(
                                                                         view()
-                                                                            .px_2()
+                                                                            .px(px(9.0))
                                                                             .py(px(2.5))
-                                                                            .rounded_md()
+                                                                            .rounded_full()
                                                                             .border_1()
                                                                             .border_color(rgb(
                                                                                 if active_slot == 0 {
@@ -2356,9 +2339,9 @@ pub fn overview(
                                                                     })
                                                                     .child(
                                                                         view()
-                                                                            .px_2()
+                                                                            .px(px(9.0))
                                                                             .py(px(2.5))
-                                                                            .rounded_md()
+                                                                            .rounded_full()
                                                                             .border_1()
                                                                             .border_color(rgb(
                                                                                 if active_slot == 1 {
@@ -2526,7 +2509,7 @@ pub fn overview(
                                                 .py_1()
                                                 .px_3()
                                                 .items_center()
-                                                .rounded_md()
+                                                .rounded_full()
                                                 .border_1()
                                                 .border_color(rgb(0xb7d2ca))
                                                 .bg(rgb(0xf4f9f7))

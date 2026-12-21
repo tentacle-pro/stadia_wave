@@ -1138,10 +1138,21 @@ pub fn App() -> impl IntoElement {
                                                                     button()
                                                                         .on_press(move || close_onboarding())
                                                                         .child(
-                                                                            pages::control().child(
-                                                                                text(move || i18n::tr(locale, "onboarding.btn_close"))
-                                                                                    .text_size(px(12.0)),
-                                                                            ),
+                                                                            view()
+                                                                                .px_4()
+                                                                                .py(px(6.0))
+                                                                                .rounded_full()
+                                                                                .border_1()
+                                                                                .border_color(rgb(0xb9cbc5))
+                                                                                .bg(rgb(0xffffff))
+                                                                                .hover(|s| {
+                                                                                    s.bg(rgb(0xedf4f2))
+                                                                                })
+                                                                                .child(
+                                                                                    text(move || i18n::tr(locale, "onboarding.btn_close"))
+                                                                                        .text_size(px(12.0))
+                                                                                        .text_color(rgb(pages::INK)),
+                                                                                ),
                                                                         ),
                                                                 )
                                                                 .child(
@@ -1154,9 +1165,12 @@ pub fn App() -> impl IntoElement {
                                                                         .child(
                                                                             view()
                                                                                 .px_4()
-                                                                                .py_2()
-                                                                                .rounded_md()
+                                                                                .py(px(6.0))
+                                                                                .rounded_full()
                                                                                 .bg(rgb(pages::MINT))
+                                                                                .hover(|s| {
+                                                                                    s.bg(rgb(0x0f5a4a))
+                                                                                })
                                                                                 .child(
                                                                                     text(move || i18n::tr(locale, "onboarding.btn_flash"))
                                                                                         .text_size(px(12.0))
