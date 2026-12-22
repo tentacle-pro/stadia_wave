@@ -124,18 +124,39 @@ chmod 600 ~/.config/stadiawave/*.secret
 ---
 
 ### Workstream C：`Wave Companion` `nshpkg` 商业插件宿主 + 两大旗舰私有插件包
-- **作用域**：`apps/companion/`（开源底座：集成插件加载器与权益校验接口）+ **新建私有仓库 `stadiawave-plugins-pro`**（闭源商业插件：`OBS Deck Pro`、`Roadshow / Presenter Pro`）
-- **依赖**：Workstream A（硬件验签原语）、Workstream B（Token 公钥规范）
+- **作用域**：`apps/companion/`（开源底座：集成插件加载器、互斥场景切换与权益校验接口）+ **新建私有仓库 `stadiawave-plugins-pro`**（闭源商业插件：`OBS Deck Pro`、`Presenter Pro`）
+- **依赖**：Workstream A（✅ 已完成，硬件验签原语）、Workstream B（✅ 已完成，`crates/entitlement`、`services/attest-server` 及 App 内正版/社区版图标区分）
+
+#### 3.C.1 互斥场景插件激活模型（Active Profile Radio Model）
+
+将「基础遥控」「OBS Deck Pro」「Presenter Pro」设计为**两层所有权边界**，避免按键冲突与直播/路演现场误触：
+
+1. **全局底座层（不互斥，永远由 Companion 托管）**：适配器连接/断连、正版/社区版身份校验与图标展示、设备模式管理。
+2. **互斥场景层（Radio 单选，同一时间仅 1 个激活）**：
+   - **`基础遥控`**（内置开源）：挂载原有的自定义按键映射、AI 编排规则与 Vibe Coding 语音；
+   - **`OBS Deck Pro`**（私有 `.nshpkg`）：激活后独占全部 17 个按键（含场景切换、`Y` 键切镜及按需接管 `Assistant`/`Capture`）；
+   - **`Presenter Pro`**（私有 `.nshpkg`）：激活后独占全部 17 个按键（含 `Y` 键联动本机播放器播放产品视频后切回 PPT 等复杂流程）。
+3. **切换护栏与快捷入口**：
+   - 切换激活场景时**必须自动清空/释放上一场景持有的硬件键鼠租约（scoped key-lease）**，防止卡键，并触发**手柄短震**确认切换成功；
+   - 在系统菜单栏托盘提供快捷单选列表，无需打开主窗口即可 1 秒在 `基础遥控 / OBS Deck Pro / Presenter Pro` 之间切换。
+
+#### 3.C.2 商业权益分级与“假免费、真门控”限免策略
+
+- **正版适配器（Official Hardware）**：**永久免费解锁全部商业插件包**（UI 展示官方正版徽章与永久全免标识）。
+- **社区版 DIY 设备（Community DIY）**：正式商业模式为线上购买，**现阶段「限时免费体验（`community_promo`）」**，待接入 Stripe 支付系统后正式切换售卖。
+- **工程红线（严禁跳过门控）**：限免期**绝不在代码里关闭或绕过 Entitlement Gate**；社区版同样走完整的 `.nshpkg` 签名验真与权益门控链路——通过后端/策略签发带期限的 `community_promo` 权益凭证，并在插件卡片显著标注「限时免费体验中（正式版需购买 · 官方正版硬件永久全免）」。未来接入 Stripe 时只需关闭 `promo` 开关并开启订单发证，**客户端零紧急发版即可无缝开售**。
+
 - **核心交付与验收**：
-  1. `Wave Companion` 开源端：内嵌 `TrustStore`（信任 `builderclub-root.pub`）、本地离线 `Entitlement Token` 验证、以及与硬件插拔联动的权益注入（`OfficialHardware(mac)` / `PaidLicense` / `FreeDIY`）。
-  2. **旗舰插件 #1 · `OBS Deck Pro`（私有 `.nshpkg`）**：手柄秒变无线 Stream Deck——OBS WebSocket v5 零配置控制（一键切场景、保存回放、`Capture` 键触发高光录屏、`Assistant` 语音控麦 + 无线耳返提示音 + 场景切换震动确认）。
-  3. **旗舰插件 #2 · `Roadshow / Presenter Pro`（私有 `.nshpkg`）**：无线演讲遥控——翻页 + 摇杆激光笔放大镜 + **双马达震动倒计时提醒（剩 3 分钟轻震、剩 1 分钟双震、超时长震）** + 按住 `Assistant` 实时语音字幕/中英翻译投屏。
+  1. `Wave Companion` 开源端：内嵌 `nsh-package 0.9.0` `TrustStore`（信任 `builderclub-root.pub`）、复用 `crates/entitlement` 完成本地离线 `Entitlement Token` 校验与双轨门控（`OfficialHardware` 永久全免 / `PaidLicense` 已购 / `CommunityPromo` 限免体验 / 无权益拦截）；落地「互斥场景单选切换 + 释放 key-lease + 短震确认 + 托盘快捷切换」。
+  2. **旗舰插件 #1 · `OBS Deck Pro`（私有 `.nshpkg`）**：手柄秒变无线 Stream Deck——*具体交互与功能细节在 Workstream C 独立会话中与总监对齐拍板后再编码*。
+  3. **旗舰插件 #2 · `Presenter Pro`（私有 `.nshpkg`）**：无线演讲与路演遥控（支持如 `Y` 键播视频回 PPT 等独占编排）——*具体交互与功能细节在 Workstream C 独立会话中与总监对齐拍板后再编码*。
 
 > **可直接复制的新会话 Kickoff Prompt（Workstream C）**：
 > ```text
-> 请阅读 docs/commercial/implementation-roadmap.md 的 Workstream C 与 esp32s3/commercial-PoC-3，完成以下两部分工作：
-> 1. 在 apps/companion 中接入 nsh-package 0.9.0 TrustStore 与双轨 Entitlement Gate（识别官方防伪硬件或有效离线 Token），并保持现有 cargo check / clippy / test 全绿；
-> 2. 在私有目录/仓库规划并实现首批 2 个商业插件（OBS Deck Pro 与 Roadshow Presenter Pro）的 .nshpkg 工程、沙盒权限声明与自动化测试，确保无权益时友好引导 builderclub.io/store，有权益时完整解锁。
+> 请阅读 docs/commercial/implementation-roadmap.md 的 Workstream C（含 3.C.1 互斥场景插件激活模型与 3.C.2 “假免费、真门控”限免策略）、crates/entitlement 以及 esp32s3/commercial-PoC-3。Workstream A 与 B 已全部完成（App 已具备正版/社区版图标区分）。请分阶段推进以下工作：
+> 1. 先与我对齐 OBS Deck Pro 与 Presenter Pro 两款商业插件的具体功能细节、按键分配与沙盒权限声明，确认后再动手；
+> 2. 在 apps/companion 中接入 nsh-package 0.9.0 TrustStore、双轨 Entitlement Gate（正版适配器永久免费解锁全部商业插件；社区版走完整门控并以 community_promo 限免态运行，预留未来切换 Stripe 付费开关，UI 明确区分正版/限免标识），以及「基础遥控 / OBS Deck Pro / Presenter Pro」互斥单选切换（切换时自动释放 key-lease + 短震确认 + 托盘菜单快捷切换），保持 cargo check / clippy / test 全绿；
+> 3. 在私有仓库 stadiawave-plugins-pro 实现上述两款 .nshpkg 商业插件及自动化测试，确保门控与无权益引导 builderclub.io/store 链路完整可用。
 > ```
 
 ---
