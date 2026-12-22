@@ -99,6 +99,8 @@ Windows 应用、桌面快捷方式和 NSIS 安装器使用统一的透明圆角
 
 macOS 一键发版接入 Parallels。`scripts/package-windows-parallels.sh` 先核对共享仓库、工具链和架构，再调用 Windows 打包脚本并读取该次构建的产物。Windows 失败时发布流程中止。
 
+Windows 直跑 `package-windows.cmd` 时会根据 Rust 目标架构选择 NSH。`PATH` 仅有 ARM64 NSH 时，x64 构建可以复用共享仓库中已有的 x64 NSH 和运行库。Windows 临时构建目录也会复制 `attest-server` 的 Cargo 清单和源码，供 Cargo 加载工作区。Windows PowerShell 5 会在向更新 ZIP 加入引导视频前显式加载压缩程序集。
+
 修复原生 Windows NSIS 安装器找不到应用文件的问题。安装脚本进入产物目录后按相对路径收集文件；生成安装包失败时，Windows 打包脚本保留已验证的应用 EXE 和更新 ZIP。
 
 Companion 固件下载加入 `gh-proxy.com` 和 `ghfast.top` 两级回退，覆盖手柄向导的自动下载和手动保存，以及适配器固件的版本查询、清单和分片下载。读取或校验失败会继续尝试下一来源。

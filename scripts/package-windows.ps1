@@ -45,21 +45,6 @@ if ($ParallelsRun) {
     $destination = Join-Path $destinationRoot $ParallelsRun
     $request = Get-Content -LiteralPath (Join-Path $destination 'request.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 }
-if ($request -and $request.nshBin) {
-    $nsh = Join-Path $request.nshBin 'nsh.exe'
-    if (-not (Test-Path -LiteralPath $nsh -PathType Leaf)) {
-        throw "nsh.exe not found in STADIA_WINDOWS_NSH_BIN: $($request.nshBin)"
-    }
-} else {
-    $nsh = (Get-Command nsh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-}
-$nsisCommand = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-$nsis = if ($nsisCommand) { $nsisCommand.Source } else { "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
-if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) {
-    throw 'Install NSIS or add makensis.exe to PATH.'
-}
-
-$nshArch = Get-PeArchitecture $nsh
 Push-Location -LiteralPath $repo
 try {
     $rustTarget = $env:CARGO_BUILD_TARGET
@@ -71,9 +56,55 @@ try {
 } finally {
     Pop-Location
 }
-if ($rustTarget -notlike "$nshArch-pc-windows-*") {
+if ($rustTarget -notmatch '^(x86_64|aarch64)-pc-windows-.+$') {
+    throw "Unsupported Rust target '$rustTarget'. Use a Windows x64 or ARM64 Rust toolchain."
+}
+$rustArch = $Matches[1]
+
+$nshBin = if ($request -and $request.nshBin) { $request.nshBin } else { $env:STADIA_WINDOWS_NSH_BIN }
+if ($nshBin) {
+    $nsh = Join-Path $nshBin 'nsh.exe'
+    if (-not (Test-Path -LiteralPath $nsh -PathType Leaf)) {
+        throw "nsh.exe not found in STADIA_WINDOWS_NSH_BIN: $nshBin"
+    }
+} else {
+    $nsh = $null
+    foreach ($command in Get-Command nsh.exe -CommandType Application -All -ErrorAction SilentlyContinue) {
+        try {
+            if ((Get-PeArchitecture $command.Source) -eq $rustArch) {
+                $nsh = $command.Source
+                break
+            }
+        } catch {
+            Write-Verbose "Skipping $($command.Source): $($_.Exception.Message)"
+        }
+    }
+    if (-not $nsh) {
+        $dependency = Select-String -LiteralPath (Join-Path $repo 'apps\companion\Cargo.toml') -Pattern '^\s*nsh-core\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($dependency) {
+            $version = $dependency.Matches[0].Groups[1].Value
+            $cachedNsh = Join-Path $repo "apps\companion\.nsh\tools\nsh-$version-windows-$rustArch\bin\nsh.exe"
+            if (Test-Path -LiteralPath $cachedNsh -PathType Leaf) {
+                $nsh = $cachedNsh
+            }
+        }
+    }
+    if (-not $nsh) {
+        throw "No $rustArch nsh.exe found for Rust target '$rustTarget'. Add its bin directory to Windows PATH or set STADIA_WINDOWS_NSH_BIN."
+    }
+}
+$nshArch = Get-PeArchitecture $nsh
+if ($nshArch -ne $rustArch) {
     throw "NSH CLI is $nshArch but Rust targets '$rustTarget'. Use the NSH CLI and Rust toolchain for the same architecture."
 }
+
+$nsisCommand = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$nsis = if ($nsisCommand) { $nsisCommand.Source } else { "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) {
+    throw 'Install NSIS or add makensis.exe to PATH.'
+}
+Write-Host "Using NSH ($nshArch): $nsh"
+
 if ($request) {
     if ($request.arch -ne $nshArch) {
         throw "The Mac requested $($request.arch), but Windows is configured for $nshArch. Check STADIA_WINDOWS_NSH_BIN and the Rust toolchain."
@@ -99,6 +130,11 @@ try {
     $app = Join-Path $stage 'apps\companion'
     Copy-Tree (Join-Path $repo 'apps\companion') $app
     Copy-Tree (Join-Path $repo 'crates') (Join-Path $stage 'crates')
+    # Cargo loads every workspace member's manifest, even when building only Companion.
+    $serverSource = Join-Path $repo 'services\attest-server'
+    $serverStage = Join-Path $stage 'services\attest-server'
+    Copy-Tree (Join-Path $serverSource 'src') (Join-Path $serverStage 'src')
+    Copy-Item -LiteralPath (Join-Path $serverSource 'Cargo.toml') -Destination $serverStage
 
     $config = Get-Content -LiteralPath (Join-Path $app 'nsh.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $version = [string] $config.version
@@ -154,6 +190,7 @@ public static extern uint ExtractIconExW(string path, int index, System.IntPtr l
     }
     Write-Host "Verified embedded application icon ($icons icon groups)."
 
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [System.IO.Compression.ZipFile]::Open($archive.FullName, [System.IO.Compression.ZipArchiveMode]::Update)
     try {

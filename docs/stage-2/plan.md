@@ -137,7 +137,7 @@ macOS 的 Companion ChatBot 输入区通过 NSH 焦点事件登记为应用内�
 
 基础遥控按运行平台选择预设。Windows 提供系统设置、文件资源管理器、截图、窗口切换和虚拟桌面操作。关闭窗口、窗口贴靠和复制粘贴作为独立开关，默认关闭。macOS 沿用原有映射。
 
-Companion 支持从 Parallels 的共享仓库运行 `scripts/package-windows.cmd`，在 Windows 磁盘原生构建并验证 EXE 嵌入图标。Windows 生成的 ZIP 和 NSIS 安装包写回共享目录，供本地双平台发版使用。
+Companion 支持从 Parallels 的共享仓库运行 `scripts/package-windows.cmd`，在 Windows 磁盘原生构建并验证 EXE 嵌入图标。临时构建目录包含 `attest-server` 的 Cargo 清单和源码，供工作区解析。Windows 生成的 ZIP 和 NSIS 安装包写回共享目录，供本地双平台发版使用。
 
 Companion 的 NSH CLI 和 Rust 组件统一使用 0.9.0。macOS 发布脚本对 NSH 的 `runner` 构建配置关闭符号剥离。Windows 发布兜底流程从目标 Tag 的 Cargo.toml 选择匹配的 CLI。
 
@@ -145,7 +145,7 @@ Windows 本地打包先保存已验证的 EXE 与更新 ZIP，再生成 NSIS 安
 
 ARM Windows 可以通过 x64 版 NSH 和 Rust 工具链生成 x64 安装包。打包脚本核对工具链、应用 EXE、DirectX 编译器和更新 ZIP 命名的架构。
 
-当 x64 和 ARM64 NSH 并存时，Windows 本地打包使用 `PATH` 中排在最前面的 CLI。应用和安装器使用带透明圆角的 Windows 专用图标。
+当 x64 和 ARM64 NSH 并存时，Windows 打包选用 `PATH` 中与 Rust 目标架构匹配的 CLI。也可复用共享仓库内按版本和架构存放的 NSH，或指定 `STADIA_WINDOWS_NSH_BIN`。应用和安装器使用带透明圆角的 Windows 专用图标。
 
 macOS 的 `scripts/release.sh app` 通过 `prlctl` 调用 Parallels 内的 Windows 原生构建，以同一次发布的 macOS 和 Windows 归档生成签名更新清单。Windows 内仍可单独运行 `scripts/package-windows.cmd`。
 

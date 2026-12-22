@@ -80,7 +80,7 @@ WAVE_FIRMWARE_VERSION=0.1.2 idf.py build
 1. **自动更新签名私钥**：确保 `~/.config/stadiawave/update.secret` 存在（可通过 `NSH_UPDATE_KEY_PATH` 覆盖路径；对应公钥在 [apps/companion/nsh.json](file:///Users/dio/workspace/stadia_wave/apps/companion/nsh.json)）。
    - 若使用云端兜底工作流，GitHub 仓库 Secrets 中也需同步保存同名私钥 `NSH_UPDATE_SECRET`。
 2. **Parallels Windows 原生打包环境**。Mac 需要 `prlctl`，默认使用 `Windows 11` 虚拟机和映射到同一仓库的 `Y:\stadia_wave`。Windows 需要 Parallels Tools、已登录的用户会话、Rust、Visual Studio Build Tools（C++ 和 Windows SDK）、NSH 0.9.0 和 NSIS。[Parallels 命令行参考](https://download.parallels.com/desktop/v20/docs/en_US/Parallels%20Desktop%20Command-Line%20Reference.pdf#page=20)
-   - 默认构建 x64。将 x64 NSH（含同一发行包的运行库）放在 Windows 的 `PATH` 前面，配合 x64 Rust。也可以在 Mac 上用 `STADIA_WINDOWS_NSH_BIN` 指定 Windows 中 x64 NSH 的 `bin` 路径。
+   - 默认构建 x64，需配备 x64 Rust 和 x64 NSH（含同一发行包的运行库）。脚本会在 Windows `PATH` 中寻找与 Rust 架构匹配的 NSH，再检查共享仓库中的本地工具目录。也可以在 Mac 上用 `STADIA_WINDOWS_NSH_BIN` 指定 Windows 中 x64 NSH 的 `bin` 路径。
    - 如需覆盖默认值，在 Mac 设置 `STADIA_WINDOWS_VM`（名称或 UUID）、`STADIA_WINDOWS_REPO`（Windows 仓库路径）或 `STADIA_WINDOWS_ARCH`（`x86_64` / `aarch64`）。发布给现有 x64 客户端时保留默认架构。
    - 运行 `./scripts/package-windows-parallels.sh --check` 检查共享目录、登录会话和工具链。脚本会尝试启动未运行的虚拟机。若 Windows 停在登录界面，登录后再试。
 3. **macOS 签名与公证环境变量**：
@@ -106,7 +106,7 @@ export APPLE_NOTARY_PROFILE="your-notary-profile"
 
 #### 执行发版
 
-如果 Windows 默认 `PATH` 选中了 ARM64 NSH，可在 Mac 当前终端指定 x64 版的位置，路径替换成 Windows 中实际的解压位置。
+如果要指定某套 NSH，可在 Mac 当前终端设置以下变量，路径替换成 Windows 中实际的解压位置。
 
 ```sh
 export STADIA_WINDOWS_NSH_BIN='C:\Tools\nsh-x64\bin'
@@ -145,9 +145,9 @@ Windows 使用带透明圆角的 `apps/companion/assets/icon-windows.png`。NSH 
    scripts\package-windows.cmd
    ```
 
-   脚本读取共享目录的当前源码和 `nsh.json` 版本，在 Windows 本地磁盘构建并复用 Cargo 缓存。它检查应用 EXE 的嵌入图标，核对更新 ZIP 中的 EXE，然后将两者写回共享目录并打印路径，再生成 NSIS 安装包。若安装包生成失败，已验证的 EXE 和更新 ZIP 仍保存在打印的目录。Windows 手动构建使用带版本和时间戳的目录，Mac 发起的构建使用独立的 `windows-native/parallels-*` 目录，避免拿到旧产物。
+   脚本读取共享目录的当前源码和 `nsh.json` 版本，在 Windows 本地磁盘构建并复用 Cargo 缓存。打包会复制 `services/attest-server` 的 Cargo 清单和源码，供 Cargo 解析工作区，构建目标为 Companion。脚本检查应用 EXE 的嵌入图标，核对更新 ZIP 中的 EXE，然后将两者写回共享目录并打印路径，再生成 NSIS 安装包。若安装包生成失败，已验证的 EXE 和更新 ZIP 仍保存在打印的目录。Windows 手动构建使用带版本和时间戳的目录，Mac 发起的构建使用独立的 `windows-native/parallels-*` 目录，避免拿到旧产物。
 
-   Windows ARM 虚拟机也可以构建 `windows-x86_64` 包。使用 x64 版 NSH 0.9.0（含同一发行包的运行库）和 x64 Rust 工具链。脚本使用 `PATH` 中排在最前面的 `nsh.exe`，所以可以把 x64 版 NSH 的 `bin` 放在 ARM64 版之前。构建 ARM64 应用时使用 ARM64 NSH 和 ARM64 Rust 工具链，产物后缀为 `windows-aarch64`。脚本在编译前检查工具链架构，并在写回共享目录前检查应用 EXE、随包提供的 DirectX 编译器和更新 ZIP 的架构是否一致。
+   Windows ARM 虚拟机也可以构建 `windows-x86_64` 包。脚本按 Rust 目标架构选用 Windows `PATH` 中第一个匹配的 `nsh.exe`。若找不到，它会读取项目要求的 NSH 版本，并尝试 `apps/companion/.nsh/tools/nsh-<版本>-windows-<架构>/bin/nsh.exe`，例如 `nsh-0.9.0-windows-x86_64/bin/nsh.exe`。也可以在 Windows 当前终端设置 `STADIA_WINDOWS_NSH_BIN` 来明确指定 `bin` 目录。构建 ARM64 应用时使用 ARM64 NSH 和 ARM64 Rust 工具链，产物后缀为 `windows-aarch64`。脚本在写回共享目录前检查应用 EXE、随包提供的 DirectX 编译器和更新 ZIP 的架构是否一致。
 
 3. **在 macOS 汇总并上传。** 使用同版本的 macOS `.tar.gz` 和 Windows `.zip` 生成一份新的签名更新清单，然后把 macOS `.dmg` / `.tar.gz`、Windows `-setup.exe` / `.zip`、`latest.json` 和 `latest.json.sig` 一起上传到对应的 `app-vX.Y.Z` Release。若此前单独生成过 macOS 清单，在汇总时以新的双平台清单为准。示例：
 
