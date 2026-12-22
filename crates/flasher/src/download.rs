@@ -1,26 +1,33 @@
 use anyhow::{Result, bail, ensure};
 use reqwest::Client;
 
-const GITHUB_MIRRORS: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];
+const GITHUB_MIRRORS: [&str; 1] = ["https://gh-proxy.com/"];
 
-fn sources<'a>(origins: &'a [&'a str]) -> impl Iterator<Item = String> + 'a {
-    origins
-        .iter()
-        .map(|url| (*url).to_owned())
-        .chain(GITHUB_MIRRORS.into_iter().flat_map(|mirror| {
-            origins
-                .iter()
-                .filter(|url| {
-                    [
-                        "https://github.com/",
-                        "https://raw.githubusercontent.com/",
-                        "https://api.github.com/",
-                    ]
-                    .iter()
-                    .any(|prefix| url.starts_with(prefix))
-                })
-                .map(move |url| format!("{mirror}{url}"))
-        }))
+fn is_github_origin(url: &str) -> bool {
+    [
+        "https://github.com/",
+        "https://raw.githubusercontent.com/",
+        "https://api.github.com/",
+    ]
+    .iter()
+    .any(|prefix| url.starts_with(prefix))
+}
+
+/// Build the ordered candidate URL list for GitHub origins.
+/// When `prefer_mirror` is true (e.g. `zh-Hans` locale), `gh-proxy.com` is tried before GitHub.
+pub fn ordered_sources(origins: &[&str], prefer_mirror: bool) -> Vec<String> {
+    let direct = origins.iter().map(|url| (*url).to_owned());
+    let mirrored = GITHUB_MIRRORS.into_iter().flat_map(|mirror| {
+        origins
+            .iter()
+            .filter(|url| is_github_origin(url))
+            .map(move |url| format!("{mirror}{url}"))
+    });
+    if prefer_mirror {
+        mirrored.chain(direct).collect()
+    } else {
+        direct.chain(mirrored).collect()
+    }
 }
 
 /// Try GitHub and its mirrors in order. Only return a response accepted by `verify`.
@@ -30,7 +37,24 @@ pub async fn fetch_github<T>(
     max_bytes: usize,
     verify: impl Fn(Vec<u8>) -> Result<T>,
 ) -> Result<T> {
-    fetch_sources(client, sources(origins), max_bytes, verify).await
+    fetch_github_ordered(client, origins, false, max_bytes, verify).await
+}
+
+/// Like [`fetch_github`], but tries mirrors before GitHub when `prefer_mirror` is true.
+pub async fn fetch_github_ordered<T>(
+    client: &Client,
+    origins: &[&str],
+    prefer_mirror: bool,
+    max_bytes: usize,
+    verify: impl Fn(Vec<u8>) -> Result<T>,
+) -> Result<T> {
+    fetch_sources(
+        client,
+        ordered_sources(origins, prefer_mirror),
+        max_bytes,
+        verify,
+    )
+    .await
 }
 
 async fn fetch_sources<T>(
@@ -82,26 +106,36 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn all_github_origins_precede_both_mirrors() {
+    fn ordered_sources_respects_prefer_mirror_and_uses_gh_proxy_only() {
         let raw = "https://raw.githubusercontent.com/owner/repo/main/firmware.bin";
         let release = "https://github.com/owner/repo/releases/download/v1/firmware.bin";
         let api = "https://api.github.com/repos/owner/repo/releases?per_page=15";
         let other = "https://github.com.example.org/firmware.bin";
+
         assert_eq!(
-            sources(&[raw, release, api, other]).collect::<Vec<_>>(),
-            [
+            ordered_sources(&[raw, release, api, other], false),
+            vec![
                 raw.to_owned(),
                 release.to_owned(),
                 api.to_owned(),
-                other.to_owned()
+                other.to_owned(),
+                format!("https://gh-proxy.com/{raw}"),
+                format!("https://gh-proxy.com/{release}"),
+                format!("https://gh-proxy.com/{api}"),
             ]
-            .into_iter()
-            .chain(
-                ["https://gh-proxy.com/", "https://ghfast.top/"]
-                    .into_iter()
-                    .flat_map(|mirror| { [raw, release, api].map(|url| format!("{mirror}{url}")) })
-            )
-            .collect::<Vec<_>>()
+        );
+
+        assert_eq!(
+            ordered_sources(&[raw, release, api, other], true),
+            vec![
+                format!("https://gh-proxy.com/{raw}"),
+                format!("https://gh-proxy.com/{release}"),
+                format!("https://gh-proxy.com/{api}"),
+                raw.to_owned(),
+                release.to_owned(),
+                api.to_owned(),
+                other.to_owned(),
+            ]
         );
     }
 

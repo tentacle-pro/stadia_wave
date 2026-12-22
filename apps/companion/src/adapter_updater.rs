@@ -9,7 +9,7 @@ use espflash::image_format::Segment;
 use espflash::target::{Chip, ProgressCallbacks};
 use serde::Deserialize;
 use serialport::{SerialPortType, UsbPortInfo};
-use wave_flasher::{download::fetch_github, sha256_hex};
+use wave_flasher::{download::fetch_github_ordered, sha256_hex};
 
 use crate::network::Command;
 
@@ -311,7 +311,7 @@ fn build_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent("StadiaWave-Companion")
         .default_headers(headers)
-        .connect_timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
         .build()
         .with_context(|| crate::i18n::t("app_update.err_http_client").to_string())
@@ -320,7 +320,7 @@ fn build_http_client() -> Result<reqwest::Client> {
 fn build_download_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent("StadiaWave-Companion")
-        .connect_timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(180))
         .build()
@@ -334,9 +334,14 @@ fn fetch_latest_firmware_release() -> Result<Option<FirmwareRelease>> {
         .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
     rt.block_on(async {
         let client = build_http_client()?;
-        fetch_github(&client, &[RELEASES_API_URL], MAX_RELEASES_BYTES, |bytes| {
-            parse_firmware_releases_json(std::str::from_utf8(&bytes)?)
-        })
+        let prefer_mirror = crate::i18n::current_locale() == crate::i18n::Locale::ZhHans;
+        fetch_github_ordered(
+            &client,
+            &[RELEASES_API_URL],
+            prefer_mirror,
+            MAX_RELEASES_BYTES,
+            |bytes| parse_firmware_releases_json(std::str::from_utf8(&bytes)?),
+        )
         .await
         .with_context(|| crate::i18n::t("app_update.err_request_api").to_string())
     })
@@ -455,11 +460,13 @@ fn run_flash_pipeline(
         .build()
         .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
     let client = build_download_client()?;
+    let prefer_mirror = crate::i18n::current_locale() == crate::i18n::Locale::ZhHans;
 
     let manifest = rt
-        .block_on(fetch_github(
+        .block_on(fetch_github_ordered(
             &client,
             &[&release.manifest_url],
+            prefer_mirror,
             MAX_MANIFEST_BYTES,
             |bytes| parse_firmware_manifest(&bytes, release),
         ))
@@ -489,7 +496,12 @@ fn run_flash_pipeline(
             ),
         );
         let bytes = rt
-            .block_on(fetch_github(&client, &[url], part.size, |bytes| {
+            .block_on(fetch_github_ordered(
+                &client,
+                &[url],
+                prefer_mirror,
+                part.size,
+                |bytes| {
                 if bytes.len() != part.size {
                     bail!(
                         "{}",

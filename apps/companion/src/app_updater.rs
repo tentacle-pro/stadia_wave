@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use nsh_updater::install::Installation;
 use nsh_updater::{Available, Config, Download};
 use serde::Deserialize;
+use wave_flasher::download::{fetch_github_ordered, ordered_sources};
 
 const RELEASES_API_URL: &str =
     "https://api.github.com/repos/tentacle-pro/stadia_wave/releases?per_page=15";
@@ -371,11 +372,32 @@ fn run_check_now(shared: &Mutex<AppUpdateState>) {
 }
 
 fn build_http_client() -> Result<reqwest::Client> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
+    );
     reqwest::Client::builder()
         .user_agent("StadiaWave-Companion")
+        .default_headers(headers)
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()
         .with_context(|| crate::i18n::t("app_update.err_http_client").to_string())
+}
+
+fn build_download_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("StadiaWave-Companion")
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(600))
+        .build()
+        .with_context(|| crate::i18n::t("app_update.err_http_client").to_string())
+}
+
+fn prefer_mirror_for_locale() -> bool {
+    crate::i18n::current_locale() == crate::i18n::Locale::ZhHans
 }
 
 fn fetch_latest_app_release() -> Result<Option<AppRelease>> {
@@ -386,26 +408,17 @@ fn fetch_latest_app_release() -> Result<Option<AppRelease>> {
 
     rt.block_on(async {
         let client = build_http_client()?;
-        let resp = client
-            .get(RELEASES_API_URL)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_request_api").to_string())?;
-        if !resp.status().is_success() {
-            bail!(
-                "{}",
-                crate::i18n::tf(
-                    "app_update.err_api_status",
-                    &[("status", &resp.status().to_string())]
-                )
-            );
-        }
-        let body = resp
-            .text()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_read_response").to_string())?;
-        let Some(cand) = pick_latest_app_release(&body)? else {
+        let prefer_mirror = prefer_mirror_for_locale();
+        let Some(cand) = fetch_github_ordered(
+            &client,
+            &[RELEASES_API_URL],
+            prefer_mirror,
+            4 * 1024 * 1024,
+            |bytes| pick_latest_app_release(std::str::from_utf8(&bytes)?),
+        )
+        .await
+        .with_context(|| crate::i18n::t("app_update.err_request_api").to_string())?
+        else {
             return Ok(None);
         };
 
@@ -415,27 +428,20 @@ fn fetch_latest_app_release() -> Result<Option<AppRelease>> {
             return Ok(None);
         }
 
-        let manifest_bytes = client
-            .get(&cand.manifest_url)
-            .send()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_download_latest").to_string())?
-            .error_for_status()
-            .with_context(|| crate::i18n::t("app_update.err_latest_status").to_string())?
-            .bytes()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_read_latest").to_string())?;
+        let manifest_bytes = fetch_github_ordered(
+            &client,
+            &[&cand.manifest_url],
+            prefer_mirror,
+            256 * 1024,
+            Ok,
+        )
+        .await
+        .with_context(|| crate::i18n::t("app_update.err_download_latest").to_string())?;
 
-        let sig_bytes = client
-            .get(&cand.sig_url)
-            .send()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_download_sig").to_string())?
-            .error_for_status()
-            .with_context(|| crate::i18n::t("app_update.err_sig_status").to_string())?
-            .bytes()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_read_sig").to_string())?;
+        let sig_bytes =
+            fetch_github_ordered(&client, &[&cand.sig_url], prefer_mirror, 16 * 1024, Ok)
+                .await
+                .with_context(|| crate::i18n::t("app_update.err_download_sig").to_string())?;
 
         let Some(avail) = verify_manifest_with_nsh(
             &manifest_bytes,
@@ -547,65 +553,88 @@ fn run_install_pipeline(shared: &Arc<Mutex<AppUpdateState>>, release: &AppReleas
         .with_context(|| crate::i18n::t("app_update.err_async_runtime").to_string())?;
 
     rt.block_on(async {
-        let client = build_http_client()?;
-        let mut resp = client
-            .get(&release.download_url)
-            .send()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_download_pkg").to_string())?
-            .error_for_status()
-            .with_context(|| crate::i18n::t("app_update.err_pkg_status").to_string())?;
+        let client = build_download_client()?;
+        let prefer_mirror = prefer_mirror_for_locale();
+        let candidate_urls = ordered_sources(&[&release.download_url], prefer_mirror);
+        let mut last_err: Option<anyhow::Error> = None;
 
-        let total = release.size.or_else(|| resp.content_length());
-        let mut dl = release
-            .sha256
-            .as_deref()
-            .map(|sha| Download::new(sha, total));
-        let mut file = std::fs::File::create(&archive_path)
-            .with_context(|| crate::i18n::t("app_update.err_create_file").to_string())?;
-        let mut received_total: u64 = 0;
+        for url in candidate_urls {
+            let attempt: Result<()> = async {
+                let mut resp = client
+                    .get(&url)
+                    .send()
+                    .await
+                    .with_context(|| crate::i18n::t("app_update.err_download_pkg").to_string())?
+                    .error_for_status()
+                    .with_context(|| crate::i18n::t("app_update.err_pkg_status").to_string())?;
 
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .with_context(|| crate::i18n::t("app_update.err_read_stream").to_string())?
-        {
-            if let Some(d) = dl.as_mut() {
-                received_total = d.update(&chunk).map_err(|e| {
-                    anyhow::anyhow!(
-                        "{}",
-                        crate::i18n::tf("app_update.err_verify_pkg", &[("err", &e.to_string())])
-                    )
-                })?;
-            } else {
-                received_total = received_total.saturating_add(chunk.len() as u64);
+                let total = release.size.or_else(|| resp.content_length());
+                let mut dl = release
+                    .sha256
+                    .as_deref()
+                    .map(|sha| Download::new(sha, total));
+                let mut file = std::fs::File::create(&archive_path)
+                    .with_context(|| crate::i18n::t("app_update.err_create_file").to_string())?;
+                let mut received_total: u64 = 0;
+
+                while let Some(chunk) = resp
+                    .chunk()
+                    .await
+                    .with_context(|| crate::i18n::t("app_update.err_read_stream").to_string())?
+                {
+                    if let Some(d) = dl.as_mut() {
+                        received_total = d.update(&chunk).map_err(|e| {
+                            anyhow::anyhow!(
+                                "{}",
+                                crate::i18n::tf(
+                                    "app_update.err_verify_pkg",
+                                    &[("err", &e.to_string())]
+                                )
+                            )
+                        })?;
+                    } else {
+                        received_total = received_total.saturating_add(chunk.len() as u64);
+                    }
+                    file.write_all(&chunk)
+                        .with_context(|| crate::i18n::t("app_update.err_write_pkg").to_string())?;
+                    if let Some(t) = total.filter(|&v| v > 0) {
+                        let ratio = (received_total as f64 / t as f64).clamp(0.0, 1.0) as f32;
+                        set_status(
+                            shared,
+                            AppUpdateStage::Downloading,
+                            0.05 + 0.75 * ratio,
+                            crate::i18n::tf(
+                                "app_update.status_downloading_pct",
+                                &[("pct", &((ratio * 100.0).round() as u32).to_string())],
+                            ),
+                        );
+                    }
+                }
+                file.flush()
+                    .with_context(|| crate::i18n::t("app_update.err_flush_pkg").to_string())?;
+                if let Some(d) = dl {
+                    d.finish().map_err(|e| {
+                        anyhow::anyhow!(
+                            "{}",
+                            crate::i18n::tf("app_update.err_sha256", &[("err", &e.to_string())])
+                        )
+                    })?;
+                }
+                Ok(())
             }
-            file.write_all(&chunk)
-                .with_context(|| crate::i18n::t("app_update.err_write_pkg").to_string())?;
-            if let Some(t) = total.filter(|&v| v > 0) {
-                let ratio = (received_total as f64 / t as f64).clamp(0.0, 1.0) as f32;
-                set_status(
-                    shared,
-                    AppUpdateStage::Downloading,
-                    0.05 + 0.75 * ratio,
-                    crate::i18n::tf(
-                        "app_update.status_downloading_pct",
-                        &[("pct", &((ratio * 100.0).round() as u32).to_string())],
-                    ),
-                );
+            .await;
+
+            match attempt {
+                Ok(()) => return Ok::<(), anyhow::Error>(()),
+                Err(err) => {
+                    log::warn!("App update download failed from {url}: {err:#}");
+                    let _ = std::fs::remove_file(&archive_path);
+                    last_err = Some(err);
+                }
             }
         }
-        file.flush()
-            .with_context(|| crate::i18n::t("app_update.err_flush_pkg").to_string())?;
-        if let Some(d) = dl {
-            d.finish().map_err(|e| {
-                anyhow::anyhow!(
-                    "{}",
-                    crate::i18n::tf("app_update.err_sha256", &[("err", &e.to_string())])
-                )
-            })?;
-        }
-        Ok::<(), anyhow::Error>(())
+
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No download sources configured")))
     })?;
 
     set_status(
