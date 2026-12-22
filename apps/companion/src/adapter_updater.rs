@@ -502,35 +502,36 @@ fn run_flash_pipeline(
                 prefer_mirror,
                 part.size,
                 |bytes| {
-                if bytes.len() != part.size {
-                    bail!(
-                        "{}",
-                        crate::i18n::tf(
-                            "adapter_update.err_part_size",
-                            &[
-                                ("path", &part.path),
-                                ("expected", &part.size.to_string()),
-                                ("actual", &bytes.len().to_string())
-                            ]
-                        )
-                    );
-                }
-                let actual_sha = sha256_hex(&bytes);
-                if !actual_sha.eq_ignore_ascii_case(&part.sha256) {
-                    bail!(
-                        "{}",
-                        crate::i18n::tf(
-                            "adapter_update.err_part_sha256",
-                            &[
-                                ("path", &part.path),
-                                ("expected", &part.sha256),
-                                ("actual", &actual_sha)
-                            ]
-                        )
-                    );
-                }
-                Ok(bytes)
-            }))
+                    if bytes.len() != part.size {
+                        bail!(
+                            "{}",
+                            crate::i18n::tf(
+                                "adapter_update.err_part_size",
+                                &[
+                                    ("path", &part.path),
+                                    ("expected", &part.size.to_string()),
+                                    ("actual", &bytes.len().to_string())
+                                ]
+                            )
+                        );
+                    }
+                    let actual_sha = sha256_hex(&bytes);
+                    if !actual_sha.eq_ignore_ascii_case(&part.sha256) {
+                        bail!(
+                            "{}",
+                            crate::i18n::tf(
+                                "adapter_update.err_part_sha256",
+                                &[
+                                    ("path", &part.path),
+                                    ("expected", &part.sha256),
+                                    ("actual", &actual_sha)
+                                ]
+                            )
+                        );
+                    }
+                    Ok(bytes)
+                },
+            ))
             .with_context(|| {
                 crate::i18n::tf("adapter_update.err_download_part", &[("path", &part.path)])
             })?;

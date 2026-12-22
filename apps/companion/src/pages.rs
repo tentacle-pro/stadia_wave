@@ -45,8 +45,8 @@ fn macbook_image() -> nsh_core::element::Image {
 fn ble_guide_image() -> nsh_core::element::Image {
     static BLE_GUIDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let uri = BLE_GUIDE.get_or_init(|| {
-        let data = base64::engine::general_purpose::STANDARD
-            .encode(include_bytes!("../assets/BLE.webp"));
+        let data =
+            base64::engine::general_purpose::STANDARD.encode(include_bytes!("../assets/BLE.webp"));
         format!("data:image/webp;base64,{data}")
     });
     image(ImageSrc::from(uri.as_str()))
@@ -145,6 +145,66 @@ fn info_hint(locale: Signal<Locale>, key: &'static str) -> impl IntoElement {
             ),
         )
         .child(text("ⓘ").text_size(px(12.0)).text_color(rgb(MUTED)))
+}
+
+fn edition_medal_icon(official: bool) -> impl IntoElement {
+    const MEDAL_PATH: &str = "M216,96A88,88,0,1,0,72,163.83V240a8,8,0,0,0,11.58,7.16L128,225l44.43,22.21A8.07,8.07,0,0,0,176,248a8,8,0,0,0,8-8V163.83A87.85,87.85,0,0,0,216,96ZM56,96a72,72,0,1,1,72,72A72.08,72.08,0,0,1,56,96ZM168,227.06l-36.43-18.21a8,8,0,0,0-7.16,0L88,227.06V174.37a87.89,87.89,0,0,0,80,0ZM128,152A56,56,0,1,0,72,96,56.06,56.06,0,0,0,128,152Zm0-96A40,40,0,1,1,88,96,40,40,0,0,1,128,56Z";
+    const GOLD_BADGE: u32 = 0xd4a017;
+    const SILVER_BADGE: u32 = 0x9aa5b1;
+    let color = if official { GOLD_BADGE } else { SILVER_BADGE };
+    let scale = 16.0 / 256.0;
+    let drawing = Painter::new()
+        .scale(scale, scale)
+        .fill_style(rgb(color))
+        .fill_svg(MEDAL_PATH);
+    canvas(drawing).w(px(16.0)).h(px(16.0)).flex_none()
+}
+
+fn adapter_edition_badge(locale: Signal<Locale>, model: Signal<ViewState>) -> impl IntoElement {
+    view()
+        .w(px(16.0))
+        .h(px(16.0))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .tooltip(
+            tooltip().delay(180.0).child(
+                view()
+                    .px_2()
+                    .py_1()
+                    .max_w(px(260.0))
+                    .rounded_md()
+                    .bg(rgb(0x1f2d2a))
+                    .text_color(rgb(0xf4f8f7))
+                    .text_size(px(11.5))
+                    .child(text(move || {
+                        let m = model.get();
+                        if !m.official_adapter_verified {
+                            return i18n::tr(locale, "overview.adapter_community_tip");
+                        }
+                        let mut parts = Vec::new();
+                        if let Some(bid) = m.official_adapter_batch_id.as_deref() {
+                            parts.push(bid.to_string());
+                        }
+                        if let Some(mac) = m.official_adapter_mac.as_deref() {
+                            parts.push(mac.to_string());
+                        }
+                        if parts.is_empty() {
+                            i18n::tr(locale, "overview.adapter_verified_tip")
+                        } else {
+                            let detail = parts.join(" · ");
+                            i18n::tfr(
+                                locale,
+                                "overview.adapter_verified_tip_detail",
+                                &[("detail", &detail)],
+                            )
+                        }
+                    })),
+            ),
+        )
+        .child(dynamic(move || {
+            edition_medal_icon(model.get().official_adapter_verified)
+        }))
 }
 
 fn compact_row(locale: Signal<Locale>, key: &'static str, value: String) -> impl IntoElement {
@@ -575,7 +635,10 @@ fn draw_guide_ring(mut p: Painter, cx: f32, cy: f32, r: f32, color_hex: u32) -> 
         .line_dash(&[])
         .begin_path()
         .round_rect(
-            bounds(point(px(cx - r), px(cy - r)), size(px(r * 2.0), px(r * 2.0))),
+            bounds(
+                point(px(cx - r), px(cy - r)),
+                size(px(r * 2.0), px(r * 2.0)),
+            ),
             px(r),
         )
         .stroke();
@@ -825,11 +888,7 @@ fn shortcut_row(
     let mut left = view().flex_row().items_center().gap(px(3.0));
     for (idx, k) in keys.iter().enumerate() {
         if idx > 0 {
-            left = left.child(
-                text("+")
-                    .text_size(px(10.0))
-                    .text_color(rgb(0x7a908a)),
-            );
+            left = left.child(text("+").text_size(px(10.0)).text_color(rgb(0x7a908a)));
         }
         left = left.child(kbd_chip(k));
     }
@@ -848,11 +907,7 @@ fn shortcut_row(
         .justify_between()
         .gap_2()
         .child(left)
-        .child(
-            text(desc)
-                .text_size(px(10.5))
-                .text_color(rgb(MUTED)),
-        )
+        .child(text(desc).text_size(px(10.5)).text_color(rgb(MUTED)))
 }
 
 fn status_badge(label: String, bg_hex: u32, border_hex: u32, text_hex: u32) -> impl IntoElement {
@@ -929,11 +984,17 @@ fn draw_usb_cap(mut p: Painter, x: f32, y: f32, color_hex: u32, filled: bool) ->
         p = p
             .fill_style(rgb(color_hex))
             .begin_path()
-            .round_rect(bounds(point(px(x - 4.5), px(y - 4.5)), size(px(9.0), px(9.0))), px(4.5))
+            .round_rect(
+                bounds(point(px(x - 4.5), px(y - 4.5)), size(px(9.0), px(9.0))),
+                px(4.5),
+            )
             .fill()
             .fill_style(rgb(0xffffff))
             .begin_path()
-            .round_rect(bounds(point(px(x - 2.0), px(y - 2.0)), size(px(4.0), px(4.0))), px(2.0))
+            .round_rect(
+                bounds(point(px(x - 2.0), px(y - 2.0)), size(px(4.0), px(4.0))),
+                px(2.0),
+            )
             .fill();
     } else {
         p = p
@@ -942,7 +1003,10 @@ fn draw_usb_cap(mut p: Painter, x: f32, y: f32, color_hex: u32, filled: bool) ->
             .line_width(1.6)
             .line_dash(&[])
             .begin_path()
-            .round_rect(bounds(point(px(x - 4.0), px(y - 4.0)), size(px(8.0), px(8.0))), px(4.0))
+            .round_rect(
+                bounds(point(px(x - 4.0), px(y - 4.0)), size(px(8.0), px(8.0))),
+                px(4.0),
+            )
             .fill()
             .stroke();
     }
@@ -1817,7 +1881,17 @@ pub fn overview(
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .child(heading_tr(locale, "overview.adapter_title", 13.5))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(heading_tr(locale, "overview.adapter_title", 13.5))
+                                        .child(when(
+                                            move || model.get().adapter_mode.is_connected(),
+                                            move || adapter_edition_badge(locale, model),
+                                        )),
+                                )
                                 .child(info_hint(locale, "overview.adapter_hint")),
                         )
                         .child(dynamic({

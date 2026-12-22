@@ -285,6 +285,96 @@ class ProvisionEfuseTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             pe.check_efuse_ready_for_burn(summary, slot=0, expected_batch_id="FA2604")
 
+    def test_release_download_verify_and_tamper_rejection(self) -> None:
+        import hashlib
+
+        boot = b"BOOT-IMG"
+        part = b"PART-TBL"
+        app = b"APP-FIRMWARE-V120"
+
+        def mk_manifest(tag: str, ver: str, app_bytes: bytes) -> bytes:
+            doc = {
+                "version": ver,
+                "tag": tag,
+                "chip": "esp32s3",
+                "flash": {"mode": "dio", "size": "16MB", "freq": "80m"},
+                "parts": [
+                    {"path": "bootloader.bin", "offset": "0x0", "size": len(boot), "sha256": hashlib.sha256(boot).hexdigest()},
+                    {"path": "partition-table.bin", "offset": "0x8000", "size": len(part), "sha256": hashlib.sha256(part).hexdigest()},
+                    {"path": "stadia_wireless_adapter.bin", "offset": "0x10000", "size": len(app_bytes), "sha256": hashlib.sha256(app_bytes).hexdigest()},
+                ],
+            }
+            return json.dumps(doc).encode("utf-8")
+
+        m_100 = mk_manifest("firmware-v0.1.0", "0.1.0", app)
+        m_120 = mk_manifest("firmware-v0.1.2", "0.1.2", app)
+
+        def rel_entry(tag: str, manifest_bytes: bytes, prerelease: bool = False) -> dict:
+            base = f"https://example.test/{tag}"
+            return {
+                "tag_name": tag,
+                "draft": False,
+                "prerelease": prerelease,
+                "assets": [
+                    {"name": "manifest.json", "browser_download_url": f"{base}/manifest.json", "digest": f"sha256:{hashlib.sha256(manifest_bytes).hexdigest()}"},
+                    {"name": "bootloader.bin", "browser_download_url": f"{base}/bootloader.bin"},
+                    {"name": "partition-table.bin", "browser_download_url": f"{base}/partition-table.bin"},
+                    {"name": "stadia_wireless_adapter.bin", "browser_download_url": f"{base}/stadia_wireless_adapter.bin"},
+                ],
+            }
+
+        releases = [
+            {"tag_name": "app-v9.9.9", "draft": False, "prerelease": False, "assets": []},
+            rel_entry("firmware-v0.1.0", m_100),
+            rel_entry("firmware-v0.1.2", m_120),
+            rel_entry("firmware-v0.2.0", m_120, prerelease=True),
+        ]
+        blobs = {
+            "https://example.test/api": json.dumps(releases).encode("utf-8"),
+            "https://example.test/firmware-v0.1.0/manifest.json": m_100,
+            "https://example.test/firmware-v0.1.2/manifest.json": m_120,
+            "https://example.test/firmware-v0.1.2/bootloader.bin": boot,
+            "https://example.test/firmware-v0.1.2/partition-table.bin": part,
+            "https://example.test/firmware-v0.1.2/stadia_wireless_adapter.bin": app,
+            "https://example.test/firmware-v0.1.0/bootloader.bin": boot,
+            "https://example.test/firmware-v0.1.0/partition-table.bin": part,
+            "https://example.test/firmware-v0.1.0/stadia_wireless_adapter.bin": app,
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache = Path(tmpdir) / "fw_cache"
+            # latest picks firmware-v0.1.2 (ignores app-v9.9.9 and prerelease firmware-v0.2.0)
+            tag, out_dir = pe.download_firmware_release(
+                "latest",
+                cache_dir=cache,
+                http_get=lambda url, accept=None: blobs[url],
+                releases_api_url="https://example.test/api",
+            )
+            self.assertEqual(tag, "firmware-v0.1.2")
+            opts, images = pe.parse_flash_args(out_dir)
+            self.assertIn("16MB", opts)
+            self.assertEqual([off for off, _ in images], ["0x0", "0x8000", "0x10000"])
+
+            # Pinned version picks firmware-v0.1.0
+            tag_pin, _ = pe.download_firmware_release(
+                "v0.1.0",
+                cache_dir=cache,
+                http_get=lambda url, accept=None: blobs[url],
+                releases_api_url="https://example.test/api",
+            )
+            self.assertEqual(tag_pin, "firmware-v0.1.0")
+
+            # Tampered asset rejected by SHA-256 verification
+            bad_blobs = dict(blobs)
+            bad_blobs["https://example.test/firmware-v0.1.2/stadia_wireless_adapter.bin"] = b"EVIL-APP"
+            with self.assertRaises(RuntimeError):
+                pe.download_firmware_release(
+                    "latest",
+                    cache_dir=Path(tmpdir) / "fw_cache_bad",
+                    http_get=lambda url, accept=None: bad_blobs[url],
+                    releases_api_url="https://example.test/api",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

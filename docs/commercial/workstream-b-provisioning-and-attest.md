@@ -73,12 +73,17 @@
      --label-csv /tmp/labels_FA2604.csv \
      --burn --confirm-irreversible
    ```
-3. **创始人直烧模式**（传入 `--k-master-file`，省略 `--batch-id` 则不烧 `BLOCK_USR_DATA`）：
+3. **创始人直烧模式**（传入 `--k-master-file`，省略 `--batch-id` 则不烧 `BLOCK_USR_DATA`；默认通过 `--release latest` 从 GitHub Release 拉取最新官方固件并校验 SHA-256，也可指定 `--release firmware-vX.Y.Z`，或改用 `--flash-firmware` 刷本地开发构建）：
    ```bash
-   python3 esp32s3/commercial-PoC-2/tools/provision_efuse.py provision \
-     --port /dev/cu.usbserial-10 \
+   uv run --with esptool --with hidapi esp32s3/commercial-PoC-2/tools/provision_efuse.py provision \
+     --port /dev/cu.usbmodem4101 \
      --k-master-file ~/.config/stadiawave/hw-master.secret \
-     --flash-firmware --burn --confirm-irreversible
+     --release latest --burn --confirm-irreversible
+   ```
+4. **独立真伪回环自检（`self-test`）**（注意必须使用 **`hidapi`**，不要同时安装冲突的 `hid` 包）：
+   ```bash
+   uv run --with hidapi esp32s3/commercial-PoC-2/tools/provision_efuse.py self-test \
+     --k-master-file ~/.config/stadiawave/hw-master.secret
    ```
 
 ---
@@ -92,3 +97,29 @@
 - **SWR 离线缓存与静默刷新引擎**：[crates/entitlement/src/swr.rs](file:///Users/dio/workspace/stadia_wave/crates/entitlement/src/swr.rs)
   - `SwrEntitlementClient::check_offline`：插上瞬间用内置 `entitlement-issuer.pub` 完成 **0ms 离线放行**。
   - `SwrEntitlementClient::revalidate`：按 24h 节流或手动强制刷新；成功则热更新插件列表与 90 天有效期；断网/服务不可达时保留有效缓存并返回 `StaleFallback`。
+
+---
+
+## 6. 本地端到端联调（`attest-server` + Companion dev app）
+
+Companion 默认请求 **`https://api.builderclub.io`**（可通过 `SWAV_ATTEST_API_URL` 覆盖）；在「概览」页 `Stadia Wave Adapter` 标题旁，**仅在后端明确返回正版验签通过时**显示 `MINT` 配色认证小图标，超时、断网、非 200 或非正版（用户自烧录 / 未熔丝）一律静默隐藏。
+
+1. **启动本地防伪发证后端**：
+   ```bash
+   SWAV_BIND_ADDR=127.0.0.1:8787 \
+   SWAV_K_MASTER_FILE=~/.config/stadiawave/hw-master.secret \
+   SWAV_ISSUER_SECRET_FILE=~/.config/stadiawave/entitlement-issuer.secret \
+   SWAV_FORBIDDEN_ROOT_PUB_FILE=~/.config/stadiawave/builderclub-root.pub \
+   SWAV_FORBIDDEN_UPDATE_PUB_FILE=~/.config/stadiawave/update.pub \
+   SWAV_ADMIN_TOKEN=dev-admin-token \
+   SWAV_LEDGER_PATH=./services/attest-server/data/ledger.json \
+   cargo run -p builderclub-attest-server
+   ```
+   *(若尚未生成 `entitlement-issuer.secret`，可先执行 `nsh keygen ~/.config/stadiawave/entitlement-issuer`；`SWAV_FORBIDDEN_*` 仅测直烧板时可选。)*
+
+2. **打包并以环境变量直启 dev Companion**（避免 `open "$bundle"` 经 LaunchServices 丢失环境变量）：
+   ```bash
+   WAVE_PACKAGE_ONLY=1 ./scripts/run-companion.sh
+   SWAV_ATTEST_API_URL=http://127.0.0.1:8787 \
+     "target/debug/Wave Companion.app/Contents/MacOS/wave-companion"
+   ```

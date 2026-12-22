@@ -4,6 +4,7 @@ mod app_update_modal;
 mod app_updater;
 mod asr;
 mod asr_stream;
+mod attest_client;
 mod behaviors;
 mod desktop;
 mod diag_log;

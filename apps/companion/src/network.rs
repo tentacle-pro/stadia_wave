@@ -41,6 +41,10 @@ pub struct ViewState {
     pub charging: bool,
     pub fallback_xinput: bool,
     pub firmware_version: Option<String>,
+    pub official_adapter_verified: bool,
+    pub official_adapter_mac: Option<String>,
+    pub official_adapter_batch_id: Option<String>,
+    pub adapter_attach_gen: u64,
     pub dual_usb_active: bool,
     pub slots_swapped: bool,
     pub tandem_mode: bool,
@@ -77,6 +81,10 @@ impl Default for ViewState {
             charging: false,
             fallback_xinput: false,
             firmware_version: None,
+            official_adapter_verified: false,
+            official_adapter_mac: None,
+            official_adapter_batch_id: None,
+            adapter_attach_gen: 0,
             dual_usb_active: false,
             slots_swapped: false,
             tandem_mode: false,
@@ -288,6 +296,101 @@ fn recordings_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("stadiawave-recordings"))
 }
 
+#[derive(Default)]
+struct AttestCoordinator {
+    attach_gen: u64,
+    started_for_gen: Option<u64>,
+    pending_challenge: Arc<Mutex<Option<(u64, crate::attest_client::PendingAttestChallenge)>>>,
+}
+
+impl AttestCoordinator {
+    fn on_disconnected(&mut self, s: &mut ViewState) {
+        self.attach_gen = self.attach_gen.wrapping_add(1);
+        self.started_for_gen = None;
+        *self.pending_challenge.lock().unwrap() = None;
+        s.adapter_attach_gen = self.attach_gen;
+        s.official_adapter_verified = false;
+        s.official_adapter_mac = None;
+        s.official_adapter_batch_id = None;
+    }
+
+    fn on_connected(&mut self, s: &mut ViewState) {
+        if self.attach_gen == 0 {
+            self.attach_gen = 1;
+        }
+        s.adapter_attach_gen = self.attach_gen;
+        if self.started_for_gen == Some(self.attach_gen) {
+            return;
+        }
+        self.started_for_gen = Some(self.attach_gen);
+        let attach_gen = self.attach_gen;
+        let slot = self.pending_challenge.clone();
+        std::thread::spawn(move || {
+            let base_url = crate::attest_client::attest_api_base_url();
+            match crate::attest_client::fetch_challenge(&base_url) {
+                Ok(ch) => {
+                    *slot.lock().unwrap() = Some((attach_gen, ch));
+                }
+                Err(err) => {
+                    log::debug!("Official hardware attest challenge skipped/failed: {err:#}");
+                }
+            }
+        });
+    }
+
+    fn poll_usb_and_verify(
+        &self,
+        state: &Arc<Mutex<ViewState>>,
+        conn: &Option<RemoteConnection>,
+        gp_conn: &Option<GamepadConnection>,
+    ) {
+        let pending = self.pending_challenge.lock().unwrap().take();
+        let Some((ch_gen, ch)) = pending else {
+            return;
+        };
+        if ch_gen != self.attach_gen {
+            return;
+        }
+        let att_res = if let Some(remote) = conn {
+            remote.attest_challenge(0, &ch.nonce)
+        } else if let Some(gp) = gp_conn {
+            gp.attest_challenge(0, &ch.nonce)
+        } else {
+            *self.pending_challenge.lock().unwrap() = Some((ch_gen, ch));
+            return;
+        };
+        let Ok(att) = att_res else {
+            log::debug!("Official hardware attest 0xF0 exchange failed or unsupported");
+            return;
+        };
+        let Some(req) = crate::attest_client::build_verify_request(ch.challenge_id, &att) else {
+            log::debug!(
+                "Adapter not provisioned with physical eFuse HMAC_UP (status={:?}, mode={:?})",
+                att.status,
+                att.mode
+            );
+            return;
+        };
+        let state_bg = state.clone();
+        std::thread::spawn(move || {
+            let base_url = crate::attest_client::attest_api_base_url();
+            match crate::attest_client::submit_verify(&base_url, &req) {
+                Ok(verified) => {
+                    let mut s = state_bg.lock().unwrap();
+                    if s.adapter_attach_gen == ch_gen && s.adapter_mode.is_connected() {
+                        s.official_adapter_verified = true;
+                        s.official_adapter_mac = Some(verified.mac);
+                        s.official_adapter_batch_id = verified.batch_id;
+                    }
+                }
+                Err(err) => {
+                    log::debug!("Official hardware attest verify failed (badge hidden): {err:#}");
+                }
+            }
+        });
+    }
+}
+
 fn status_for_mode(mode: AdapterMode, controller_ready: bool) -> String {
     match mode {
         AdapterMode::Disconnected => crate::i18n::t("network.mode_disconnected").into(),
@@ -374,6 +477,7 @@ fn run_usb_worker(
     let mut stadia_solo_pressed_at: Option<Instant> = None;
     let mut last_poll = Instant::now() - Duration::from_secs(1);
     let mut last_gp_tel = Instant::now() - Duration::from_secs(2);
+    let mut attest = AttestCoordinator::default();
 
     let mut restore = ModeRestore {
         prefer_remote: mode_preference_path()
@@ -704,6 +808,7 @@ fn run_usb_worker(
                             s.adapter_mode = AdapterMode::Disconnected;
                             s.connected = false;
                             s.firmware_version = None;
+                            attest.on_disconnected(&mut s);
                             s.status = crate::i18n::t("network.entering_bootloader").into();
                             s.command_result = crate::i18n::t("network.bootloader_sent").into();
                         }
@@ -1083,6 +1188,7 @@ fn run_usb_worker(
                     {
                         let mut s = state.lock().unwrap();
                         s.adapter_mode = AdapterMode::Remote;
+                        attest.on_connected(&mut s);
                         s.connected = true;
                         s.active_bridge = Some(USB_BRIDGE_ID.into());
                         s.session_id = Some(USB_SESSION_ID.into());
@@ -1118,6 +1224,7 @@ fn run_usb_worker(
                     }
 
                     // Drive mapping engine directly at 100Hz
+                    attest.poll_usb_and_verify(&state, &conn, &gp_conn);
                     if tel.ready {
                         let mapping_held = match &dictation {
                             Some(d) => d.filter_mapping_held(&tel.held),
@@ -1220,6 +1327,7 @@ fn run_usb_worker(
                         s.status = status_for_mode(AdapterMode::Remote, false);
                     }
                     sync_profiles_into_state(&state, &conn, &mut gp_conn, &mut api);
+                    attest.poll_usb_and_verify(&state, &conn, &gp_conn);
                     continue;
                 }
             }
@@ -1230,6 +1338,11 @@ fn run_usb_worker(
             if s.adapter_mode != mode {
                 s.adapter_mode = mode;
                 s.status = status_for_mode(mode, false);
+                if mode == AdapterMode::Disconnected {
+                    attest.on_disconnected(&mut s);
+                } else {
+                    attest.on_connected(&mut s);
+                }
                 if !mode.is_gamepad() {
                     s.firmware_version = None;
                     s.hardware = HardwareState::default();
@@ -1291,6 +1404,7 @@ fn run_usb_worker(
                             if need_profile_sync {
                                 sync_profiles_into_state(&state, &conn, &mut gp_conn, &mut api);
                             }
+                            attest.poll_usb_and_verify(&state, &conn, &gp_conn);
                         }
                         Err(_) => {
                             // Device may have unplugged or switched; drop handle so next poll re-opens cleanly
@@ -1339,10 +1453,7 @@ mod tests {
 
         // Brief (<2s) USB re-enumeration from L1+R1+Menu switching Remote -> Gamepad
         assert!(!restore.observe(AdapterMode::Disconnected, now));
-        assert!(!restore.observe(
-            AdapterMode::GamepadDs4,
-            now + Duration::from_millis(350)
-        ));
+        assert!(!restore.observe(AdapterMode::GamepadDs4, now + Duration::from_millis(350)));
         assert!(!restore.prefer_remote);
         assert!(!restore.in_remote_session);
 
@@ -1354,13 +1465,7 @@ mod tests {
             disconnected_since: None,
         };
         assert!(!unplug.observe(AdapterMode::Disconnected, now));
-        assert!(!unplug.observe(
-            AdapterMode::Disconnected,
-            now + Duration::from_secs(2)
-        ));
-        assert!(unplug.observe(
-            AdapterMode::GamepadXInput,
-            now + Duration::from_secs(3)
-        ));
+        assert!(!unplug.observe(AdapterMode::Disconnected, now + Duration::from_secs(2)));
+        assert!(unplug.observe(AdapterMode::GamepadXInput, now + Duration::from_secs(3)));
     }
 }

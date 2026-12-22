@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
@@ -58,6 +59,17 @@ FORBIDDEN_LEDGER_KEYS = frozenset(
 DEFAULT_FIRMWARE_DIR = (
     Path(__file__).resolve().parents[2] / "stage-1_firmware" / "build"
 )
+GITHUB_RELEASES_API_URL = (
+    "https://api.github.com/repos/tentacle-pro/stadia_wave/releases?per_page=30"
+)
+FIRMWARE_TAG_PREFIX = "firmware-v"
+REQUIRED_RELEASE_ASSETS = (
+    "manifest.json",
+    "bootloader.bin",
+    "partition-table.bin",
+    "stadia_wireless_adapter.bin",
+)
+DEFAULT_FIRMWARE_CACHE_DIR = Path.home() / ".cache" / "stadiawave" / "firmware"
 TOOLS_DIR = Path(__file__).resolve().parent
 
 
@@ -214,6 +226,155 @@ def read_chip_mac(port: str, run_cmd: Callable[..., Any] = default_run_cmd) -> s
     if not m:
         raise RuntimeError(f"Failed to parse MAC from esptool output:\n{res.stdout}")
     return normalize_mac(m.group(1))
+
+
+def parse_semver_tuple(raw: str) -> Optional[tuple[int, int, int]]:
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", raw.strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def normalize_release_target(raw: str) -> str:
+    trimmed = raw.strip()
+    if trimmed.lower() == "latest":
+        return "latest"
+    if trimmed.startswith(FIRMWARE_TAG_PREFIX):
+        return trimmed
+    if trimmed.startswith("v"):
+        return f"{FIRMWARE_TAG_PREFIX}{trimmed[1:]}"
+    return f"{FIRMWARE_TAG_PREFIX}{trimmed}"
+
+
+def default_http_get(url: str, accept: Optional[str] = None) -> bytes:
+    headers = {"User-Agent": "stadiawave-provisioner/1.0"}
+    if accept:
+        headers["Accept"] = accept
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read()
+
+
+def verify_sha256_and_size(
+    data: bytes, expected_sha256: str, expected_size: Optional[int], label: str
+) -> None:
+    if expected_size is not None and len(data) != expected_size:
+        raise RuntimeError(
+            f"Size mismatch for {label}: expected {expected_size}B, got {len(data)}B"
+        )
+    actual = hashlib.sha256(data).hexdigest()
+    expected = expected_sha256.strip().lower()
+    if actual != expected:
+        raise RuntimeError(
+            f"SHA-256 mismatch for {label}: expected {expected}, got {actual}"
+        )
+
+
+def select_firmware_release(
+    releases: list[dict[str, Any]], target: str
+) -> dict[str, Any]:
+    norm_target = normalize_release_target(target)
+    best_ver: Optional[tuple[int, int, int]] = None
+    best_rel: Optional[dict[str, Any]] = None
+
+    for rel in releases:
+        if rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        if not tag.startswith(FIRMWARE_TAG_PREFIX):
+            continue
+        ver_str = tag[len(FIRMWARE_TAG_PREFIX) :]
+        ver_tuple = parse_semver_tuple(ver_str)
+        if ver_tuple is None:
+            continue
+        assets = {
+            str(a.get("name")): a
+            for a in (rel.get("assets") or [])
+            if isinstance(a, dict) and a.get("name") and a.get("browser_download_url")
+        }
+        if not all(name in assets for name in REQUIRED_RELEASE_ASSETS):
+            continue
+        if norm_target != "latest":
+            if tag == norm_target:
+                return {"tag": tag, "version": ver_str, "assets": assets}
+            continue
+        if best_ver is None or ver_tuple > best_ver:
+            best_ver = ver_tuple
+            best_rel = {"tag": tag, "version": ver_str, "assets": assets}
+
+    if best_rel is None:
+        raise RuntimeError(f"No matching official firmware release found for '{target}'")
+    return best_rel
+
+
+def download_firmware_release(
+    target: str,
+    cache_dir: Path = DEFAULT_FIRMWARE_CACHE_DIR,
+    http_get: Callable[..., bytes] = default_http_get,
+    releases_api_url: str = GITHUB_RELEASES_API_URL,
+) -> tuple[str, Path]:
+    releases_raw = http_get(releases_api_url, accept="application/vnd.github+json")
+    releases = json.loads(releases_raw.decode("utf-8"))
+    if not isinstance(releases, list):
+        raise RuntimeError("Unexpected GitHub releases API response")
+    selected = select_firmware_release(releases, target)
+    tag: str = selected["tag"]
+    assets: dict[str, dict[str, Any]] = selected["assets"]
+
+    out_dir = cache_dir / tag
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest_asset = assets["manifest.json"]
+    manifest_bytes = http_get(str(manifest_asset["browser_download_url"]))
+    manifest_digest = str(manifest_asset.get("digest") or "")
+    if manifest_digest.startswith("sha256:"):
+        verify_sha256_and_size(
+            manifest_bytes,
+            manifest_digest[len("sha256:") :],
+            None,
+            f"{tag}/manifest.json",
+        )
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
+    (out_dir / "manifest.json").write_bytes(manifest_bytes)
+
+    parts = manifest.get("parts") or []
+    if not parts:
+        raise RuntimeError(f"{tag}/manifest.json contains no parts")
+
+    flash_cfg = manifest.get("flash") or {}
+    flash_mode = str(flash_cfg.get("mode") or "dio")
+    flash_freq = str(flash_cfg.get("freq") or "80m")
+    flash_size = str(flash_cfg.get("size") or "16MB")
+    flash_args_lines = [
+        f"--flash-mode {flash_mode} --flash-freq {flash_freq} --flash-size {flash_size}"
+    ]
+
+    for part in parts:
+        name = str(part["path"])
+        offset = str(part["offset"])
+        expected_sha = str(part["sha256"])
+        expected_size = int(part["size"]) if "size" in part else None
+        if name not in assets:
+            raise RuntimeError(f"Release {tag} missing asset {name!r} listed in manifest.json")
+        dest = out_dir / name
+        use_cache = False
+        if dest.exists():
+            try:
+                verify_sha256_and_size(
+                    dest.read_bytes(), expected_sha, expected_size, f"{tag}/{name} (cache)"
+                )
+                use_cache = True
+            except RuntimeError:
+                use_cache = False
+        if not use_cache:
+            print(f"  Downloading {tag}/{name}...")
+            data = http_get(str(assets[name]["browser_download_url"]))
+            verify_sha256_and_size(data, expected_sha, expected_size, f"{tag}/{name}")
+            dest.write_bytes(data)
+        flash_args_lines.append(f"{offset} {name}")
+
+    (out_dir / "flash_args").write_text("\n".join(flash_args_lines) + "\n", encoding="utf-8")
+    return tag, out_dir
 
 
 def parse_flash_args(firmware_dir: Path) -> tuple[list[str], list[tuple[str, Path]]]:
@@ -448,8 +609,8 @@ def open_stadiawave_hid(timeout_secs: float = 15.0) -> HidTransport:
         import hid  # type: ignore
     except ImportError as exc:
         raise RuntimeError(
-            "Python 'hid' (hidapi) package is required for USB HID 0xF0 loopback self-test. "
-            "Install with: pip install hid (or pass --skip-self-test)"
+            "Python 'hidapi' package is required for USB HID 0xF0 loopback self-test. "
+            "Install with: pip install hidapi (or pass --skip-self-test)"
         ) from exc
 
     deadline = time.monotonic() + timeout_secs
@@ -655,6 +816,10 @@ def cmd_provision(
     default_ledger_name = f"batch_ledger_{batch_id or 'direct'}.json"
     ledger_path: Path = args.ledger or (TOOLS_DIR / default_ledger_name)
 
+    if args.release and args.merged_bin is not None:
+        raise ValueError("Specify either --release or --merged-bin, not both")
+    want_flash = bool(args.flash_firmware or args.release)
+
     if not args.burn:
         mac = read_chip_mac(args.port, run_cmd=run_cmd) if args.port else "aa:bb:cc:dd:ee:ff"
         _k_device = derive_fn(mac)
@@ -679,7 +844,9 @@ def cmd_provision(
         print(f"  Key Slot     : {block_name} (HMAC_UP)")
         print(f"  Serial Label : {sn}  (https://builderclub.io/activate?sn={sn})")
         print(f"  Keyless DB   : {ledger_path} (ZERO secrets stored)")
-        if args.flash_firmware:
+        if args.release:
+            print(f"  Release Spec : {normalize_release_target(args.release)} (cache: {args.cache_dir})")
+        elif want_flash:
             fw_cmd = build_flash_command(
                 args.port or "<PORT>",
                 args.baud,
@@ -697,14 +864,21 @@ def cmd_provision(
     mac = read_chip_mac(args.port, run_cmd=run_cmd)
     k_device = derive_fn(mac)
 
-    if args.flash_firmware:
+    if want_flash:
+        fw_dir = args.firmware_dir
+        fw_label = "official Stage-1 firmware"
+        if args.release:
+            tag, fw_dir = download_firmware_release(
+                args.release, cache_dir=args.cache_dir
+            )
+            fw_label = f"GitHub Release {tag} (SHA-256 verified)"
         fw_cmd = build_flash_command(
             args.port,
             args.baud,
-            firmware_dir=args.firmware_dir,
+            firmware_dir=fw_dir,
             merged_bin=args.merged_bin,
         )
-        print(f"[1/4] Flashing official Stage-1 firmware to {args.port} (MAC={mac})...")
+        print(f"[1/4] Flashing {fw_label} to {args.port} (MAC={mac})...")
         run_cmd(fw_cmd, capture=False)
 
     if not args.skip_efuse:
@@ -857,6 +1031,8 @@ def _add_provision_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--ledger", type=Path, help="Output keyless batch ledger JSON path")
     p.add_argument("--label-csv", type=Path, help="Optional CSV output for box serial labels")
     p.add_argument("--flash-firmware", action="store_true", help="Flash official firmware before burning eFuse")
+    p.add_argument("--release", help="Download & SHA-256 verify GitHub firmware release ('latest' or 'firmware-vX.Y.Z')")
+    p.add_argument("--cache-dir", type=Path, default=DEFAULT_FIRMWARE_CACHE_DIR, help="Local cache dir for downloaded release firmware")
     p.add_argument("--firmware-dir", type=Path, default=DEFAULT_FIRMWARE_DIR, help="ESP-IDF build dir containing flash_args")
     p.add_argument("--merged-bin", type=Path, help="Optional merged firmware binary flashed at 0x0")
     p.add_argument("--skip-efuse", action="store_true", help="Skip burning eFuse (firmware re-flash only)")
