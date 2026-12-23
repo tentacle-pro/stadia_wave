@@ -1,12 +1,15 @@
 use std::{
+    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
+use flate2::read::GzDecoder;
 use nsh_base::{button, dialog};
 use nsh_core::element::video;
 use nsh_core::prelude::*;
+use nsh_core::storage::Storage;
 use wave_flasher::{
     FirmwareMode, FirmwareTarget, MIN_BATTERY_PERCENT, UsbDeviceState, VerifyReport,
     detect_usb_state, flash_unlocked_controller, prepare_bundled_bundle, verify_oem_controller,
@@ -21,6 +24,135 @@ const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 const VIDEO_STEP1_FILE: &str = "unlock-step1-plug.mp4";
 const VIDEO_STEP2_FILE: &str = "unlock-step2-combo.mp4";
+
+const STORAGE_UNLOCK_VOICE_ENABLED: &str = "flasher.unlock_voice.enabled";
+
+const VOICE_STEP1_ZH: &[u8] = include_bytes!("../assets/voice/unlock_step1_zh.wav.gz");
+const VOICE_STEP2_ZH: &[u8] = include_bytes!("../assets/voice/unlock_step2_zh.wav.gz");
+const VOICE_UNLOCKED_ZH: &[u8] = include_bytes!("../assets/voice/unlock_unlocked_zh.wav.gz");
+const VOICE_STEP1_EN: &[u8] = include_bytes!("../assets/voice/unlock_step1_en.wav.gz");
+const VOICE_STEP2_EN: &[u8] = include_bytes!("../assets/voice/unlock_step2_en.wav.gz");
+const VOICE_UNLOCKED_EN: &[u8] = include_bytes!("../assets/voice/unlock_unlocked_en.wav.gz");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnlockVoiceStage {
+    Step1Plug,
+    Step2Combo,
+    Unlocked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnlockVoiceAction {
+    None,
+    Stop,
+    Play(UnlockVoiceStage, Locale),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct UnlockVoiceTracker {
+    active: bool,
+    saw_unplug: bool,
+    stage: Option<UnlockVoiceStage>,
+    last_spoken: Option<(UnlockVoiceStage, Locale)>,
+}
+
+impl UnlockVoiceTracker {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn current_stage(&self) -> UnlockVoiceStage {
+        self.stage.unwrap_or(UnlockVoiceStage::Step1Plug)
+    }
+
+    fn mark_spoken(&mut self, stage: UnlockVoiceStage, locale: Locale) {
+        self.last_spoken = Some((stage, locale));
+    }
+
+    fn sync(
+        &mut self,
+        in_step2: bool,
+        usb: &UsbDeviceState,
+        locale: Locale,
+        voice_enabled: bool,
+    ) -> UnlockVoiceAction {
+        if !in_step2 {
+            if self.active {
+                self.reset();
+                return UnlockVoiceAction::Stop;
+            }
+            return UnlockVoiceAction::None;
+        }
+
+        let is_unlocked = matches!(
+            usb,
+            UsbDeviceState::NxpSdp | UsbDeviceState::NxpFlashloader
+        );
+        let is_disconnected = matches!(usb, UsbDeviceState::Disconnected);
+        let is_oem = matches!(usb, UsbDeviceState::OemController { .. });
+
+        if !self.active {
+            self.active = true;
+            self.saw_unplug = is_disconnected;
+            self.stage = Some(if is_unlocked {
+                UnlockVoiceStage::Unlocked
+            } else {
+                UnlockVoiceStage::Step1Plug
+            });
+        } else if is_unlocked {
+            self.stage = Some(UnlockVoiceStage::Unlocked);
+        } else if is_disconnected {
+            self.saw_unplug = true;
+            self.stage = Some(UnlockVoiceStage::Step1Plug);
+        } else if is_oem {
+            self.stage = Some(if self.saw_unplug {
+                UnlockVoiceStage::Step2Combo
+            } else {
+                UnlockVoiceStage::Step1Plug
+            });
+        }
+
+        let cur_stage = self.current_stage();
+        if !voice_enabled {
+            self.last_spoken = Some((cur_stage, locale));
+            return UnlockVoiceAction::None;
+        }
+        if self.last_spoken != Some((cur_stage, locale)) {
+            self.last_spoken = Some((cur_stage, locale));
+            return UnlockVoiceAction::Play(cur_stage, locale);
+        }
+        UnlockVoiceAction::None
+    }
+}
+
+fn decompress_voice_wav(stage: UnlockVoiceStage, locale: Locale) -> anyhow::Result<Vec<u8>> {
+    let gz: &'static [u8] = match (locale, stage) {
+        (Locale::ZhHans, UnlockVoiceStage::Step1Plug) => VOICE_STEP1_ZH,
+        (Locale::ZhHans, UnlockVoiceStage::Step2Combo) => VOICE_STEP2_ZH,
+        (Locale::ZhHans, UnlockVoiceStage::Unlocked) => VOICE_UNLOCKED_ZH,
+        (Locale::En, UnlockVoiceStage::Step1Plug) => VOICE_STEP1_EN,
+        (Locale::En, UnlockVoiceStage::Step2Combo) => VOICE_STEP2_EN,
+        (Locale::En, UnlockVoiceStage::Unlocked) => VOICE_UNLOCKED_EN,
+    };
+    let mut decoder = GzDecoder::new(gz);
+    let mut wav = Vec::new();
+    decoder.read_to_end(&mut wav)?;
+    Ok(wav)
+}
+
+fn play_unlock_voice(stage: UnlockVoiceStage, locale: Locale) {
+    match decompress_voice_wav(stage, locale) {
+        Ok(wav) => wave_adapter::audio::play_voice_wav(wav),
+        Err(err) => log::debug!("play_unlock_voice: decompress failed: {err}"),
+    }
+}
+
+fn load_voice_enabled() -> bool {
+    match Storage::get_item(STORAGE_UNLOCK_VOICE_ENABLED).as_deref() {
+        Some("0") | Some("false") => false,
+        _ => true,
+    }
+}
 
 const BUNDLED_WIFI_282115: &[u8] = include_bytes!(
     "../assets/ota.282115.stable-channel.gotham-pvt-a.214f6fe20f7b993046c77a9245c5805b056882dc.bin"
@@ -289,12 +421,26 @@ pub(crate) fn wizard(
     let flash_message = signal(String::new());
     let flash_error = signal(String::new());
 
+    let voice_enabled = signal(load_voice_enabled());
+    let current_voice_stage = signal(UnlockVoiceStage::Step1Plug);
+    let voice_tracker = Arc::new(Mutex::new(UnlockVoiceTracker::default()));
+
     // Background poller: only active while modal is open
     let v_poll = verify_shared.clone();
     let p_poll = poll_shared.clone();
     let f_poll = flash_shared.clone();
+    let voice_tracker_poll = voice_tracker.clone();
     set_interval(Duration::from_millis(220), move || {
         if !open.get() {
+            let action = voice_tracker_poll.lock().unwrap().sync(
+                false,
+                &UsbDeviceState::Disconnected,
+                locale.get(),
+                voice_enabled.get(),
+            );
+            if matches!(action, UnlockVoiceAction::Stop) {
+                wave_adapter::audio::stop_voice();
+            }
             return;
         }
         let cur_step = step.get();
@@ -335,6 +481,26 @@ pub(crate) fn wizard(
                 if need_initial {
                     trigger_verify(v_poll.clone(), false);
                 }
+            }
+        }
+        {
+            let (voice_action, voice_stage_now) = {
+                let mut vt = voice_tracker_poll.lock().unwrap();
+                let act = vt.sync(
+                    cur_step == 2,
+                    &usb_state.get(),
+                    locale.get(),
+                    voice_enabled.get(),
+                );
+                (act, vt.current_stage())
+            };
+            if current_voice_stage.get() != voice_stage_now {
+                current_voice_stage.set(voice_stage_now);
+            }
+            match voice_action {
+                UnlockVoiceAction::Play(stage, loc) => play_unlock_voice(stage, loc),
+                UnlockVoiceAction::Stop => wave_adapter::audio::stop_voice(),
+                UnlockVoiceAction::None => {}
             }
         }
         {
@@ -441,10 +607,14 @@ pub(crate) fn wizard(
         let v_reset = verify_shared.clone();
         let p_reset = poll_shared.clone();
         let f_reset = flash_shared.clone();
+        let vt_reset = voice_tracker.clone();
         move || {
             if flash_running.get() {
                 return;
             }
+            wave_adapter::audio::stop_voice();
+            vt_reset.lock().unwrap().reset();
+            current_voice_stage.set(UnlockVoiceStage::Step1Plug);
             step.set(0);
             target.set(FirmwareTarget::WifiGotham282115);
             manual_battery_ok.set(false);
@@ -464,7 +634,10 @@ pub(crate) fn wizard(
 
     let start_flash = {
         let f_start = flash_shared.clone();
+        let vt_flash = voice_tracker.clone();
         move || {
+            wave_adapter::audio::stop_voice();
+            vt_flash.lock().unwrap().reset();
             let sel = target.get();
             let fw_bytes: &'static [u8] = match sel {
                 FirmwareTarget::WifiGotham282115 => BUNDLED_WIFI_282115,
@@ -522,6 +695,7 @@ pub(crate) fn wizard(
             let p_retry = poll_shared.clone();
             let do_flash = start_flash.clone();
             let do_retry_flash = start_flash.clone();
+            let vt_step2 = voice_tracker.clone();
 
             dialog()
                 .on_cancel(move || close_cancel())
@@ -1211,6 +1385,8 @@ pub(crate) fn wizard(
                                     move || step.get() == 2,
                                     move || {
                                         let do_flash = do_flash.clone();
+                                        let vt_toggle = vt_step2.clone();
+                                        let vt_back = vt_step2.clone();
                                         let unlocked = move || {
                                             matches!(
                                                 usb_state.get(),
@@ -1220,23 +1396,132 @@ pub(crate) fn wizard(
                                         view()
                                             .gap_3()
                                             .child(
-                                                text(move || i18n::tr(locale, "flasher.unlock_title"))
-                                                    .text_size(px(12.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(INK)),
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(
+                                                        text(move || i18n::tr(locale, "flasher.unlock_title"))
+                                                            .flex_1()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(INK)),
+                                                    )
+                                                    .child(
+                                                        view()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                button()
+                                                                    .on_press(move || {
+                                                                        play_unlock_voice(
+                                                                            current_voice_stage.get(),
+                                                                            locale.get(),
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .px_2()
+                                                                            .py_1()
+                                                                            .rounded_full()
+                                                                            .bg(rgb(0xf2faf7))
+                                                                            .border_1()
+                                                                            .border_color(rgb(0xb8ddd4))
+                                                                            .child(
+                                                                                text(move || {
+                                                                                    format!(
+                                                                                        "🔊 {}",
+                                                                                        i18n::tr(locale, "flasher.voice_replay")
+                                                                                    )
+                                                                                })
+                                                                                .text_size(px(11.0))
+                                                                                .font_weight(FontWeight::MEDIUM)
+                                                                                .text_color(rgb(MINT)),
+                                                                            ),
+                                                                    ),
+                                                            )
+                                                            .child({
+                                                                let vt_toggle = vt_toggle.clone();
+                                                                button()
+                                                                    .on_press(move || {
+                                                                        let next = !voice_enabled.get();
+                                                                        voice_enabled.set(next);
+                                                                        let _ = Storage::set_item(
+                                                                            STORAGE_UNLOCK_VOICE_ENABLED,
+                                                                            if next { "1" } else { "0" },
+                                                                        );
+                                                                        if next {
+                                                                            let st = current_voice_stage.get();
+                                                                            let loc = locale.get();
+                                                                            vt_toggle.lock().unwrap().mark_spoken(st, loc);
+                                                                            play_unlock_voice(st, loc);
+                                                                        } else {
+                                                                            wave_adapter::audio::stop_voice();
+                                                                        }
+                                                                    })
+                                                                    .child(
+                                                                        view()
+                                                                            .px_2()
+                                                                            .py_1()
+                                                                            .rounded_full()
+                                                                            .bg(move || {
+                                                                                rgb(if voice_enabled.get() {
+                                                                                    0xedf7f4
+                                                                                } else {
+                                                                                    0xf2f5f4
+                                                                                })
+                                                                            })
+                                                                            .border_1()
+                                                                            .border_color(move || {
+                                                                                rgb(if voice_enabled.get() {
+                                                                                    0xb8ddd4
+                                                                                } else {
+                                                                                    0xdde8e4
+                                                                                })
+                                                                            })
+                                                                            .child(
+                                                                                text(move || {
+                                                                                    if voice_enabled.get() {
+                                                                                        format!(
+                                                                                            "🔊 {}",
+                                                                                            i18n::tr(locale, "flasher.voice_on")
+                                                                                        )
+                                                                                    } else {
+                                                                                        format!(
+                                                                                            "🔇 {}",
+                                                                                            i18n::tr(locale, "flasher.voice_muted")
+                                                                                        )
+                                                                                    }
+                                                                                })
+                                                                                .text_size(px(11.0))
+                                                                                .font_weight(FontWeight::MEDIUM)
+                                                                                .text_color(move || {
+                                                                                    rgb(if voice_enabled.get() {
+                                                                                        MINT
+                                                                                    } else {
+                                                                                        MUTED
+                                                                                    })
+                                                                                }),
+                                                                            ),
+                                                                    )
+                                                            }),
+                                                    ),
                                             )
                                             .child(dynamic(move || {
-                                                let st = usb_state.get();
-                                                let is_unlocked = matches!(
-                                                    st,
-                                                    UsbDeviceState::NxpSdp | UsbDeviceState::NxpFlashloader
+                                                let stage = current_voice_stage.get();
+                                                let step1_active =
+                                                    matches!(stage, UnlockVoiceStage::Step1Plug);
+                                                let step1_done = matches!(
+                                                    stage,
+                                                    UnlockVoiceStage::Step2Combo
+                                                        | UnlockVoiceStage::Unlocked
                                                 );
-                                                let is_oem = matches!(
-                                                    st,
-                                                    UsbDeviceState::OemController { .. }
-                                                );
-                                                let is_disc =
-                                                    matches!(st, UsbDeviceState::Disconnected);
+                                                let step2_active =
+                                                    matches!(stage, UnlockVoiceStage::Step2Combo);
+                                                let step2_done =
+                                                    matches!(stage, UnlockVoiceStage::Unlocked);
                                                 view()
                                                     .flex_row()
                                                     .gap_3()
@@ -1246,8 +1531,8 @@ pub(crate) fn wizard(
                                                         "flasher.unlock_video1_desc",
                                                         VIDEO_STEP1_FILE,
                                                         &["Options (•••)", "USB"],
-                                                        is_disc,
-                                                        is_oem || is_unlocked,
+                                                        step1_active,
+                                                        step1_done,
                                                     ))
                                                     .child(unlock_video_card(
                                                         locale,
@@ -1255,8 +1540,8 @@ pub(crate) fn wizard(
                                                         "flasher.unlock_video2_desc",
                                                         VIDEO_STEP2_FILE,
                                                         &["Options", "Assistant", "Y", "A"],
-                                                        is_oem,
-                                                        is_unlocked,
+                                                        step2_active,
+                                                        step2_done,
                                                     ))
                                             }))
                                             .child(
@@ -1298,7 +1583,11 @@ pub(crate) fn wizard(
                                                     .justify_between()
                                                     .child(
                                                         button()
-                                                            .on_press(move || step.set(1))
+                                                            .on_press(move || {
+                                                                wave_adapter::audio::stop_voice();
+                                                                vt_back.lock().unwrap().reset();
+                                                                step.set(1);
+                                                            })
                                                             .child(
                                                                 control().child(
                                                                     text(move || i18n::tr(locale, "flasher.prev_step"))
@@ -1604,5 +1893,85 @@ mod tests {
         let ble_url = find_bundled_video_url("ble-pair.mp4").expect("ble-pair.mp4 must resolve");
         assert!(ble_url.starts_with("file://"));
         assert!(ble_url.ends_with("ble-pair.mp4"));
+    }
+
+    #[test]
+    fn bundled_unlock_voice_clips_decompress_and_parse() {
+        let stages = [
+            UnlockVoiceStage::Step1Plug,
+            UnlockVoiceStage::Step2Combo,
+            UnlockVoiceStage::Unlocked,
+        ];
+        let locales = [Locale::ZhHans, Locale::En];
+        for locale in locales {
+            for stage in stages {
+                let wav = decompress_voice_wav(stage, locale)
+                    .expect("voice clip gzip must decompress");
+                let (rate, samples) = wave_adapter::audio::parse_mono_pcm16_wav(&wav)
+                    .expect("decompressed voice clip must be valid PCM16 WAV");
+                assert_eq!(rate, 16_000, "{locale:?} {stage:?} rate mismatch");
+                assert!(
+                    samples.len() >= 16_000,
+                    "{locale:?} {stage:?} clip unexpectedly short: {} samples",
+                    samples.len()
+                );
+                let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+                assert!(
+                    rms > 0.005,
+                    "{locale:?} {stage:?} clip appears silent (rms={rms})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unlock_voice_tracker_handles_full_usb_lifecycle() {
+        let oem = UsbDeviceState::OemController {
+            serial_number: None,
+            product: None,
+        };
+        let disc = UsbDeviceState::Disconnected;
+        let sdp = UsbDeviceState::NxpSdp;
+
+        let mut tracker = UnlockVoiceTracker::default();
+
+        // Entering Step 2 while already plugged in -> play Step 1 (do not mark complete yet).
+        assert_eq!(
+            tracker.sync(true, &oem, Locale::ZhHans, true),
+            UnlockVoiceAction::Play(UnlockVoiceStage::Step1Plug, Locale::ZhHans)
+        );
+        assert_eq!(tracker.sync(true, &oem, Locale::ZhHans, true), UnlockVoiceAction::None);
+
+        // Unplugging -> stay on Step 1 silently (do not replay Voice 1).
+        assert_eq!(tracker.sync(true, &disc, Locale::ZhHans, true), UnlockVoiceAction::None);
+        assert_eq!(tracker.current_stage(), UnlockVoiceStage::Step1Plug);
+
+        // Replugging after unplug -> immediately switch to Step 2 and play Voice 2.
+        assert_eq!(
+            tracker.sync(true, &oem, Locale::ZhHans, true),
+            UnlockVoiceAction::Play(UnlockVoiceStage::Step2Combo, Locale::ZhHans)
+        );
+        assert_eq!(tracker.sync(true, &oem, Locale::ZhHans, true), UnlockVoiceAction::None);
+
+        // Switching language while active -> replay current stage in new language.
+        assert_eq!(
+            tracker.sync(true, &oem, Locale::En, true),
+            UnlockVoiceAction::Play(UnlockVoiceStage::Step2Combo, Locale::En)
+        );
+
+        // Muted -> suppress playback when entering Unlocked.
+        assert_eq!(tracker.sync(true, &sdp, Locale::En, false), UnlockVoiceAction::None);
+        assert_eq!(tracker.current_stage(), UnlockVoiceStage::Unlocked);
+        assert_eq!(tracker.sync(true, &sdp, Locale::En, true), UnlockVoiceAction::None);
+
+        // Leaving Step 2 -> Stop and reset.
+        assert_eq!(tracker.sync(false, &sdp, Locale::En, true), UnlockVoiceAction::Stop);
+        assert_eq!(tracker.sync(false, &sdp, Locale::En, true), UnlockVoiceAction::None);
+
+        // Re-entering Step 2 already unlocked -> play Unlocked immediately.
+        assert_eq!(
+            tracker.sync(true, &sdp, Locale::En, true),
+            UnlockVoiceAction::Play(UnlockVoiceStage::Unlocked, Locale::En)
+        );
     }
 }

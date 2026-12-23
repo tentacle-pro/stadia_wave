@@ -466,3 +466,313 @@ pub fn play_ready_chime() {
     }
     std::thread::sleep(Duration::from_millis(480));
 }
+
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+static VOICE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Parse a standard RIFF/WAVE 16-bit PCM (mono or stereo) buffer into `(sample_rate, mono_f32)`.
+/// Stereo samples are downmixed to mono; extra metadata chunks (with odd-byte padding) are skipped.
+pub fn parse_mono_pcm16_wav(wav: &[u8]) -> Result<(u32, Vec<f32>)> {
+    if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        bail!("invalid WAV header");
+    }
+
+    let mut offset = 12usize;
+    let mut sample_rate = 0u32;
+    let mut channels = 0u16;
+    let mut bits_per_sample = 0u16;
+    let mut audio_format = 0u16;
+    let mut has_fmt = false;
+    let mut data_slice: Option<&[u8]> = None;
+
+    while offset + 8 <= wav.len() {
+        let id = &wav[offset..offset + 4];
+        let size = u32::from_le_bytes(wav[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        let body_start = offset + 8;
+        let body_end = body_start.saturating_add(size).min(wav.len());
+        let body = &wav[body_start..body_end];
+
+        if id == b"fmt " {
+            if body.len() < 16 {
+                bail!("WAV fmt chunk too short");
+            }
+            audio_format = u16::from_le_bytes(body[0..2].try_into().unwrap());
+            channels = u16::from_le_bytes(body[2..4].try_into().unwrap());
+            sample_rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
+            bits_per_sample = u16::from_le_bytes(body[14..16].try_into().unwrap());
+            has_fmt = true;
+        } else if id == b"data" {
+            data_slice = Some(body);
+        }
+
+        let padded = size.saturating_add(size & 1);
+        match body_start.checked_add(padded) {
+            Some(next) if next > offset => offset = next,
+            _ => break,
+        }
+    }
+
+    if !has_fmt {
+        bail!("WAV missing fmt chunk");
+    }
+    if audio_format != 1 {
+        bail!("unsupported WAV audio format: {audio_format} (expected PCM=1)");
+    }
+    if channels != 1 && channels != 2 {
+        bail!("unsupported WAV channel count: {channels}");
+    }
+    if sample_rate == 0 {
+        bail!("WAV sample rate is zero");
+    }
+    if bits_per_sample != 16 {
+        bail!("unsupported WAV bit depth: {bits_per_sample} (expected 16)");
+    }
+    let data = data_slice.context("WAV missing data chunk")?;
+    if data.is_empty() {
+        bail!("WAV data chunk is empty");
+    }
+
+    let ch = channels as usize;
+    let bytes_per_frame = ch * 2;
+    let frame_count = data.len() / bytes_per_frame;
+    if frame_count == 0 {
+        bail!("WAV contains zero complete PCM frames");
+    }
+
+    let mut samples = Vec::with_capacity(frame_count);
+    for frame in 0..frame_count {
+        let base = frame * bytes_per_frame;
+        if ch == 1 {
+            let s = i16::from_le_bytes([data[base], data[base + 1]]);
+            samples.push(s as f32 / 32768.0);
+        } else {
+            let l = i16::from_le_bytes([data[base], data[base + 1]]) as f32 / 32768.0;
+            let r = i16::from_le_bytes([data[base + 2], data[base + 3]]) as f32 / 32768.0;
+            samples.push((l + r) * 0.5);
+        }
+    }
+
+    Ok((sample_rate, samples))
+}
+
+fn resample_linear_mono(samples: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
+    if samples.is_empty() || src_rate == dst_rate || src_rate == 0 || dst_rate == 0 {
+        return samples.to_vec();
+    }
+    let out_len = ((samples.len() as f64) * (dst_rate as f64) / (src_rate as f64))
+        .round()
+        .max(1.0) as usize;
+    let last = samples.len() - 1;
+    let step = src_rate as f64 / dst_rate as f64;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * step;
+        let idx = (pos.floor() as usize).min(last);
+        let next = (idx + 1).min(last);
+        let frac = (pos - idx as f64) as f32;
+        out.push(samples[idx] + (samples[next] - samples[idx]) * frac);
+    }
+    out
+}
+
+/// Immediately silence and stop any active voiceover playback started by [`play_voice_wav`].
+pub fn stop_voice() {
+    VOICE_GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Play a 16-bit PCM WAV voiceover on the OS default output device on a background thread.
+/// Automatically interrupts any previously playing voiceover. Gracefully no-ops if unavailable.
+pub fn play_voice_wav(wav_bytes: Vec<u8>) {
+    use std::time::Duration;
+
+    let my_gen = VOICE_GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    std::thread::spawn(move || {
+        if VOICE_GENERATION.load(Ordering::Relaxed) != my_gen {
+            return;
+        }
+        let (src_rate, mono) = match parse_mono_pcm16_wav(&wav_bytes) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                log::debug!("play_voice_wav: failed to parse WAV: {err}");
+                return;
+            }
+        };
+
+        let host = cpal::default_host();
+        let Some(device) = host.default_output_device() else {
+            log::debug!("play_voice_wav: no default output device");
+            return;
+        };
+        let config = match device.default_output_config() {
+            Ok(c) => c,
+            Err(err) => {
+                log::debug!("play_voice_wav: default_output_config failed: {err}");
+                return;
+            }
+        };
+
+        if VOICE_GENERATION.load(Ordering::Relaxed) != my_gen {
+            return;
+        }
+
+        let dst_rate = config.sample_rate().0;
+        let channels = config.channels() as usize;
+        let mut pcm = resample_linear_mono(&mono, src_rate, dst_rate);
+        let gain = 0.88f32;
+        for s in &mut pcm {
+            *s = (*s * gain).clamp(-1.0, 1.0);
+        }
+        let total_frames = pcm.len();
+        let tail_frames = (dst_rate as usize) / 8;
+
+        let pcm = Arc::new(pcm);
+        let cursor = Arc::new(AtomicUsize::new(0));
+        let stream_cfg = config.clone().into();
+        let err_fn = |err| log::debug!("play_voice_wav stream error: {err}");
+
+        let stream = match config.sample_format() {
+            SampleFormat::F32 => {
+                let pcm = Arc::clone(&pcm);
+                let cursor = Arc::clone(&cursor);
+                device.build_output_stream(
+                    &stream_cfg,
+                    move |data: &mut [f32], _| {
+                        let cancelled = VOICE_GENERATION.load(Ordering::Relaxed) != my_gen;
+                        for frame in data.chunks_mut(channels) {
+                            let s = if cancelled {
+                                0.0
+                            } else {
+                                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                                pcm.get(idx).copied().unwrap_or(0.0)
+                            };
+                            frame.fill(s);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::I16 => {
+                let pcm = Arc::clone(&pcm);
+                let cursor = Arc::clone(&cursor);
+                device.build_output_stream(
+                    &stream_cfg,
+                    move |data: &mut [i16], _| {
+                        let cancelled = VOICE_GENERATION.load(Ordering::Relaxed) != my_gen;
+                        for frame in data.chunks_mut(channels) {
+                            let s = if cancelled {
+                                0i16
+                            } else {
+                                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                                float_to_i16(pcm.get(idx).copied().unwrap_or(0.0))
+                            };
+                            frame.fill(s);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::U16 => {
+                let pcm = Arc::clone(&pcm);
+                let cursor = Arc::clone(&cursor);
+                device.build_output_stream(
+                    &stream_cfg,
+                    move |data: &mut [u16], _| {
+                        let cancelled = VOICE_GENERATION.load(Ordering::Relaxed) != my_gen;
+                        for frame in data.chunks_mut(channels) {
+                            let u = if cancelled {
+                                32768u16
+                            } else {
+                                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                                let s = pcm.get(idx).copied().unwrap_or(0.0);
+                                ((s.clamp(-1.0, 1.0) * 0.5 + 0.5) * 65535.0) as u16
+                            };
+                            frame.fill(u);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            other => {
+                log::debug!("play_voice_wav: unsupported sample format {other:?}");
+                return;
+            }
+        };
+
+        let Ok(stream) = stream else {
+            log::debug!("play_voice_wav: failed to build output stream");
+            return;
+        };
+        if let Err(err) = stream.play() {
+            log::debug!("play_voice_wav: failed to play stream: {err}");
+            return;
+        }
+
+        while VOICE_GENERATION.load(Ordering::Relaxed) == my_gen {
+            if cursor.load(Ordering::Relaxed) >= total_frames + tail_frames {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_mono_pcm16_wav_skips_odd_padded_junk_chunk() {
+        let mut wav = Vec::new();
+        let samples: [i16; 4] = [0, 16384, -16384, 32767];
+        let data_bytes = (samples.len() * 2) as u32;
+        let junk_payload = b"abc"; // odd length (3 bytes) requires 1 padding byte
+        let riff_size = 4 + (8 + 16) + (8 + 4) + (8 + data_bytes);
+
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&riff_size.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&16_000u32.to_le_bytes());
+        wav.extend_from_slice(&(16_000u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+
+        wav.extend_from_slice(b"JUNK");
+        wav.extend_from_slice(&(junk_payload.len() as u32).to_le_bytes());
+        wav.extend_from_slice(junk_payload);
+        wav.push(0); // pad byte
+
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for s in samples {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let (rate, out) = parse_mono_pcm16_wav(&wav).expect("WAV must parse");
+        assert_eq!(rate, 16_000);
+        assert_eq!(out.len(), 4);
+        assert!((out[0] - 0.0).abs() < 1e-4);
+        assert!((out[1] - 0.5).abs() < 1e-4);
+        assert!((out[2] + 0.5).abs() < 1e-4);
+        assert!(out[3] > 0.99);
+    }
+
+    #[test]
+    fn resample_linear_mono_scales_16k_to_48k_and_preserves_bounds() {
+        let src = vec![0.0f32, 0.5, 1.0, -1.0];
+        let dst = resample_linear_mono(&src, 16_000, 48_000);
+        assert_eq!(dst.len(), 12);
+        assert!((dst[0] - 0.0).abs() < 1e-5);
+        assert!((dst[3] - 0.5).abs() < 1e-5);
+        assert!((dst[6] - 1.0).abs() < 1e-5);
+        assert!((dst[11] + 1.0).abs() < 1e-5);
+    }
+}
