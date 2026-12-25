@@ -8,7 +8,7 @@ Usage:
   ./scripts/release.sh [--dry-run] firmware v<X.Y.Z> [changelog | -F notes.md]
 
 Options:
-  --dry-run   Bump version files and build/package locally without git commit, tag, push, or GitHub Release.
+  --dry-run   Bump version files and build/package locally. Skip Apple notarization, git commit, tag, push, and GitHub Release.
   --macos-only  Skip Parallels Windows packaging when building the app on macOS.
 
 Examples:
@@ -243,18 +243,20 @@ PY
       codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
       NOTARY_ARGS=()
-      if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
-        NOTARY_ARGS=(--keychain-profile "$APPLE_NOTARY_PROFILE")
-      elif [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
-        NOTARY_ARGS=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
-      elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
-        NOTARY_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+      if [ "$DRY_RUN" -eq 0 ]; then
+        if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
+          NOTARY_ARGS=(--keychain-profile "$APPLE_NOTARY_PROFILE")
+        elif [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+          NOTARY_ARGS=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+        elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+          NOTARY_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+        fi
       fi
 
       notarize_and_check() {
         local target_path="$1"
         local out_json
-        out_json="$(mktemp /tmp/notary-XXXXXX.json)"
+        out_json="$(mktemp "${TMPDIR:-/tmp}/stadiawave-notary.XXXXXXXX")"
         xcrun notarytool submit "$target_path" "${NOTARY_ARGS[@]}" --wait --output-format json > "$out_json"
         local status sub_id
         status=$(plutil -extract status raw -o - "$out_json" 2>/dev/null || echo "Unknown")
@@ -277,6 +279,8 @@ PY
         rm -f "$APP_ZIP"
         xcrun stapler staple "$APP_BUNDLE"
         xcrun stapler validate "$APP_BUNDLE"
+      elif [ "$DRY_RUN" -eq 1 ]; then
+        echo "[dry-run] Skipping Apple notarization for the app and DMG."
       else
         echo "Note: notarization env vars not set; skipping notarization."
       fi

@@ -149,6 +149,8 @@ ARM Windows 可以通过 x64 版 NSH 和 Rust 工具链生成 x64 安装包。�
 
 macOS 的 `scripts/release.sh app` 通过 `prlctl` 调用 Parallels 内的 Windows 原生构建，以同一次发布的 macOS 和 Windows 归档生成签名更新清单。Windows 内仍可单独运行 `scripts/package-windows.cmd`。
 
+`scripts/release.sh --dry-run` 用于本地测试。配置了签名证书时仍生成签名的 macOS 应用和 DMG，Apple 公证只在正式发布时按配置执行。
+
 手柄官方固件、NXP 刷写组件和适配器固件在 Companion 内共用 GitHub 下载回退。原站失败后依次尝试 `gh-proxy.com` 和 `ghfast.top`。适配器升级沿用清单的分片大小与 SHA-256 校验，发布 API 提供清单摘要时也校验清单本身。
 
 `ghfast.top` 已验证可提供 Raw 固件和 Release 附件，但对 GitHub 的版本列表 API 返回 403。首次查询适配器版本需要 GitHub 或 `gh-proxy.com` 的版本列表响应。

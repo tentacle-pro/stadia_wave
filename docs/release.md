@@ -85,7 +85,7 @@ WAVE_FIRMWARE_VERSION=0.1.2 idf.py build
    - 运行 `./scripts/package-windows-parallels.sh --check` 检查共享目录、登录会话和工具链。脚本会尝试启动未运行的虚拟机。若 Windows 停在登录界面，登录后再试。
 3. **macOS 签名与公证环境变量**：
    - 正式发布需要 Developer ID Application 证书。可设置 `APPLE_SIGNING_IDENTITY`，或让脚本从钥匙串查找。
-   - 公证凭据按以下任一方式配置（未设置时跳过公证）：
+   - 正式发布可按以下任一方式配置公证凭据。`--dry-run` 始终跳过 `.app` 和 DMG 的公证与 stapling。
 
 ```sh
 # 可选：显式指定证书名
@@ -121,7 +121,7 @@ export STADIA_WINDOWS_NSH_BIN='C:\Tools\nsh-x64\bin'
 
 从干净的 Git 工作区运行，确保 `gh` 已登录且 `app-v0.2.4` 尚未创建。脚本先检查 Windows 环境，然后统一更新版本，构建 macOS `.app`、`.dmg` 和更新包，再通过 `prlctl` 原生生成同版本的 Windows 更新 ZIP 与 NSIS 安装包。它用本次运行的两个归档签署 `latest.json`，之后提交版本、创建并推送 Tag，再上传 GitHub Release。Windows 打包失败会中止发布。
 
-加 `--dry-run` 可试跑相同的双平台打包流程。试跑会写入本地版本文件和构建产物，跳过 Git 提交、Tag、推送和 GitHub Release。正式发布前须恢复试跑改动的版本文件，或在独立的共享检出中试跑。若只想从 Mac 构建当前版本的 Windows 安装包，可单独运行 `./scripts/package-windows-parallels.sh`，产物目录会打印到标准输出。
+加 `--dry-run` 可在本地试跑双平台打包。试跑会写入本地版本文件和构建产物，执行已配置的本地签名，并跳过 Apple 公证、Git 提交、Tag、推送和 GitHub Release。正式发布前须恢复试跑改动的版本文件，或在独立的共享检出中试跑。若只想从 Mac 构建当前版本的 Windows 安装包，可单独运行 `./scripts/package-windows-parallels.sh`，产物目录会打印到标准输出。
 
 ---
 
