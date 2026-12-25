@@ -102,7 +102,7 @@
 
 ## 6. 本地端到端联调（`attest-server` + Companion dev app）
 
-Companion 默认请求 **`https://api.builderclub.io`**（可通过 `SWAV_ATTEST_API_URL` 覆盖）；在「概览」页 `Stadia Wave Adapter` 标题旁，**仅在后端明确返回正版验签通过时**显示 `MINT` 配色认证小图标，超时、断网、非 200 或非正版（用户自烧录 / 未熔丝）一律静默隐藏。
+Companion 默认请求 **`https://api.builderclub.io`**（可通过 `SWAV_ATTEST_API_URL` 覆盖）；在「概览」页 `Stadia Wave Adapter` 标题旁，已连接适配器时显示奖章 SVG 徽章：**金色**表示后端明确验签通过（官方正版），**银色**表示未通过验签（检测中、超时、断网、非 200 或用户自烧录/未熔丝）。
 
 1. **启动本地防伪发证后端**：
    ```bash
@@ -123,3 +123,39 @@ Companion 默认请求 **`https://api.builderclub.io`**（可通过 `SWAV_ATTEST
    SWAV_ATTEST_API_URL=http://127.0.0.1:8787 \
      "target/debug/Wave Companion.app/Contents/MacOS/wave-companion"
    ```
+
+---
+
+## 7. 上线部署到 `https://api.builderclub.io`（Cloudflare Workers + D1 + R2）
+
+生产防伪发证与多业务网关独立托管在私有仓库 **`tentacle-pro/builderclub-api`**（本地路径 `~/workspace/builderclub-api`，TypeScript + Hono + D1 + R2），与本仓库 `crates/entitlement` / `provision_efuse.py` 共享逐字节一致的 KDF 黄金测试向量，且使用 D1 `challenges` 表原子防重放（适配 Workers 多 isolate）。
+
+```bash
+cd ~/workspace/builderclub-api
+
+# 1. 登录 Cloudflare 并创建 D1 数据库，将输出的 database_id 填入 wrangler.toml
+wrangler d1 create builderclub-api-db
+
+# 2. 创建社区游戏静态包 R2 Bucket（如暂不启用游戏上传可跳过）
+wrangler r2 bucket create builderclub-games
+
+# 3. 执行远程 D1 迁移（0001_init.sql + 0002_games.sql）
+pnpm run d1:migrate:remote
+
+# 4. 注入生产 Secrets（严禁写入 wrangler.toml 或提交 Git）
+wrangler secret put SWAV_K_MASTER
+wrangler secret put SWAV_ISSUER_SECRET
+wrangler secret put SWAV_ADMIN_TOKEN
+# 可选：四把密钥隔离校验与 001 号样机兜底白名单
+wrangler secret put SWAV_FORBIDDEN_ROOT_PUB
+wrangler secret put SWAV_FORBIDDEN_UPDATE_PUB
+wrangler secret put SWAV_LEGACY_PROTO_001_KEY_HEX
+
+# 5. 取消 wrangler.toml 中 routes 注释（api. / play. / preview. builderclub.io）并部署
+pnpm run deploy
+
+# 6. 验证线上健康检查（返回 {"status":"ok","service":"builderclub-api",...}）
+curl -sS https://api.builderclub.io/healthz
+```
+
+> **安全建议**：在 Cloudflare Dashboard → Zero Trust Access 中为 `api.builderclub.io/admin/*` 配置免费的邮箱 OTP 策略，与 `SWAV_ADMIN_TOKEN` 形成双层防护。部署完成后，Companion **无需修改代码**即可直连 `https://api.builderclub.io` 点亮金色正版奖章。
