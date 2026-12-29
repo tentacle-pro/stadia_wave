@@ -34,6 +34,20 @@
 
 - **更新检查**：Companion 应用与适配器固件的自动、手动检查分别共用同一进行中状态，避免并发请求覆盖结果。手动检查线程启动失败时会释放检查状态并记录可重试的错误。
 
+- **2026-12-28**：
+  - 落地 Workstream C 阶段 1（`Presenter Pro v1.1` 商业插件宿主底座 + 私有仓库，详见 [presenter-pro-spec.md](../commercial/presenter-pro-spec.md)）：
+    - 在 `apps/companion` 接入 `nsh-package 0.9.0` `TrustStore`（内置 `builderclub-root.pub` 防篡改/防回滚）与双轨 Entitlement Gate（`commercial_plugins.rs`：正版适配器永久全免 + 离线 SWR Token 缓存；社区版走完整门控并以 `community_promo` 限免运行，预留 `SWAV_STRIPE_ENABLED` 开关无发版切售）；
+    - 升级为「基础遥控常驻 + 增强/覆盖叠加层」模型：切换 `基础遥控 ↔ 演讲和路演` 自动释放 `key-lease` + 手柄短震确认 + 托盘菜单 1 秒快捷单选切换；`Presenter Pro` 仅拦截 `L1`（彻底屏蔽 `AppSwitcher`）、`L1 + B/A/X/Y`、`Capture`（短按当前页播放 / 长按从头播放+计时；Keynote 从头播放先发 `⌥+⌘+P`，1 秒后后台补发 `Home`）与 `Menu`（短按计时启停 / 长按重置，保留 `Options` 给基础遥控），其余按键无缝透传「基础遥控」；
+    - `L1 + A / X / Y` 检测到前台是 Keynote 或 PowerPoint 时先发 `Esc` 退出全屏（延时 150ms 异步切换），规避全屏讲稿挡住 VLC / 网页 / 应用；移除 `L1 + B` 自动暂停逻辑（不发 `Space` 或播放器 AppleScript），避免播完停在最后一帧的视频被误重播；
+    - 新增 macOS 原生全局透明点击穿透发光红点激光笔与高亮划框悬浮层（`laser_overlay.rs`：`NSPanel` 非激活窗口 + `CGShieldingWindowLevel() + 1/+2` 穿透 Keynote 全屏屏蔽层 + 后台光标隐藏 `SetsCursorInBackground` + 仅首次显示调用 `orderFrontRegardless()` 消除掉帧），按住 `L1` + 左摇杆瞄准红点（禁用 `L2` 加速），再按住 `L2` + 左摇杆拉出高亮圆角红框，松开即消失；
+    - 打通商业 `.nshpkg` 云端鉴权分发链路：`services/attest-server` 新增 `GET /api/v1/plugins/catalog` 与 `GET /api/v1/plugins/{slug}/download`（按 `official_hardware / paid_license / community_promo / locked` 严格门控，无权益 HTTP 403 不泄露包体），`commercial_plugins.rs` 接入启动与验签后后台静默同步、SHA-256 + `TrustStore` 验签防回滚与原子安装；
+    - 改造 `mapping_page.rs` 移除顶部实时按键测试区（改为标题栏共用「按键图解」按钮），将 `pages::controller_quick_guide` 升级为包含背部 `L2/R2` 扳机、`L1/R1`、十字键、`ABXY`、左右摇杆 `L3/R3` 与中间 5 键的纯静态全按键标注图；并将 `Tabs` 与 `Presenter Pro` 面板从整块 `model` 拆分为 `active_profile` / `official_entitlement` 细粒度信号，彻底解决手柄 `X` 键点击切换页签因重绘丢事件的问题；
+    - 私有仓库 `/Users/dio/workspace/stadiawave-plugins-pro` 同步发布签名 `presenter-pro-7.nshpkg` 与 `nsh test` 自动化测试。
+  - 打磨 `Presenter Pro v1.3.1`（build 8）：
+    - 将高亮拉框快捷键由 `L1 + L2 + 左摇杆` 调整为 `L1 + 左摇杆 + X`，区分短按 `L1 + X`（`< 220ms` 无摇杆位移 = 打开演示网页）与推摇杆/长按（拉红框，松开 `X` 清除红框并保持激光红点不灭，全程屏蔽基础遥控左键透传）；并移除计时器卡片的独立「激光笔」按钮；
+    - 修复浏览器作为主讲稿（如 Google Slides）时切出未退全屏与回切误开 Chrome Profile B 的问题：将 `PresentationApp::Browser` 加入切出前自动 `Esc` 白名单（250ms 延迟）；`browser_tab_match_key` 归一化 Google Slides/Docs/Sheets/Forms（按 `/d/<ID>`）与 Figma URL，macOS 标签页复用加入 `is not running` 守卫与 `System Events` `AXRaise` 精确置顶原窗口，并将 `L1 + B` 浏览器切换移至后台线程避免阻塞输入环。
+  - **2026-12-29**：商业插件分发链路正式上线 `https://api.builderclub.io`：在 `~/workspace/builderclub-api` 新增私有 R2 桶 `builderclub-plugins`、`GET /api/v1/plugins/catalog` 与 `GET /api/v1/plugins/:slug/download`（兼容 `roadshow-pro`，默认直出权益更新为 `obs-deck-pro,presenter-pro`），新增 `stadiawave-plugins-pro/scripts/publish_to_r2.sh` 并发布签名 `presenter-pro-8.nshpkg`（v1.3.1 build 8），线上拉取、SHA-256 与根公钥 `nsh verify` 全链路验收通过。
+
 - **2026-12-08**：
   - 概览页遥控模式「麦克风」行改造为系统输入设备下拉选择框（`nsh_base::select()`），默认仍为 `Stadia Wave Mic`，支持实时枚举并选择系统内其他外接麦克风（如 DJI Mic Mini 等）持久化托管给 `VoxtMini`（`voxtmini-ctl --device`）以及本地 `cpal` 流式/上传录音使用，插拔外设自动热刷新列表。
   - 落地「随口录 → Obsidian 今日日记」语音闭环：

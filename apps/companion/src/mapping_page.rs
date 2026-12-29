@@ -1,14 +1,15 @@
 use crate::{
+    commercial_plugins::{ActiveProfile, EntitlementContext},
     diag_log,
     i18n::{self, Locale},
     llm,
     mapping::{self, Action, Config, Shortcut},
-    network::ViewState,
+    network::{Command, ViewState},
     orchestrator::{self, ChatMessage, ChatRole},
-    pages,
+    pages, presenter_ui,
 };
 use base64::Engine;
-use nsh_base::{button, switch};
+use nsh_base::{button, dialog, switch};
 use nsh_core::{
     element::{ImageSrc, Painter, canvas, image, input},
     keyboard::{KeyCapture, KeyEvent},
@@ -40,97 +41,13 @@ const HOTSPOTS: &[(&str, f32, f32)] = &[
     ("capture", 263.0, 131.0),
 ];
 
-const ALL_HOTSPOTS: &[(&str, f32, f32)] = &[
-    ("l2", 74.0, 22.0),
-    ("l1", 126.0, 44.0),
-    ("r1", 344.0, 44.0),
-    ("r2", 396.0, 22.0),
-    ("dpad_up", 131.0, 114.0),
-    ("dpad_down", 131.0, 152.0),
-    ("dpad_left", 111.0, 133.0),
-    ("dpad_right", 151.0, 133.0),
-    ("a", 339.0, 156.0),
-    ("b", 363.0, 132.0),
-    ("x", 314.0, 132.0),
-    ("y", 339.0, 108.0),
-    ("left_stick", 178.0, 181.0),
-    ("right_stick", 292.0, 181.0),
-    ("options", 191.0, 108.0),
-    ("menu", 277.0, 108.0),
-    ("assistant", 207.0, 134.0),
-    ("capture", 261.0, 134.0),
-    ("stadia", 235.0, 181.0),
-];
-
-fn controller_uri() -> String {
-    format!(
-        "data:image/webp;base64,{}",
-        base64::engine::general_purpose::STANDARD
-            .encode(include_bytes!("../assets/controller.webp"))
-    )
-}
-
-fn button_guide(locale: Locale, id: &str) -> (&'static str, &'static str, &'static str) {
-    let (name_k, layer_k, desc_k) = match id {
-        "stadia" => (
-            "plugins.key.stadia_name",
-            "plugins.key.stadia_layer",
-            "plugins.key.stadia_desc",
-        ),
-        "assistant" => (
-            "plugins.key.assistant_name",
-            "plugins.key.assistant_layer",
-            "plugins.key.assistant_desc",
-        ),
-        "options" => ("plugins.key.options_name", "", "plugins.key.options_desc"),
-        "menu" => ("plugins.key.menu_name", "", "plugins.key.menu_desc"),
-        "capture" => ("plugins.key.capture_name", "", "plugins.key.capture_desc"),
-        "l1" => ("plugins.key.l1_name", "", "plugins.key.l1_desc"),
-        "r1" => ("plugins.key.r1_name", "", "plugins.key.r1_desc"),
-        "l2" => ("plugins.key.l2_name", "", "plugins.key.l2_desc"),
-        "r2" => ("plugins.key.r2_name", "", "plugins.key.r2_desc"),
-        "dpad_up" => ("plugins.key.dpad_up_name", "", "plugins.key.dpad_up_desc"),
-        "dpad_down" => (
-            "plugins.key.dpad_down_name",
-            "",
-            "plugins.key.dpad_down_desc",
-        ),
-        "dpad_left" => (
-            "plugins.key.dpad_left_name",
-            "",
-            "plugins.key.dpad_left_desc",
-        ),
-        "dpad_right" => (
-            "plugins.key.dpad_right_name",
-            "",
-            "plugins.key.dpad_right_desc",
-        ),
-        "a" => ("plugins.key.a_name", "", "plugins.key.a_desc"),
-        "b" => ("plugins.key.b_name", "", "plugins.key.b_desc"),
-        "x" => ("plugins.key.x_name", "", "plugins.key.x_desc"),
-        "y" => ("plugins.key.y_name", "", "plugins.key.y_desc"),
-        "left_stick" => ("plugins.key.lstick_name", "", "plugins.key.lstick_desc"),
-        "right_stick" => ("plugins.key.rstick_name", "", "plugins.key.rstick_desc"),
-        _ => ("plugins.key.default_name", "", "plugins.key.default_desc"),
-    };
-    let layer = if layer_k.is_empty() {
-        "Layer 1/2"
-    } else {
-        i18n::t_for(locale, layer_k)
-    };
-    (
-        i18n::t_for(locale, name_k),
-        layer,
-        i18n::t_for(locale, desc_k),
-    )
-}
-
 fn mini_switch(
     label: impl Fn() -> String + 'static,
     checked: impl Fn() -> bool + 'static,
     on_change: impl Fn(&bool) + 'static,
 ) -> impl IntoElement {
     switch()
+        .flex_shrink_0()
         .accessibility_label(move || Some(label().into()))
         .checked(checked)
         .on_change(on_change)
@@ -211,16 +128,21 @@ fn format_plugin_source(locale: Locale, def: &wave_behavior::Definition) -> Stri
 pub fn page(
     locale: Signal<Locale>,
     model: Signal<ViewState>,
+    active_profile: Signal<ActiveProfile>,
+    official_entitlement: Signal<EntitlementContext>,
     nav_page: Signal<usize>,
     log_drawer_open: Signal<bool>,
     dirty_state: Signal<bool>,
     notice: Signal<String>,
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
 ) -> impl IntoElement {
     let show_base = signal(false);
+    let guide_open = signal(false);
     let selected_plugin: Signal<Option<String>> = signal(None);
     let plugin_ver = signal(0u64);
     let base_ver = signal(0u64);
-    let inspected_btn = signal("options".to_owned());
+    let presenter_ver = signal(0u64);
+    let presenter_slot = signal(0u8);
     let show_code = signal(false);
     let renaming = signal(false);
     let rename_draft = signal(String::new());
@@ -384,7 +306,6 @@ pub fn page(
                 let sessions_ctrl = sessions.clone();
                 let send_btn = send_prompt.clone();
                 let send_conflict = send_prompt.clone();
-                let uri = controller_uri();
 
                 let llm_ready = llm::is_provider_configured(llm::provider_by_id(
                     &llm::active_target().provider,
@@ -417,25 +338,60 @@ pub fn page(
                                             .text_color(rgb(pages::MUTED)),
                                     ),
                             )
-                            .child(when(
-                                move || !llm_ready,
-                                move || {
-                                    button()
-                                        .on_press(move || nav_page.set(2))
-                                        .child(
-                                            view()
-                                                .px_2()
-                                                .py_1()
-                                                .rounded_md()
-                                                .bg(rgb(0xfef3c7))
-                                                .child(
-                                                    text(move || i18n::tr(locale, "plugins.configure_llm_first"))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        button()
+                                            .on_press(move || guide_open.set(true))
+                                            .child(
+                                                view()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .rounded_md()
+                                                    .bg(rgb(0xedf4f2))
+                                                    .border_1()
+                                                    .border_color(rgb(0xd4e3de))
+                                                    .child(
+                                                        text(move || {
+                                                            i18n::tr(
+                                                                locale,
+                                                                "overview.controller_guide_btn",
+                                                            )
+                                                        })
                                                         .text_size(px(11.0))
-                                                        .text_color(rgb(0xb45309)),
-                                                ),
-                                        )
-                                },
-                            )),
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(pages::MINT)),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(when(
+                                        move || !llm_ready,
+                                        move || {
+                                            button()
+                                                .on_press(move || nav_page.set(2))
+                                                .child(
+                                                    view()
+                                                        .px_2()
+                                                        .py_1()
+                                                        .rounded_md()
+                                                        .bg(rgb(0xfef3c7))
+                                                        .child(
+                                                            text(move || {
+                                                                i18n::tr(
+                                                                    locale,
+                                                                    "plugins.configure_llm_first",
+                                                                )
+                                                            })
+                                                            .text_size(px(11.0))
+                                                            .text_color(rgb(0xb45309)),
+                                                        ),
+                                                )
+                                        },
+                                    )),
+                            ),
                     )
                     .child(pages::rule())
                     .child(
@@ -446,207 +402,56 @@ pub fn page(
                             .flex_row()
                             .gap_4()
                             .child(
-                                // LEFT HALF (~50%): Interactive Controller Diagram + Layer 0 + Layer 1
+                                // LEFT HALF (~50%): Pinned Reserved Keys + Tabs + Scrollable Active Profile Body
                                 view()
                                     .flex_1()
                                     .min_h(px(0.0))
                                     .gap_2()
                                     .child(
-                                        // Interactive Controller Diagram Card
+                                        // Pinned reserved system keys card (outside scroll area)
                                         view()
                                             .p_2()
                                             .gap_1()
-                                            .rounded_lg()
-                                            .bg(rgb(0xf4f8f6))
+                                            .rounded_md()
+                                            .bg(rgb(0xfefbf3))
                                             .border_1()
-                                            .border_color(rgb(0xdde8e4))
-                                            .items_center()
-                                            .child({
-                                                let scale = 0.72_f32;
-                                                let y_offset = 4.0_f32;
-                                                view()
-                                                    .relative()
-                                                    .w(px(470.0 * scale))
-                                                    .h(px(300.0 * scale - y_offset))
-                                                    .child(
-                                                        image(ImageSrc::from(uri))
-                                                            .absolute()
-                                                            .left(px(0.0))
-                                                            .top(px(65.0 * scale - y_offset))
-                                                            .w(px(470.0 * scale))
-                                                            .h(px(235.0 * scale)),
-                                                    )
-                                                    .child(
-                                                        // Draw L2 / R2 trigger silhouettes & subtle shoulder guide lines
-                                                        canvas(move || {
-                                                            let s = scale;
-                                                            let yo = y_offset;
-                                                            // Left trigger (L2) silhouette to the left of L2 badge
-                                                            let mut p = Painter::new()
-                                                                .stroke_style(rgb(0x7c968d))
-                                                                .fill_style(rgba(0x7c968d33))
-                                                                .line_width(1.6)
-                                                                .begin_path()
-                                                                .move_to(54.0 * s, 10.0 * s - yo)
-                                                                .line_to(41.0 * s, 13.0 * s - yo)
-                                                                .line_to(35.0 * s, 27.0 * s - yo)
-                                                                .line_to(44.0 * s, 35.0 * s - yo)
-                                                                .line_to(54.0 * s, 28.0 * s - yo)
-                                                                .close_path()
-                                                                .fill()
-                                                                .stroke();
-                                                            // Right trigger (R2) silhouette to the right of R2 badge
-                                                            p = p
-                                                                .begin_path()
-                                                                .move_to(416.0 * s, 10.0 * s - yo)
-                                                                .line_to(429.0 * s, 13.0 * s - yo)
-                                                                .line_to(435.0 * s, 27.0 * s - yo)
-                                                                .line_to(426.0 * s, 35.0 * s - yo)
-                                                                .line_to(416.0 * s, 28.0 * s - yo)
-                                                                .close_path()
-                                                                .fill()
-                                                                .stroke();
-                                                            // Subtle guide lines connecting L2/L1 and R1/R2 to shoulders
-                                                            p.stroke_style(rgb(0xb4c7c0))
-                                                                .line_width(1.0)
-                                                                .begin_path()
-                                                                .move_to(74.0 * s, 34.0 * s - yo)
-                                                                .line_to(86.0 * s, 60.0 * s - yo)
-                                                                .move_to(126.0 * s, 56.0 * s - yo)
-                                                                .line_to(130.0 * s, 68.0 * s - yo)
-                                                                .move_to(344.0 * s, 56.0 * s - yo)
-                                                                .line_to(340.0 * s, 68.0 * s - yo)
-                                                                .move_to(396.0 * s, 34.0 * s - yo)
-                                                                .line_to(384.0 * s, 60.0 * s - yo)
-                                                                .stroke()
-                                                        })
-                                                        .absolute()
-                                                        .w_full()
-                                                        .h_full(),
-                                                    )
-                                                    .children(ALL_HOTSPOTS.iter().map(
-                                                        |&(id, x, y)| {
-                                                            let is_l0 =
-                                                                id == "stadia" || id == "assistant";
-                                                            let sx = x * scale;
-                                                            let sy = y * scale - y_offset;
-                                                            button()
-                                                                .absolute()
-                                                                .left(px(sx - 11.0))
-                                                                .top(px(sy - 11.0))
-                                                                .on_press(move || {
-                                                                    inspected_btn.set(id.into());
-                                                                })
-                                                                .child(
-                                                                    view()
-                                                                        .w(px(22.0))
-                                                                        .h(px(22.0))
-                                                                        .rounded_full()
-                                                                        .border(px(1.5))
-                                                                        .border_color(move || {
-                                                                            let held = model
-                                                                                .get()
-                                                                                .held
-                                                                                .iter()
-                                                                                .any(|k| {
-                                                                                    k.eq_ignore_ascii_case(
-                                                                                        id,
-                                                                                    )
-                                                                                });
-                                                                            if held
-                                                                                || inspected_btn
-                                                                                    .get()
-                                                                                    == id
-                                                                            {
-                                                                                rgb(if is_l0 {
-                                                                                    0xd97706
-                                                                                } else {
-                                                                                    pages::MINT
-                                                                                })
-                                                                            } else {
-                                                                                rgb(if is_l0 {
-                                                                                    0xe5c185
-                                                                                } else {
-                                                                                    0xa6bfb6
-                                                                                })
-                                                                            }
-                                                                        })
-                                                                        .bg(move || {
-                                                                            let held = model
-                                                                                .get()
-                                                                                .held
-                                                                                .iter()
-                                                                                .any(|k| {
-                                                                                    k.eq_ignore_ascii_case(
-                                                                                        id,
-                                                                                    )
-                                                                                });
-                                                                            if held {
-                                                                                rgba(0x21ad8977)
-                                                                            } else if inspected_btn
-                                                                                .get()
-                                                                                == id
-                                                                            {
-                                                                                rgba(0x21ad8933)
-                                                                            } else {
-                                                                                rgba(0x00000000)
-                                                                            }
-                                                                        })
-                                                                        .items_center()
-                                                                        .justify_center()
-                                                                        .child(
-                                                                            text(match id {
-                                                                                "l1" => "L1",
-                                                                                "r1" => "R1",
-                                                                                "l2" => "L2",
-                                                                                "r2" => "R2",
-                                                                                _ => "",
-                                                                            })
-                                                                            .text_size(px(8.5))
-                                                                            .font_weight(
-                                                                                FontWeight::MEDIUM,
-                                                                            )
-                                                                            .text_color(rgb(
-                                                                                pages::INK,
-                                                                            )),
-                                                                        ),
-                                                                )
-                                                        },
-                                                    ))
-                                            })
+                                            .border_color(rgb(0xf3e4c3))
                                             .child(
-                                                // Active / selected button callout bar
-                                                view()
-                                                    .w_full()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .px_2()
-                                                    .py_1()
-                                                    .rounded_md()
-                                                    .bg(rgb(0xffffff))
-                                                    .child(
-                                                        text(move || {
-                                                            let held = model.get().held;
-                                                            let active_id = held
-                                                                .first()
-                                                                .map(|s| s.to_ascii_lowercase())
-                                                                .unwrap_or_else(|| {
-                                                                    inspected_btn.get()
-                                                                });
-                                                            let (name, _, desc) =
-                                                                button_guide(locale.get(), &active_id);
-                                                            format!("{name} · {desc}")
-                                                        })
-                                                        .text_size(px(10.5))
-                                                        .text_color(rgb(pages::INK)),
-                                                    ),
+                                                text(move || i18n::tr(locale, "plugins.reserved_title"))
+                                                    .text_size(px(11.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0x9a6700)),
+                                            )
+                                            .child(
+                                                text(move || i18n::tr(locale, "plugins.reserved_stadia"))
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(pages::INK)),
+                                            )
+                                            .child(
+                                                text(move || i18n::tr(locale, "plugins.reserved_assistant"))
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(pages::INK)),
                                             ),
                                     )
+                                    .child(dynamic({
+                                        let tab_commands = commands.clone();
+                                        move || {
+                                            presenter_ui::profile_tabs_bar(
+                                                locale,
+                                                active_profile,
+                                                official_entitlement,
+                                                tab_commands.clone(),
+                                            )
+                                        }
+                                    }))
                                     .child(
-                                        // Scrollable Layer 0 + Layer 1 list
+                                        // Scrollable tab content ONLY (Basic Remote or Presenter Pro)
                                         scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
                                             let _ = locale.get();
                                             let _ = base_ver.get();
+                                            let _ = presenter_ver.get();
+                                            let _ = presenter_slot.get();
+                                            let current_profile = active_profile.get();
                                             let (cfg, _) = mapping::load();
                                             let defaults = Config::default();
                                             let reverse_scroll = cfg.reverse_scroll;
@@ -737,11 +542,23 @@ pub fn page(
                                                         .bg(rgb(if enabled { 0xffffff } else { 0xf6f8f7 }))
                                                         .border_1()
                                                         .border_color(rgb(0xe3ebe8))
-                                                        .child(text(input_label).text_size(px(11.0)).font_weight(FontWeight::MEDIUM))
-                                                        .child(text(move || i18n::tr(locale, action))
-                                                            .flex_1()
-                                                            .text_size(px(10.5))
-                                                            .text_color(rgb(pages::MUTED)))
+                                                        .child(
+                                                            text(input_label)
+                                                                .flex_shrink_0()
+                                                                .whitespace_nowrap()
+                                                                .text_size(px(11.0))
+                                                                .font_weight(FontWeight::MEDIUM),
+                                                        )
+                                                        .child(
+                                                            view()
+                                                                .flex_1()
+                                                                .child(
+                                                                    text(move || i18n::tr(locale, action))
+                                                                        .whitespace_normal()
+                                                                        .text_size(px(10.5))
+                                                                        .text_color(rgb(pages::MUTED)),
+                                                                ),
+                                                        )
                                                         .child(mini_switch(
                                                             move || format!("{} · {}", input_label(), i18n::tr(locale, action)),
                                                             move || enabled,
@@ -763,41 +580,18 @@ pub fn page(
                                             view()
                                                 .gap_2()
                                                 .pr_1()
-                                                .child(
-                                                    // Reserved system keys card (Fixed)
+                                                .child(if current_profile == ActiveProfile::PresenterPro {
+                                                    view().child(presenter_ui::presenter_pro_panel(
+                                                        locale,
+                                                        official_entitlement,
+                                                        presenter_ver,
+                                                        presenter_slot,
+                                                    ))
+                                                } else {
                                                     view()
-                                                        .p_2()
-                                                        .gap_1()
-                                                        .rounded_md()
-                                                        .bg(rgb(0xfefbf3))
-                                                        .border_1()
-                                                        .border_color(rgb(0xf3e4c3))
-                                                        .child(
-                                                            text(move || i18n::tr(locale, "plugins.reserved_title"))
-                                                                .text_size(px(11.0))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(rgb(0x9a6700)),
-                                                        )
-                                                        .child(
-                                                            text(move || i18n::tr(locale, "plugins.reserved_stadia"))
-                                                                .text_size(px(10.5))
-                                                                .text_color(rgb(pages::INK)),
-                                                        )
-                                                        .child(
-                                                            text(move || i18n::tr(locale, "plugins.reserved_assistant"))
-                                                                .text_size(px(10.5))
-                                                                .text_color(rgb(pages::INK)),
-                                                        ),
-                                                )
-                                                .child(
-                                                    text(move || i18n::tr(locale, "plugins.basic_remote_btn"))
-                                                        .text_size(px(11.5))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(pages::INK)),
-                                                )
-                                                .children(l1_rows.into_iter().map(
+                                                        .gap_2()
+                                                        .children(l1_rows.into_iter().map(
                                                     |(key_id, key_label, act_label, is_on)| {
-                                                        let k_click = key_id.clone();
                                                         let k_toggle = key_id.clone();
                                                         let switch_key = key_id.clone();
                                                         let is_right_stick = key_id == "right_stick";
@@ -805,6 +599,7 @@ pub fn page(
                                                             .flex_row()
                                                             .items_center()
                                                             .justify_between()
+                                                            .gap_2()
                                                             .px_2()
                                                             .py_1()
                                                             .rounded_md()
@@ -816,43 +611,39 @@ pub fn page(
                                                             .border_1()
                                                             .border_color(rgb(0xe3ebe8))
                                                             .child(
-                                                                button()
+                                                                view()
                                                                     .flex_1()
-                                                                    .on_press(move || {
-                                                                        inspected_btn
-                                                                            .set(k_click.clone());
-                                                                    })
+                                                                    .flex_row()
+                                                                    .items_start()
+                                                                    .gap_2()
+                                                                    .child(
+                                                                        text(key_label)
+                                                                            .flex_shrink_0()
+                                                                            .whitespace_nowrap()
+                                                                            .text_size(px(11.0))
+                                                                            .font_weight(
+                                                                                FontWeight::MEDIUM,
+                                                                            )
+                                                                            .text_color(rgb(
+                                                                                pages::INK,
+                                                                            )),
+                                                                    )
                                                                     .child(
                                                                         view()
-                                                                            .flex_row()
-                                                                            .items_center()
-                                                                            .gap_2()
-                                                                            .child(
-                                                                                text(key_label)
-                                                                                    .text_size(px(
-                                                                                        11.0,
-                                                                                    ))
-                                                                                    .font_weight(
-                                                                                        FontWeight::MEDIUM,
-                                                                                    )
-                                                                                    .text_color(
-                                                                                        rgb(pages::INK),
-                                                                                    ),
-                                                                            )
+                                                                            .flex_1()
                                                                             .child(
                                                                                 text(act_label)
-                                                                                    .text_size(px(
-                                                                                        10.5,
-                                                                                    ))
-                                                                                    .text_color(
-                                                                                        rgb(pages::MUTED),
-                                                                                    ),
+                                                                                    .whitespace_normal()
+                                                                                    .text_size(px(10.5))
+                                                                                    .text_color(rgb(
+                                                                                        pages::MUTED,
+                                                                                    )),
                                                                             ),
                                                                     ),
                                                             )
                                                             .child(when(
                                                                 move || is_right_stick,
-                                                                move || view().flex_row().items_center().gap_1().pr_2()
+                                                                move || view().flex_row().flex_shrink_0().items_center().gap_1().pr_2()
                                                                     .child(mini_switch(
                                                                         move || i18n::tr(locale, "mapping.invert_scroll").to_owned(),
                                                                         move || reverse_scroll,
@@ -866,6 +657,7 @@ pub fn page(
                                                                         },
                                                                     ))
                                                                     .child(text(move || i18n::tr(locale, "mapping.invert_vertical_short"))
+                                                                        .whitespace_nowrap()
                                                                         .text_size(px(10.5))
                                                                         .text_color(rgb(pages::MUTED))),
                                                             ))
@@ -909,6 +701,7 @@ pub fn page(
                                                 .children(mapping::r1_shortcuts()
                                                     .filter(|&(id, _, _)| !matches!(id, "a" | "b" | "x" | "y"))
                                                     .map(|shortcut| chord_row(&shortcut)))
+                                                })
                                         })),
                                     ),
                             )
@@ -1237,6 +1030,7 @@ pub fn page(
                                                 .child(
                                                     view()
                                                         .flex_row()
+                                                        .flex_shrink_0()
                                                         .items_center()
                                                         .gap_2()
                                                         .child(mini_switch(
@@ -1840,6 +1634,84 @@ pub fn page(
                             .flex_1()
                             .min_h(px(0.0))
                             .child(base_mapping_view(locale, model, dirty_state, notice)),
+                    )
+            },
+        ))
+        .child(when(
+            move || guide_open.get(),
+            move || {
+                dialog()
+                    .on_cancel(move || guide_open.set(false))
+                    .child(
+                        view()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .p_6()
+                            .bg(rgba(0x17232148))
+                            .child(
+                                view()
+                                    .w(px(540.0))
+                                    .p_5()
+                                    .gap_3()
+                                    .rounded_xl()
+                                    .bg(rgb(0xffffff))
+                                    .border_1()
+                                    .border_color(rgb(0xb8ddd4))
+                                    .shadow_lg()
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                text(move || {
+                                                    i18n::tr(
+                                                        locale,
+                                                        "overview.controller_guide_title",
+                                                    )
+                                                })
+                                                .text_size(px(15.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(pages::INK)),
+                                            )
+                                            .child(
+                                                button()
+                                                    .on_press(move || guide_open.set(false))
+                                                    .child(
+                                                        text("✕")
+                                                            .text_size(px(13.0))
+                                                            .text_color(rgb(pages::MUTED)),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(pages::rule())
+                                    .child(pages::controller_quick_guide(
+                                        locale,
+                                        pages::GuideLabelMode::Stadia,
+                                    ))
+                                    .child(
+                                        view().flex_row().justify_end().pt_1().child(
+                                            button()
+                                                .on_press(move || guide_open.set(false))
+                                                .child(
+                                                    view()
+                                                        .px_4()
+                                                        .py(px(6.0))
+                                                        .rounded_full()
+                                                        .bg(rgb(pages::MINT))
+                                                        .child(
+                                                            text(move || {
+                                                                i18n::tr(locale, "guide.got_it")
+                                                            })
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(0xffffff)),
+                                                        ),
+                                                ),
+                                        ),
+                                    ),
+                            ),
                     )
             },
         ))

@@ -1,21 +1,25 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 use wave_entitlement::{
     ApiErrorBody, ChallengeRequest, ChallengeResponse, EntitlementClaims, IssuerPublicKeyResponse,
-    TOKEN_VERSION, VerifyRequest, VerifyResponse, derive_device_key, encode_key_base64,
-    normalize_batch_id, normalize_mac, sign_entitlement_token, verify_device_hmac,
-    verifying_key_id,
+    PluginCatalogItem, PluginCatalogResponse, TOKEN_VERSION, VerifyRequest, VerifyResponse,
+    derive_device_key, encode_key_base64, normalize_batch_id, normalize_mac,
+    sign_entitlement_token, verify_device_hmac, verify_entitlement_token, verifying_key_id,
 };
 
 use crate::challenge::ChallengeStore;
@@ -51,6 +55,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/issuer/public-key", get(get_issuer_public_key))
         .route("/api/v1/attest/challenge", post(post_challenge))
         .route("/api/v1/attest/verify", post(post_verify))
+        .route("/api/v1/plugins/catalog", get(get_plugins_catalog))
+        .route(
+            "/api/v1/plugins/{slug}/download",
+            get(download_plugin_bundle),
+        )
         .route(
             "/api/v1/admin/batches",
             post(admin_register_batch).get(admin_list_batches),
@@ -413,7 +422,7 @@ async fn admin_list_batches(
 async fn admin_get_batch(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(batch_id): Path<String>,
+    AxumPath(batch_id): AxumPath<String>,
 ) -> Result<Json<BatchSummary>, ApiError> {
     require_admin(&state, &headers)?;
     let summary = state
@@ -432,7 +441,7 @@ struct FreezeBatchRequest {
 async fn admin_freeze_batch(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(batch_id): Path<String>,
+    AxumPath(batch_id): AxumPath<String>,
     Json(req): Json<FreezeBatchRequest>,
 ) -> Result<Json<BatchSummary>, ApiError> {
     require_admin(&state, &headers)?;
@@ -447,7 +456,7 @@ async fn admin_freeze_batch(
 async fn admin_get_device(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(mac): Path<String>,
+    AxumPath(mac): AxumPath<String>,
 ) -> Result<Json<DeviceRecord>, ApiError> {
     require_admin(&state, &headers)?;
     let dev = state
@@ -469,7 +478,7 @@ struct PatchDeviceRequest {
 async fn admin_patch_device(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(mac): Path<String>,
+    AxumPath(mac): AxumPath<String>,
     Json(req): Json<PatchDeviceRequest>,
 ) -> Result<Json<DeviceRecord>, ApiError> {
     require_admin(&state, &headers)?;
@@ -496,4 +505,263 @@ async fn admin_list_alerts(
 ) -> Result<Json<Vec<OverproductionAlert>>, ApiError> {
     require_admin(&state, &headers)?;
     Ok(Json(state.ledger.list_alerts()))
+}
+
+struct PluginBundleMeta {
+    slug: String,
+    app_id: String,
+    name: String,
+    version: String,
+    build: u64,
+    sha256: String,
+    size_bytes: u64,
+    path: PathBuf,
+}
+
+fn known_plugin_meta(slug: &str) -> (&'static str, &'static str, &'static str) {
+    match slug {
+        "presenter-pro" => (
+            "io.builderclub.stadiawave.presenter-pro",
+            "Presenter Pro",
+            "1.3.0",
+        ),
+        "obs-deck-pro" => (
+            "io.builderclub.stadiawave.obs-deck-pro",
+            "OBS Deck Pro",
+            "1.0.0",
+        ),
+        _ => (
+            "io.builderclub.stadiawave.unknown",
+            "Commercial Plugin",
+            "1.0.0",
+        ),
+    }
+}
+
+fn parse_bundle_filename(stem: &str) -> Option<(String, u64)> {
+    if let Some((slug, build_str)) = stem.rsplit_once('-')
+        && !slug.is_empty()
+        && let Ok(build) = build_str.parse::<u64>()
+    {
+        return Some((slug.to_string(), build));
+    }
+    if !stem.is_empty() {
+        return Some((stem.to_string(), 1));
+    }
+    None
+}
+
+fn scan_plugins_dir(dir: &Path) -> Vec<PluginBundleMeta> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut best: BTreeMap<String, PluginBundleMeta> = BTreeMap::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("nshpkg") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some((slug, build)) = parse_bundle_filename(stem) else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        let size_bytes = bytes.len() as u64;
+        let (app_id, name, version) = known_plugin_meta(&slug);
+        let replace = best
+            .get(&slug)
+            .map(|cur| build >= cur.build)
+            .unwrap_or(true);
+        if replace {
+            best.insert(
+                slug.clone(),
+                PluginBundleMeta {
+                    slug,
+                    app_id: app_id.to_string(),
+                    name: name.to_string(),
+                    version: version.to_string(),
+                    build,
+                    sha256,
+                    size_bytes,
+                    path,
+                },
+            );
+        }
+    }
+    best.into_values().collect()
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    raw.strip_prefix("Bearer ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn claims_cover_slug(claims: &EntitlementClaims, slug: &str) -> bool {
+    claims.entitlements.iter().any(|item| {
+        item == "*"
+            || item.eq_ignore_ascii_case(slug)
+            || (slug == "presenter-pro" && item.eq_ignore_ascii_case("roadshow-pro"))
+    })
+}
+
+fn authorize_plugin_access(
+    state: &AppState,
+    headers: &HeaderMap,
+    slug: &str,
+    now_unix: i64,
+) -> &'static str {
+    let vk = state.config.issuer_signing_key.verifying_key();
+    if let Some(token) = extract_bearer_token(headers)
+        && let Ok(claims) = verify_entitlement_token(&vk, token, None, now_unix, 300)
+        && claims_cover_slug(&claims, slug)
+    {
+        if claims.sku.starts_with("SW-ADAPTER") {
+            return "official_hardware";
+        }
+        if claims.sku == "SW-COMMUNITY-PROMO" {
+            return "community_promo";
+        }
+        return "paid_license";
+    }
+    if !state.config.stripe_checkout_enabled && state.config.community_promo_active {
+        return "community_promo";
+    }
+    "locked"
+}
+
+async fn get_plugins_catalog(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<PluginCatalogResponse>, ApiError> {
+    let now_unix = Utc::now().timestamp();
+    let bundles = state
+        .config
+        .plugins_dir
+        .as_deref()
+        .map(scan_plugins_dir)
+        .unwrap_or_default();
+
+    let promo_allowed =
+        !state.config.stripe_checkout_enabled && state.config.community_promo_active;
+    let promo_expires_at = promo_allowed.then_some(now_unix + state.config.promo_ttl_secs);
+    let promo_token = if promo_allowed && !bundles.is_empty() {
+        let slugs: Vec<String> = bundles.iter().map(|b| b.slug.clone()).collect();
+        let token = sign_entitlement_token(
+            &state.config.issuer_signing_key,
+            EntitlementClaims {
+                version: TOKEN_VERSION,
+                token_id: Uuid::new_v4().to_string(),
+                mac: "00:00:00:00:00:00".to_string(),
+                batch_id: None,
+                sku: "SW-COMMUNITY-PROMO".to_string(),
+                entitlements: slugs,
+                issued_at: now_unix,
+                expires_at: now_unix + state.config.promo_ttl_secs,
+                issuer_key_id: String::new(),
+            },
+        )
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "token_sign_failed",
+                e.to_string(),
+            )
+        })?;
+        Some(token)
+    } else {
+        None
+    };
+
+    let plugins = bundles
+        .into_iter()
+        .map(|b| {
+            let access = authorize_plugin_access(&state, &headers, &b.slug, now_unix);
+            let download_url = if access != "locked" {
+                Some(format!("/api/v1/plugins/{}/download", b.slug))
+            } else {
+                None
+            };
+            PluginCatalogItem {
+                slug: b.slug,
+                app_id: b.app_id,
+                name: b.name,
+                version: b.version,
+                build: b.build,
+                sha256: b.sha256,
+                size_bytes: b.size_bytes,
+                access: access.to_string(),
+                download_url,
+                store_url: state.config.store_url.clone(),
+                promo_active: promo_allowed,
+                promo_expires_at,
+            }
+        })
+        .collect();
+
+    Ok(Json(PluginCatalogResponse {
+        stripe_checkout_enabled: state.config.stripe_checkout_enabled,
+        community_promo_active: promo_allowed,
+        promo_expires_at,
+        promo_token,
+        plugins,
+    }))
+}
+
+async fn download_plugin_bundle(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Response, ApiError> {
+    let now_unix = Utc::now().timestamp();
+    let access = authorize_plugin_access(&state, &headers, &slug, now_unix);
+    if access == "locked" {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "entitlement_required",
+            format!("Unlock this plugin at {}", state.config.store_url),
+        ));
+    }
+    let dir = state.config.plugins_dir.as_deref().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "plugin_not_found",
+            "Plugin store not configured",
+        )
+    })?;
+    let bundle = scan_plugins_dir(dir)
+        .into_iter()
+        .find(|b| b.slug == slug)
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "plugin_not_found",
+                format!("Plugin '{slug}' not found"),
+            )
+        })?;
+    let bytes = fs::read(&bundle.path).map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "read_failed",
+            e.to_string(),
+        )
+    })?;
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&bundle.sha256) {
+        resp.headers_mut().insert("x-package-sha256", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&bundle.build.to_string()) {
+        resp.headers_mut().insert("x-package-build", v);
+    }
+    Ok(resp)
 }

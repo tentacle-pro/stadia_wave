@@ -84,10 +84,7 @@ impl UnlockVoiceTracker {
             return UnlockVoiceAction::None;
         }
 
-        let is_unlocked = matches!(
-            usb,
-            UsbDeviceState::NxpSdp | UsbDeviceState::NxpFlashloader
-        );
+        let is_unlocked = matches!(usb, UsbDeviceState::NxpSdp | UsbDeviceState::NxpFlashloader);
         let is_disconnected = matches!(usb, UsbDeviceState::Disconnected);
         let is_oem = matches!(usb, UsbDeviceState::OemController { .. });
 
@@ -762,6 +759,12 @@ pub(crate) fn wizard(
                                         let v_retry = v_retry.clone();
                                         let p_retry = p_retry.clone();
                                         let close_step0_to_ble = close_step0_to_ble.clone();
+                                        let is_latest_wifi_now = move || {
+                                            verify_report.get().is_some_and(|rep| {
+                                                rep.build_number == RECOMMENDED_WIFI_BUILD
+                                                    && rep.mode == FirmwareMode::WifiGotham
+                                            })
+                                        };
                                         let can_proceed = move || {
                                             if matches!(
                                                 usb_state.get(),
@@ -1083,25 +1086,38 @@ pub(crate) fn wizard(
                                                         button()
                                                             .disabled(move || !can_proceed())
                                                             .on_press(move || step.set(1))
-                                                            .child(
+                                                            .child(dynamic(move || {
+                                                                let enabled = can_proceed();
+                                                                let muted_secondary =
+                                                                    enabled && is_latest_wifi_now();
+                                                                let (bg_hex, border_hex, hover_hex, fg_hex) =
+                                                                    if !enabled {
+                                                                        (0xc5d3ce, 0xc5d3ce, 0xc5d3ce, 0xffffff)
+                                                                    } else if muted_secondary {
+                                                                        (0xf4f8f6, 0xcbdad5, 0xe8f1ee, MUTED)
+                                                                    } else {
+                                                                        (MINT, MINT, 0x0f5a4a, 0xffffff)
+                                                                    };
                                                                 view()
                                                                     .px_4()
                                                                     .py(px(5.0))
                                                                     .rounded_full()
-                                                                    .bg(move || {
-                                                                        rgb(if can_proceed() {
-                                                                            MINT
-                                                                        } else {
-                                                                            0xc5d3ce
-                                                                        })
-                                                                    })
+                                                                    .border_1()
+                                                                    .border_color(rgb(border_hex))
+                                                                    .bg(rgb(bg_hex))
+                                                                    .hover(move |s| s.bg(rgb(hover_hex)))
                                                                     .child(
-                                                                        text(move || i18n::tr(locale, "flasher.next_target"))
-                                                                            .text_size(px(12.0))
-                                                                            .font_weight(FontWeight::MEDIUM)
-                                                                            .text_color(rgb(0xffffff)),
-                                                                    ),
-                                                            ),
+                                                                        text(move || {
+                                                                            i18n::tr(
+                                                                                locale,
+                                                                                "flasher.next_target",
+                                                                            )
+                                                                        })
+                                                                        .text_size(px(12.0))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(rgb(fg_hex)),
+                                                                    )
+                                                            })),
                                                     ),
                                             )
                                     },
@@ -1905,8 +1921,8 @@ mod tests {
         let locales = [Locale::ZhHans, Locale::En];
         for locale in locales {
             for stage in stages {
-                let wav = decompress_voice_wav(stage, locale)
-                    .expect("voice clip gzip must decompress");
+                let wav =
+                    decompress_voice_wav(stage, locale).expect("voice clip gzip must decompress");
                 let (rate, samples) = wave_adapter::audio::parse_mono_pcm16_wav(&wav)
                     .expect("decompressed voice clip must be valid PCM16 WAV");
                 assert_eq!(rate, 16_000, "{locale:?} {stage:?} rate mismatch");
@@ -1915,7 +1931,8 @@ mod tests {
                     "{locale:?} {stage:?} clip unexpectedly short: {} samples",
                     samples.len()
                 );
-                let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+                let rms =
+                    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
                 assert!(
                     rms > 0.005,
                     "{locale:?} {stage:?} clip appears silent (rms={rms})"
@@ -1940,10 +1957,16 @@ mod tests {
             tracker.sync(true, &oem, Locale::ZhHans, true),
             UnlockVoiceAction::Play(UnlockVoiceStage::Step1Plug, Locale::ZhHans)
         );
-        assert_eq!(tracker.sync(true, &oem, Locale::ZhHans, true), UnlockVoiceAction::None);
+        assert_eq!(
+            tracker.sync(true, &oem, Locale::ZhHans, true),
+            UnlockVoiceAction::None
+        );
 
         // Unplugging -> stay on Step 1 silently (do not replay Voice 1).
-        assert_eq!(tracker.sync(true, &disc, Locale::ZhHans, true), UnlockVoiceAction::None);
+        assert_eq!(
+            tracker.sync(true, &disc, Locale::ZhHans, true),
+            UnlockVoiceAction::None
+        );
         assert_eq!(tracker.current_stage(), UnlockVoiceStage::Step1Plug);
 
         // Replugging after unplug -> immediately switch to Step 2 and play Voice 2.
@@ -1951,7 +1974,10 @@ mod tests {
             tracker.sync(true, &oem, Locale::ZhHans, true),
             UnlockVoiceAction::Play(UnlockVoiceStage::Step2Combo, Locale::ZhHans)
         );
-        assert_eq!(tracker.sync(true, &oem, Locale::ZhHans, true), UnlockVoiceAction::None);
+        assert_eq!(
+            tracker.sync(true, &oem, Locale::ZhHans, true),
+            UnlockVoiceAction::None
+        );
 
         // Switching language while active -> replay current stage in new language.
         assert_eq!(
@@ -1960,13 +1986,25 @@ mod tests {
         );
 
         // Muted -> suppress playback when entering Unlocked.
-        assert_eq!(tracker.sync(true, &sdp, Locale::En, false), UnlockVoiceAction::None);
+        assert_eq!(
+            tracker.sync(true, &sdp, Locale::En, false),
+            UnlockVoiceAction::None
+        );
         assert_eq!(tracker.current_stage(), UnlockVoiceStage::Unlocked);
-        assert_eq!(tracker.sync(true, &sdp, Locale::En, true), UnlockVoiceAction::None);
+        assert_eq!(
+            tracker.sync(true, &sdp, Locale::En, true),
+            UnlockVoiceAction::None
+        );
 
         // Leaving Step 2 -> Stop and reset.
-        assert_eq!(tracker.sync(false, &sdp, Locale::En, true), UnlockVoiceAction::Stop);
-        assert_eq!(tracker.sync(false, &sdp, Locale::En, true), UnlockVoiceAction::None);
+        assert_eq!(
+            tracker.sync(false, &sdp, Locale::En, true),
+            UnlockVoiceAction::Stop
+        );
+        assert_eq!(
+            tracker.sync(false, &sdp, Locale::En, true),
+            UnlockVoiceAction::None
+        );
 
         // Re-entering Step 2 already unlocked -> play Unlocked immediately.
         assert_eq!(

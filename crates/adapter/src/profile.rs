@@ -3,9 +3,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use hidapi::HidDevice;
 
-use crate::{REPORT_ID_FEATURE_CTRL, SWAV_MAGIC, build_cmd_report};
 #[cfg(target_os = "macos")]
 use crate::{PID_DS4, VID_DS4};
+use crate::{REPORT_ID_FEATURE_CTRL, SWAV_MAGIC, build_cmd_report};
 
 pub const GP_BTN_COUNT: usize = 16;
 pub const PROFILE_WIRE_LEN: usize = 28;
@@ -264,13 +264,9 @@ pub(crate) fn send_hid_set_profile(dev: &HidDevice, profile: &GamepadProfile) ->
 #[cfg(target_os = "macos")]
 pub(crate) fn exchange_macos_ds4_get_profile(target: ProfileTarget) -> Result<GamepadProfile> {
     let req = build_get_profile_report(target);
-    let resp = crate::macos_hid::exchange_feature_report(
-        VID_DS4,
-        PID_DS4,
-        REPORT_ID_FEATURE_CTRL,
-        &req,
-    )
-    .context("通过 macOS IOHID 读取 DS4 手柄配置失败")?;
+    let resp =
+        crate::macos_hid::exchange_feature_report(VID_DS4, PID_DS4, REPORT_ID_FEATURE_CTRL, &req)
+            .context("通过 macOS IOHID 读取 DS4 手柄配置失败")?;
     GamepadProfile::parse_feature_report(&resp)
 }
 

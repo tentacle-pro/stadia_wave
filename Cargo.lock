@@ -375,6 +375,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "subtle",
  "tokio",
  "tower-http",
@@ -2340,6 +2341,21 @@ dependencies = [
  "skrifa",
  "syn 2.0.119",
  "wuff",
+]
+
+[[package]]
+name = "nsh-package"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7686827c80955f275229bb86dc5c94451d30369023d7fa104094325ccaf234"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4464,6 +4480,7 @@ dependencies = [
  "log",
  "nsh-base",
  "nsh-core",
+ "nsh-package",
  "nsh-platform-macos",
  "nsh-updater",
  "objc2",

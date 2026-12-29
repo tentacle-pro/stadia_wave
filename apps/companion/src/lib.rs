@@ -6,12 +6,14 @@ mod asr;
 mod asr_stream;
 mod attest_client;
 mod behaviors;
+mod commercial_plugins;
 mod desktop;
 mod diag_log;
 mod dictation;
 mod flasher_modal;
 mod gamepad_profile_modal;
 mod i18n;
+mod laser_overlay;
 mod llm;
 mod mapping;
 mod mapping_page;
@@ -19,6 +21,8 @@ pub mod network;
 mod obsidian;
 mod orchestrator;
 mod pages;
+mod presenter;
+mod presenter_ui;
 mod statistics;
 mod voxtmini;
 
@@ -42,7 +46,33 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-fn update_tray(wave_mark: ImageSrc) {
+fn update_tray(
+    wave_mark: ImageSrc,
+    active: commercial_plugins::ActiveProfile,
+    commands: tokio::sync::mpsc::UnboundedSender<network::Command>,
+) {
+    let basic_label = format!(
+        "{} {}",
+        if active == commercial_plugins::ActiveProfile::BasicRemote {
+            "✓"
+        } else {
+            " "
+        },
+        i18n::t("plugins.basic_remote_btn")
+    );
+    let presenter_label = format!(
+        "{} {}",
+        if active == commercial_plugins::ActiveProfile::PresenterPro {
+            "✓"
+        } else {
+            " "
+        },
+        i18n::t("plugins.presenter_pro_tab")
+    );
+    let basic_cmds = commands.clone();
+    let basic_mark = wave_mark.clone();
+    let presenter_cmds = commands.clone();
+    let presenter_mark = wave_mark.clone();
     set_tray(
         tray()
             .icon(wave_mark)
@@ -51,6 +81,26 @@ fn update_tray(wave_mark: ImageSrc) {
                 MenuItem::new(i18n::t("tray.open")).on_select(move || {
                     desktop::set_dock_visible(true);
                     let _ = open_window(desktop_window().id("main"));
+                }),
+                MenuItem::new(basic_label).on_select(move || {
+                    let _ = basic_cmds.send(network::Command::SetActiveProfile(
+                        commercial_plugins::ActiveProfile::BasicRemote,
+                    ));
+                    update_tray(
+                        basic_mark.clone(),
+                        commercial_plugins::ActiveProfile::BasicRemote,
+                        basic_cmds.clone(),
+                    );
+                }),
+                MenuItem::new(presenter_label).on_select(move || {
+                    let _ = presenter_cmds.send(network::Command::SetActiveProfile(
+                        commercial_plugins::ActiveProfile::PresenterPro,
+                    ));
+                    update_tray(
+                        presenter_mark.clone(),
+                        commercial_plugins::ActiveProfile::PresenterPro,
+                        presenter_cmds.clone(),
+                    );
                 }),
                 MenuItem::new(i18n::t("tray.quit")).on_select(quit),
             ]),
@@ -76,10 +126,17 @@ fn pad_badge(letter: &'static str, bg_hex: u32) -> impl IntoElement {
 #[component]
 pub fn App() -> impl IntoElement {
     obsidian::init_config();
-    let locale = signal(i18n::init_locale());
+    let show_onboarding = Storage::get_item("onboarding.wifi282115.seen").is_none();
+    let locale = if show_onboarding {
+        let detected = i18n::detect_system_locale();
+        i18n::set_locale(detected);
+        signal(detected)
+    } else {
+        signal(i18n::init_locale())
+    };
     let page = signal(0usize);
     let flash_wizard = signal(false);
-    let onboarding_open = signal(Storage::get_item("onboarding.wifi282115.seen").is_none());
+    let onboarding_open = signal(show_onboarding);
     voxtmini::init_selected_mic(Storage::get_item(voxtmini::STORAGE_SELECTED_MIC));
     let log_drawer_open = signal(false);
 
@@ -116,7 +173,6 @@ pub fn App() -> impl IntoElement {
     let wave_mark = ImageSrc::from(format!("data:image/png;base64,{tray_png}"));
     let about_mark = wave_mark.clone();
     let tray_mark = wave_mark.clone();
-    update_tray(wave_mark.clone());
     let provider = signal({
         let raw = std::env::var("WAVE_ASR_PROVIDER")
             .ok()
@@ -183,6 +239,8 @@ pub fn App() -> impl IntoElement {
         let tx = shutdown_tx.clone();
         async move {
             mapping::pause(true);
+            laser_overlay::set_box_active(false);
+            laser_overlay::set_active(false);
             let (done, rx) = tokio::sync::oneshot::channel();
             if tx.send(network::Command::Shutdown(done)).is_ok() {
                 let _ = tokio::time::timeout(Duration::from_secs(1), rx).await;
@@ -208,18 +266,38 @@ pub fn App() -> impl IntoElement {
     let poll = dictation.clone();
     let overlay_commands = worker.commands.clone();
     let model = signal(network::ViewState::default());
+    let active_profile = signal(commercial_plugins::ActiveProfile::BasicRemote);
+    let official_entitlement = signal(commercial_plugins::EntitlementContext::default());
     let shared = worker.state;
     if Storage::get_item("behaviors.cleaned_defaults_v1").is_none() {
         behaviors::remove_default_examples();
         let _ = Storage::set_item("behaviors.cleaned_defaults_v1", "1");
     }
     mapping::start(shared.clone(), dictation.clone(), worker.commands.clone());
+    presenter::set_rumble_sender(worker.commands.clone());
+    let tray_cmds_init = worker.commands.clone();
+    update_tray(
+        wave_mark.clone(),
+        commercial_plugins::ActiveProfile::BasicRemote,
+        tray_cmds_init,
+    );
+    let tray_mark_interval = wave_mark.clone();
+    let tray_cmds_interval = worker.commands.clone();
+    let last_tray_profile = signal(commercial_plugins::ActiveProfile::BasicRemote);
     set_interval(Duration::from_millis(150), move || {
         let (next, upd) = {
             let view = shared.lock().unwrap();
             let upd = poll.update_desktop(view.active_bridge.as_deref());
             (view.clone(), upd)
         };
+        if next.active_profile != last_tray_profile.get() {
+            last_tray_profile.set(next.active_profile);
+            update_tray(
+                tray_mark_interval.clone(),
+                next.active_profile,
+                tray_cmds_interval.clone(),
+            );
+        }
         if upd.rumble {
             let _ = overlay_commands.send(network::Command::Rumble {
                 left: 40,
@@ -263,6 +341,18 @@ pub fn App() -> impl IntoElement {
         }
         if upd.notice != dictation_notice.get() {
             dictation_notice.set(upd.notice);
+        }
+        if next.active_profile != active_profile.get() {
+            active_profile.set(next.active_profile);
+        }
+        let next_ent = commercial_plugins::EntitlementContext {
+            official_adapter_verified: next.official_adapter_verified,
+            official_adapter_mac: next.official_adapter_mac.clone(),
+            official_adapter_batch_id: next.official_adapter_batch_id.clone(),
+            paid_license_token: None,
+        };
+        if next_ent != official_entitlement.get() {
+            official_entitlement.set(next_ent);
         }
         if next != model.get() {
             model.set(next);
@@ -798,13 +888,18 @@ pub fn App() -> impl IntoElement {
                                                 .copied()
                                                 .map(|loc| {
                                                     let tray_mark = tray_mark.clone();
+                                                    let tray_cmds = adapter_commands.clone();
                                                     button()
                                                         .flex_1()
                                                         .on_press(move || {
                                                             if locale.get() != loc {
                                                                 i18n::set_locale(loc);
                                                                 locale.set(loc);
-                                                                update_tray(tray_mark.clone());
+                                                                update_tray(
+                                                                    tray_mark.clone(),
+                                                                    model.get().active_profile,
+                                                                    tray_cmds.clone(),
+                                                                );
                                                             }
                                                         })
                                                         .child(
@@ -914,35 +1009,44 @@ pub fn App() -> impl IntoElement {
                                 .flex_1()
                                 .child(when(
                                     move || page.get() == 0,
-                                    move || {
-                                        pages::overview(
-                                            locale,
-                                            model,
-                                            provider,
-                                            endpoint,
-                                            page,
-                                            adapter_commands.clone(),
-                                            fw_update,
-                                            fw_update_shared.clone(),
-                                            flash_wizard,
-                                        )
+                                    {
+                                        let overview_commands = adapter_commands.clone();
+                                        move || {
+                                            pages::overview(
+                                                locale,
+                                                model,
+                                                provider,
+                                                endpoint,
+                                                page,
+                                                overview_commands.clone(),
+                                                fw_update,
+                                                fw_update_shared.clone(),
+                                                flash_wizard,
+                                            )
+                                        }
                                     },
                                 ))
                                 .child(when(
                                     move || page.get() == 1,
-                                    move || {
-                                        view()
-                                            .flex_1()
-                                            .min_h(px(0.0))
-                                            .p_5()
-                                            .child(mapping_page::page(
-                                                locale,
-                                                model,
-                                                page,
-                                                log_drawer_open,
-                                                mapping_dirty,
-                                                mapping_notice,
-                                            ))
+                                    {
+                                        let mapping_commands = adapter_commands.clone();
+                                        move || {
+                                            view()
+                                                .flex_1()
+                                                .min_h(px(0.0))
+                                                .p_5()
+                                                .child(mapping_page::page(
+                                                    locale,
+                                                    model,
+                                                    active_profile,
+                                                    official_entitlement,
+                                                    page,
+                                                    log_drawer_open,
+                                                    mapping_dirty,
+                                                    mapping_notice,
+                                                    mapping_commands.clone(),
+                                                ))
+                                        }
                                     },
                                 ))
                                 .child(when(
@@ -1006,7 +1110,6 @@ pub fn App() -> impl IntoElement {
                                         onboarding_open.set(false);
                                     };
                                     dialog()
-                                        .on_cancel(move || close_onboarding())
                                         .child(
                                             view()
                                                 .flex_1()
@@ -1016,7 +1119,7 @@ pub fn App() -> impl IntoElement {
                                                 .bg(rgba(0x17232148))
                                                 .child(
                                                     view()
-                                                        .w(px(488.0))
+                                                        .w(px(540.0))
                                                         .p_5()
                                                         .gap_3()
                                                         .rounded_xl()
@@ -1070,12 +1173,17 @@ pub fn App() -> impl IntoElement {
                                                                                 .copied()
                                                                                 .map(|loc| {
                                                                                     let tray_mark = tray_mark_for_lang.clone();
+                                                                                    let tray_cmds = adapter_commands.clone();
                                                                                     button()
                                                                                         .on_press(move || {
                                                                                             if locale.get() != loc {
                                                                                                 i18n::set_locale(loc);
                                                                                                 locale.set(loc);
-                                                                                                update_tray(tray_mark.clone());
+                                                                                                update_tray(
+                                                                                                    tray_mark.clone(),
+                                                                                                    model.get().active_profile,
+                                                                                                    tray_cmds.clone(),
+                                                                                                );
                                                                                             }
                                                                                         })
                                                                                         .child(
@@ -1109,25 +1217,14 @@ pub fn App() -> impl IntoElement {
                                                                         ),
                                                                 ),
                                                         )
-                                                        .child(pages::controller_quick_guide(locale))
+                                                        .child(pages::controller_quick_guide(
+                                                            locale,
+                                                            pages::GuideLabelMode::Stadia,
+                                                        ))
                                                         .child(
                                                             text(move || i18n::tr(locale, "onboarding.body"))
                                                                 .text_size(px(12.5))
                                                                 .text_color(rgb(pages::INK)),
-                                                        )
-                                                        .child(
-                                                            view()
-                                                                .px_3()
-                                                                .py_2()
-                                                                .rounded_md()
-                                                                .bg(rgb(0xf2f7f5))
-                                                                .border_1()
-                                                                .border_color(rgb(0xdde8e4))
-                                                                .child(
-                                                                    text(move || i18n::tr(locale, "onboarding.tip"))
-                                                                        .text_size(px(11.5))
-                                                                        .text_color(rgb(pages::MUTED)),
-                                                                ),
                                                         )
                                                         .child(
                                                             view()
@@ -1136,27 +1233,6 @@ pub fn App() -> impl IntoElement {
                                                                 .justify_end()
                                                                 .gap_2()
                                                                 .pt_1()
-                                                                .child(
-                                                                    button()
-                                                                        .on_press(move || close_onboarding())
-                                                                        .child(
-                                                                            view()
-                                                                                .px_4()
-                                                                                .py(px(6.0))
-                                                                                .rounded_full()
-                                                                                .border_1()
-                                                                                .border_color(rgb(0xb9cbc5))
-                                                                                .bg(rgb(0xffffff))
-                                                                                .hover(|s| {
-                                                                                    s.bg(rgb(0xedf4f2))
-                                                                                })
-                                                                                .child(
-                                                                                    text(move || i18n::tr(locale, "onboarding.btn_close"))
-                                                                                        .text_size(px(12.0))
-                                                                                        .text_color(rgb(pages::INK)),
-                                                                                ),
-                                                                        ),
-                                                                )
                                                                 .child(
                                                                     button()
                                                                         .on_press(move || {

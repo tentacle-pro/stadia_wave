@@ -29,6 +29,8 @@ pub struct VerifiedOfficialHardware {
     pub mac: String,
     pub batch_id: Option<String>,
     pub sku: String,
+    pub token: String,
+    pub entitlements: Vec<String>,
 }
 
 pub fn attest_api_base_url() -> String {
@@ -130,6 +132,8 @@ pub fn submit_verify(base_url: &str, req: &VerifyRequest) -> Result<VerifiedOffi
             mac: resp_mac,
             batch_id: body.claims.batch_id,
             sku: body.claims.sku,
+            token: body.token,
+            entitlements: body.claims.entitlements,
         })
     })
 }

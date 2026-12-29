@@ -20,6 +20,12 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub fn label(&self) -> String {
+        if self.key == "Enter"
+            && self.modifiers.len() == 1
+            && self.modifiers[0] == "shift"
+        {
+            return crate::i18n::t("mapping.key_shift_enter").to_string();
+        }
         if cfg!(target_os = "windows") {
             let key = self
                 .key
@@ -430,7 +436,7 @@ impl Config {
             }
         }
         Self {
-            version: 8,
+            version: 9,
             disabled_r1_shortcuts: platform_r1_shortcuts(windows)
                 .filter(|(shortcut, _)| windows && shortcut.windows_opt_in)
                 .map(|(shortcut, _)| shortcut.id.to_owned())
@@ -477,6 +483,22 @@ fn upgrade(config: &mut Config) {
 }
 
 fn upgrade_for_platform(config: &mut Config, windows: bool) {
+    if config.version == 8 {
+        if matches!(
+            config.bindings.get("a"),
+            Some(Action::Shortcut(s)) if s.key == "Enter" && s.modifiers.is_empty()
+        ) {
+            config.bindings.insert(
+                "a".into(),
+                Action::Shortcut(Shortcut {
+                    key: "Enter".into(),
+                    modifiers: vec!["shift".into()],
+                }),
+            );
+        }
+        config.version = 9;
+        return;
+    }
     if config.version == 7 {
         if windows {
             let mac = Config::platform_default(false);
@@ -495,6 +517,7 @@ fn upgrade_for_platform(config: &mut Config, windows: bool) {
                 .extend(windows.disabled_r1_shortcuts);
         }
         config.version = 8;
+        upgrade_for_platform(config, windows);
         return;
     }
     if matches!(config.version, 4..=6) {
@@ -583,7 +606,7 @@ fn upgrade_for_platform(config: &mut Config, windows: bool) {
 
 fn validate(config: &Config) -> Result<()> {
     ensure!(
-        config.version == 8,
+        config.version == 9,
         "{}",
         crate::i18n::t("mapping.err_version")
     );
@@ -1970,7 +1993,56 @@ mod tests {
         assert_eq!(config.bindings, Config::platform_default(false).bindings);
         upgrade_for_platform(&mut custom, false);
         assert_eq!(custom.bindings, previous);
-        assert_eq!(custom.version, 8);
+        assert_eq!(custom.version, 9);
+    }
+
+    #[test]
+    fn legacy_plain_enter_on_a_migrates_to_shift_enter_but_custom_a_survives() {
+        let mut plain = Config {
+            version: 8,
+            ..Config::platform_default(false)
+        };
+        plain.bindings.insert(
+            "a".into(),
+            Action::Shortcut(Shortcut {
+                key: "Enter".into(),
+                modifiers: vec![],
+            }),
+        );
+        upgrade_for_platform(&mut plain, false);
+        assert_eq!(plain.version, 9);
+        assert_eq!(
+            plain.bindings.get("a"),
+            Some(&Action::Shortcut(Shortcut {
+                key: "Enter".into(),
+                modifiers: vec!["shift".into()],
+            }))
+        );
+        assert!(validate(&plain).is_ok());
+
+        for custom_a in [
+            Action::None,
+            Action::Shortcut(Shortcut {
+                key: "Space".into(),
+                modifiers: vec![],
+            }),
+        ] {
+            let mut custom = Config {
+                version: 8,
+                ..Config::platform_default(false)
+            };
+            custom.bindings.insert("a".into(), custom_a.clone());
+            upgrade_for_platform(&mut custom, false);
+            assert_eq!(custom.version, 9);
+            assert_eq!(custom.bindings.get("a"), Some(&custom_a));
+            assert!(validate(&custom).is_ok());
+        }
+
+        let shift_enter = Shortcut {
+            key: "Enter".into(),
+            modifiers: vec!["shift".into()],
+        };
+        assert_eq!(shift_enter.label(), crate::i18n::t("mapping.key_shift_enter"));
     }
     #[test]
     fn triggers_scale_right_stick_scrolling_with_precision_priority() {

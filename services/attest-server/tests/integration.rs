@@ -15,9 +15,10 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use wave_entitlement::{
     ApiErrorBody, AttestProof, ChallengeRequest, ChallengeResponse, DEFAULT_ENTITLEMENT_TTL_SECS,
-    FileTokenCache, HardwareAttester, SwrConfig, SwrEntitlementClient, SwrOfflineStatus,
-    SwrRevalidateOutcome, VerifyRequest, VerifyResponse, compute_device_hmac, derive_batch_key,
-    derive_device_key_direct, derive_device_key_from_batch, verify_entitlement_token,
+    FileTokenCache, HardwareAttester, PluginCatalogResponse, SwrConfig, SwrEntitlementClient,
+    SwrOfflineStatus, SwrRevalidateOutcome, VerifyRequest, VerifyResponse, compute_device_hmac,
+    derive_batch_key, derive_device_key_direct, derive_device_key_from_batch,
+    verify_entitlement_token,
 };
 
 const TEST_ADMIN_TOKEN: &str = "test-admin-secret-token";
@@ -72,7 +73,12 @@ fn build_test_config(ledger_path: Option<PathBuf>) -> ServerConfig {
         token_ttl_secs: DEFAULT_ENTITLEMENT_TTL_SECS,
         refresh_after_secs: 86_400,
         default_direct_sku: "SW-ADAPTER-V2".to_string(),
-        default_direct_entitlements: vec!["obs-deck-pro".to_string()],
+        default_direct_entitlements: vec!["obs-deck-pro".to_string(), "presenter-pro".to_string()],
+        plugins_dir: None,
+        stripe_checkout_enabled: false,
+        community_promo_active: true,
+        promo_ttl_secs: 7 * 86_400,
+        store_url: "https://builderclub.io/store".to_string(),
     }
 }
 
@@ -231,7 +237,10 @@ async fn factory_two_tier_direct_and_legacy_001_attestation() {
     assert_eq!(resp.status(), 200);
     let direct_body: VerifyResponse = resp.json().await.unwrap();
     assert_eq!(direct_body.claims.batch_id, None);
-    assert_eq!(direct_body.claims.entitlements, vec!["obs-deck-pro"]);
+    assert_eq!(
+        direct_body.claims.entitlements,
+        vec!["obs-deck-pro", "presenter-pro"]
+    );
 
     // 3. Legacy #001 prototype fallback whitelist (84:c7:bb:57:c1:74)
     let dev_001 = MockEfuseDevice {
@@ -562,5 +571,188 @@ async fn client_swr_offline_cache_stale_fallback_and_hot_entitlement_refresh() {
         other => panic!("Expected StaleFallback when offline, got {other:?}"),
     }
 
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
+async fn commercial_plugin_distribution_gates_promo_stripe_and_official_hardware() {
+    use sha2::{Digest, Sha256};
+
+    let tmp = make_temp_dir("plugins_dist");
+    let plugins_dir = tmp.join("plugins");
+    fs::create_dir_all(&plugins_dir).unwrap();
+    let sample_pkg = b"SIGNED_NSHPKG_TEST_BYTES_V1_3_0_BUILD_7".to_vec();
+    let sample_sha = hex::encode(Sha256::digest(&sample_pkg));
+    fs::write(plugins_dir.join("presenter-pro-7.nshpkg"), &sample_pkg).unwrap();
+
+    // 1. Promo mode (stripe disabled): catalog grants community_promo token and allows download
+    let mut promo_cfg = build_test_config(None);
+    promo_cfg.plugins_dir = Some(plugins_dir.clone());
+    promo_cfg.stripe_checkout_enabled = false;
+    promo_cfg.community_promo_active = true;
+    let issuer_vk = promo_cfg.issuer_signing_key.verifying_key();
+    let promo_state = Arc::new(AppState::new(promo_cfg, LedgerStore::open(None).unwrap()).unwrap());
+    let promo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let promo_url = format!("http://{}", promo_listener.local_addr().unwrap());
+    let promo_handle = tokio::spawn(async move {
+        axum::serve(promo_listener, build_router(promo_state))
+            .await
+            .unwrap();
+    });
+
+    let http = Client::new();
+    let cat: PluginCatalogResponse = http
+        .get(format!("{promo_url}/api/v1/plugins/catalog"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!cat.stripe_checkout_enabled);
+    assert!(cat.community_promo_active);
+    let promo_token = cat.promo_token.expect("signed promo token");
+    let promo_claims =
+        verify_entitlement_token(&issuer_vk, &promo_token, None, Utc::now().timestamp(), 60)
+            .expect("promo token verifies");
+    assert_eq!(promo_claims.sku, "SW-COMMUNITY-PROMO");
+    let item = cat
+        .plugins
+        .iter()
+        .find(|p| p.slug == "presenter-pro")
+        .unwrap();
+    assert_eq!(item.access, "community_promo");
+    assert_eq!(item.build, 7);
+    assert_eq!(item.sha256, sample_sha);
+    let dl_path = item.download_url.clone().expect("download URL in promo");
+
+    let dl_resp = http
+        .get(format!("{promo_url}{dl_path}"))
+        .bearer_auth(&promo_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_resp.status(), 200);
+    assert_eq!(
+        dl_resp
+            .headers()
+            .get("x-package-sha256")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        sample_sha
+    );
+    assert_eq!(
+        dl_resp.bytes().await.unwrap().as_ref(),
+        sample_pkg.as_slice()
+    );
+    promo_handle.abort();
+
+    // 2. Stripe mode (promo disabled): anonymous client gets locked catalog & HTTP 403 on download
+    let mut stripe_cfg = build_test_config(None);
+    stripe_cfg.plugins_dir = Some(plugins_dir);
+    stripe_cfg.stripe_checkout_enabled = true;
+    stripe_cfg.community_promo_active = false;
+    let stripe_state =
+        Arc::new(AppState::new(stripe_cfg, LedgerStore::open(None).unwrap()).unwrap());
+    let stripe_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stripe_url = format!("http://{}", stripe_listener.local_addr().unwrap());
+    let stripe_handle = tokio::spawn(async move {
+        axum::serve(stripe_listener, build_router(stripe_state))
+            .await
+            .unwrap();
+    });
+
+    let locked_cat: PluginCatalogResponse = http
+        .get(format!("{stripe_url}/api/v1/plugins/catalog"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(locked_cat.stripe_checkout_enabled);
+    assert!(locked_cat.promo_token.is_none());
+    let locked_item = locked_cat
+        .plugins
+        .iter()
+        .find(|p| p.slug == "presenter-pro")
+        .unwrap();
+    assert_eq!(locked_item.access, "locked");
+    assert!(locked_item.download_url.is_none());
+    assert_eq!(locked_item.store_url, "https://builderclub.io/store");
+
+    let denied = http
+        .get(format!(
+            "{stripe_url}/api/v1/plugins/presenter-pro/download"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 403);
+    let err_body: ApiErrorBody = denied.json().await.unwrap();
+    assert_eq!(err_body.code, "entitlement_required");
+
+    // 3. Stripe mode + Official Hardware token from /api/v1/attest/verify -> unlocked & downloadable
+    let mac = "aa:bb:cc:dd:ee:07";
+    let k_dev = derive_device_key_direct(&test_k_master(), mac).unwrap();
+    let ch: ChallengeResponse = http
+        .post(format!("{stripe_url}/api/v1/attest/challenge"))
+        .json(&ChallengeRequest::default())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let nonce: [u8; 32] = hex::decode(&ch.nonce_hex).unwrap().try_into().unwrap();
+    let hmac = compute_device_hmac(&k_dev, &nonce);
+    let verified: VerifyResponse = http
+        .post(format!("{stripe_url}/api/v1/attest/verify"))
+        .json(&VerifyRequest {
+            challenge_id: ch.challenge_id,
+            chip_mac: mac.to_string(),
+            batch_id: None,
+            key_slot: 0,
+            mode: 1,
+            status: 0,
+            hmac_hex: hex::encode(hmac),
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let hw_cat: PluginCatalogResponse = http
+        .get(format!("{stripe_url}/api/v1/plugins/catalog"))
+        .bearer_auth(&verified.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hw_item = hw_cat
+        .plugins
+        .iter()
+        .find(|p| p.slug == "presenter-pro")
+        .unwrap();
+    assert_eq!(hw_item.access, "official_hardware");
+    assert!(hw_item.download_url.is_some());
+
+    let hw_dl = http
+        .get(format!(
+            "{stripe_url}/api/v1/plugins/presenter-pro/download"
+        ))
+        .bearer_auth(&verified.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hw_dl.status(), 200);
+    assert_eq!(hw_dl.bytes().await.unwrap().as_ref(), sample_pkg.as_slice());
+
+    stripe_handle.abort();
     let _ = fs::remove_dir_all(tmp);
 }

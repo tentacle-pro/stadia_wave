@@ -37,7 +37,11 @@ fn default_legacy_sku() -> String {
 }
 
 fn default_entitlements() -> Vec<String> {
-    vec!["obs-deck-pro".to_string(), "roadshow-pro".to_string()]
+    vec![
+        "obs-deck-pro".to_string(),
+        "presenter-pro".to_string(),
+        "roadshow-pro".to_string(),
+    ]
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +58,11 @@ pub struct ServerConfig {
     pub refresh_after_secs: i64,
     pub default_direct_sku: String,
     pub default_direct_entitlements: Vec<String>,
+    pub plugins_dir: Option<PathBuf>,
+    pub stripe_checkout_enabled: bool,
+    pub community_promo_active: bool,
+    pub promo_ttl_secs: i64,
+    pub store_url: String,
 }
 
 impl ServerConfig {
@@ -157,6 +166,16 @@ impl ServerConfig {
             _ => default_entitlements(),
         };
 
+        let plugins_dir = std::env::var("SWAV_PLUGINS_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let stripe_checkout_enabled = env_bool("SWAV_STRIPE_ENABLED", false);
+        let community_promo_active = env_bool("SWAV_COMMUNITY_PROMO", !stripe_checkout_enabled);
+        let promo_ttl_secs = env_parse_i64("SWAV_PROMO_TTL_SECS", 7 * 86_400)?;
+        let store_url = env_or("SWAV_STORE_URL", "https://builderclub.io/store");
+
         let cfg = Self {
             bind_addr,
             k_master,
@@ -170,6 +189,11 @@ impl ServerConfig {
             refresh_after_secs,
             default_direct_sku,
             default_direct_entitlements,
+            plugins_dir,
+            stripe_checkout_enabled,
+            community_promo_active,
+            promo_ttl_secs,
+            store_url,
         };
         cfg.validate_key_isolation()?;
         Ok(cfg)
@@ -191,6 +215,17 @@ fn env_parse_i64(key: &str, default: i64) -> Result<i64> {
             .parse::<i64>()
             .with_context(|| format!("Parse {key}")),
         _ => Ok(default),
+    }
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    match std::env::var(key) {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => default,
+        },
+        Err(_) => default,
     }
 }
 

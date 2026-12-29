@@ -21,6 +21,7 @@ wave-behavior = { path = "../../crates/behavior" }
 keyring = { version = "3", features = ["apple-native"] }
 nsh-core = "0.9.0"
 nsh-base = "0.9.0"
+nsh-package = "0.9.0"
 nsh-updater = "0.9.0"
 env_logger = "0.11"
 log = "0.4"
@@ -39,11 +40,11 @@ hex = "0.4"
 nsh-platform-macos = { version = "0.9.0", default-features = false }
 objc2 = "0.6"
 dispatch2 = "0.3"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "libc"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation", "CGWindow", "CGGeometry", "libc"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSPanel", "NSWindow", "NSView", "NSColor", "NSEvent", "NSImage", "NSImageView", "NSBezierPath", "NSGraphics", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSGeometry", "NSLocale", "NSArray"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation", "CGWindow", "CGGeometry", "CGDirectDisplay", "libc"] }
 
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Globalization"] }

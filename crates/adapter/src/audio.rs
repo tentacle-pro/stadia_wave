@@ -586,7 +586,9 @@ pub fn stop_voice() {
 pub fn play_voice_wav(wav_bytes: Vec<u8>) {
     use std::time::Duration;
 
-    let my_gen = VOICE_GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let my_gen = VOICE_GENERATION
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
     std::thread::spawn(move || {
         if VOICE_GENERATION.load(Ordering::Relaxed) != my_gen {
             return;

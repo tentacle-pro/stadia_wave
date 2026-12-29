@@ -8,8 +8,8 @@ pub mod swr;
 pub mod token;
 
 pub use api::{
-    ApiErrorBody, ChallengeRequest, ChallengeResponse, IssuerPublicKeyResponse, VerifyRequest,
-    VerifyResponse,
+    ApiErrorBody, ChallengeRequest, ChallengeResponse, IssuerPublicKeyResponse, PluginCatalogItem,
+    PluginCatalogResponse, VerifyRequest, VerifyResponse,
 };
 pub use kdf::{
     BATCH_ID_MAX_LEN, EFUSE_USER_DATA_BYTES, compute_device_hmac, decode_batch_id_bytes,

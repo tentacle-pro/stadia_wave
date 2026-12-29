@@ -48,3 +48,32 @@ pub struct ApiErrorBody {
     pub code: String,
     pub message: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCatalogItem {
+    pub slug: String,
+    pub app_id: String,
+    pub name: String,
+    pub version: String,
+    pub build: u64,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub access: String,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    pub store_url: String,
+    pub promo_active: bool,
+    #[serde(default)]
+    pub promo_expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCatalogResponse {
+    pub stripe_checkout_enabled: bool,
+    pub community_promo_active: bool,
+    #[serde(default)]
+    pub promo_expires_at: Option<i64>,
+    #[serde(default)]
+    pub promo_token: Option<String>,
+    pub plugins: Vec<PluginCatalogItem>,
+}

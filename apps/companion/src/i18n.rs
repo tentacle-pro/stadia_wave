@@ -48,6 +48,30 @@ impl Locale {
         }
     }
 
+    pub fn from_system_tag(tag: &str) -> Option<Self> {
+        let base = tag
+            .trim()
+            .split(['.', '@'])
+            .next()?
+            .trim()
+            .to_ascii_lowercase()
+            .replace('_', "-");
+        if base.is_empty() || base == "c" || base == "posix" {
+            return None;
+        }
+        if base == "zh"
+            || base.starts_with("zh-hans")
+            || base.starts_with("zh-cn")
+            || base.starts_with("zh-sg")
+        {
+            Some(Self::ZhHans)
+        } else if base == "en" || base.starts_with("en-") {
+            Some(Self::En)
+        } else {
+            None
+        }
+    }
+
     fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::ZhHans,
@@ -74,10 +98,69 @@ fn map_for(locale: Locale) -> &'static HashMap<String, String> {
     }
 }
 
+fn env_system_languages() -> Vec<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .filter(|v| !v.trim().is_empty())
+        .collect()
+}
+
+fn preferred_system_languages() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let langs = objc2_foundation::NSLocale::preferredLanguages();
+        let mut out = Vec::with_capacity(langs.count());
+        for i in 0..langs.count() {
+            out.push(langs.objectAtIndex(i).to_string());
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut buf = [0u16; 85];
+        let len = unsafe {
+            windows_sys::Win32::Globalization::GetUserDefaultLocaleName(
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            )
+        };
+        if len > 1 {
+            let slice = &buf[..(len as usize - 1)];
+            return vec![String::from_utf16_lossy(slice)];
+        }
+    }
+    env_system_languages()
+}
+
+fn resolve_system_locale<'a>(tags: impl IntoIterator<Item = &'a str>) -> Locale {
+    for raw in tags {
+        let base = raw
+            .trim()
+            .split(['.', '@'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if base.is_empty() || base == "c" || base == "posix" {
+            continue;
+        }
+        return Locale::from_system_tag(raw).unwrap_or(Locale::En);
+    }
+    Locale::En
+}
+
+pub fn detect_system_locale() -> Locale {
+    let tags = preferred_system_languages();
+    resolve_system_locale(tags.iter().map(String::as_str))
+}
+
 pub fn init_locale() -> Locale {
     let locale = Storage::get_item(STORAGE_KEY)
         .and_then(|s| Locale::from_code(&s))
-        .unwrap_or(Locale::En);
+        .unwrap_or_else(detect_system_locale);
     CURRENT_LOCALE.store(locale as u8, Ordering::Relaxed);
     locale
 }
@@ -156,6 +239,40 @@ mod tests {
         assert_eq!(Locale::from_code("en"), Some(Locale::En));
         assert_eq!(Locale::from_code("zh-Hans"), Some(Locale::ZhHans));
         assert_eq!(Locale::from_code("zh-CN"), Some(Locale::ZhHans));
+    }
+
+    #[test]
+    fn system_locale_tag_mapping_and_english_fallback() {
+        assert_eq!(Locale::from_system_tag("zh-Hans-CN"), Some(Locale::ZhHans));
+        assert_eq!(Locale::from_system_tag("zh-Hans-US"), Some(Locale::ZhHans));
+        assert_eq!(Locale::from_system_tag("zh-CN"), Some(Locale::ZhHans));
+        assert_eq!(Locale::from_system_tag("zh-SG"), Some(Locale::ZhHans));
+        assert_eq!(Locale::from_system_tag("zh"), Some(Locale::ZhHans));
+        assert_eq!(Locale::from_system_tag("zh_CN.UTF-8"), Some(Locale::ZhHans));
+
+        assert_eq!(Locale::from_system_tag("en-US"), Some(Locale::En));
+        assert_eq!(Locale::from_system_tag("en-GB"), Some(Locale::En));
+        assert_eq!(Locale::from_system_tag("en"), Some(Locale::En));
+
+        assert_eq!(Locale::from_system_tag("ja-JP"), None);
+        assert_eq!(Locale::from_system_tag("fr-FR"), None);
+        assert_eq!(Locale::from_system_tag("zh-Hant-TW"), None);
+        assert_eq!(Locale::from_system_tag("C.UTF-8"), None);
+        assert_eq!(Locale::from_system_tag(""), None);
+
+        assert_eq!(resolve_system_locale(["ja-JP", "zh-Hans-CN"]), Locale::En);
+        assert_eq!(
+            resolve_system_locale(["C.UTF-8", "zh_CN.UTF-8"]),
+            Locale::ZhHans
+        );
+        assert_eq!(resolve_system_locale(["", "POSIX"]), Locale::En);
+        assert_eq!(resolve_system_locale([]), Locale::En);
+    }
+
+    #[test]
+    fn detect_system_locale_runs_without_panicking() {
+        let detected = detect_system_locale();
+        assert!(matches!(detected, Locale::En | Locale::ZhHans));
     }
 
     #[test]

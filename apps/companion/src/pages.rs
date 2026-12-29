@@ -22,6 +22,16 @@ fn controller_image() -> nsh_core::element::Image {
     image(ImageSrc::from(uri.as_str()))
 }
 
+fn controller_top_image() -> nsh_core::element::Image {
+    static CONTROLLER_TOP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let uri = CONTROLLER_TOP.get_or_init(|| {
+        let data = base64::engine::general_purpose::STANDARD
+            .encode(include_bytes!("../assets/controller-top.webp"));
+        format!("data:image/webp;base64,{data}")
+    });
+    image(ImageSrc::from(uri.as_str()))
+}
+
 fn adapter_image() -> nsh_core::element::Image {
     static ADAPTER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let uri = ADAPTER.get_or_init(|| {
@@ -608,24 +618,68 @@ pub fn about(
         )
 }
 
-fn guide_label_chip(label: &'static str, highlight: bool) -> impl IntoElement {
-    view()
-        .px(px(7.0))
-        .py(px(2.0))
-        .rounded_full()
-        .border_1()
-        .border_color(rgb(if highlight { 0xf59e0b } else { 0xb8d4cc }))
-        .bg(rgb(if highlight { 0xfff7ed } else { 0xffffff }))
-        .child(
-            text(label)
-                .text_size(px(10.0))
-                .font_weight(if highlight {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(rgb(if highlight { 0xb45309 } else { INK })),
-        )
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuideLabelMode {
+    Stadia,
+    Ds4,
+    Xbox,
+}
+
+impl GuideLabelMode {
+    const ALL: &'static [Self] = &[Self::Stadia, Self::Ds4, Self::Xbox];
+
+    pub(crate) const fn from_adapter_mode(mode: wave_adapter::AdapterMode) -> Self {
+        match mode {
+            wave_adapter::AdapterMode::GamepadDs4 => Self::Ds4,
+            wave_adapter::AdapterMode::GamepadXInput => Self::Xbox,
+            _ => Self::Stadia,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Stadia => "Stadia",
+            Self::Ds4 => "DualShock 4",
+            Self::Xbox => "Xbox 360",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuideChipTone {
+    Normal,
+    Amber,
+    Accent,
+    Muted,
+}
+
+fn guide_label_chip_dyn(
+    label: impl Fn() -> String + 'static,
+    tone: impl Fn() -> GuideChipTone + 'static,
+) -> impl IntoElement {
+    dynamic(move || {
+        let cur_tone = tone();
+        let (border_hex, bg_hex, fg_hex, weight) = match cur_tone {
+            GuideChipTone::Normal => (0xb8d4cc, 0xffffff, INK, FontWeight::MEDIUM),
+            GuideChipTone::Amber => (0xf59e0b, 0xfff7ed, 0xb45309, FontWeight::SEMIBOLD),
+            GuideChipTone::Accent => (MINT, 0xedf7f4, MINT, FontWeight::SEMIBOLD),
+            GuideChipTone::Muted => (0xdce5e2, 0xf7faf9, MUTED, FontWeight::NORMAL),
+        };
+        view()
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(border_hex))
+            .bg(rgb(bg_hex))
+            .child(
+                text(label())
+                    .whitespace_nowrap()
+                    .text_size(px(10.0))
+                    .font_weight(weight)
+                    .text_color(rgb(fg_hex)),
+            )
+    })
 }
 
 fn draw_guide_ring(mut p: Painter, cx: f32, cy: f32, r: f32, color_hex: u32) -> Painter {
@@ -645,22 +699,125 @@ fn draw_guide_ring(mut p: Painter, cx: f32, cy: f32, r: f32, color_hex: u32) -> 
     p
 }
 
-pub(crate) fn controller_quick_guide(locale: Signal<Locale>) -> impl IntoElement {
-    // Exact button centers mapped from mapping_page.rs::ALL_HOTSPOTS
-    // controller.webp: 470x235 drawn at (60, 42) with size 300x150 (scale = 300 / 470)
-    const OPT_X: f32 = 181.9;
-    const OPT_Y: f32 = 69.4;
-    const MENU_X: f32 = 236.8;
-    const MENU_Y: f32 = 69.4;
-    const ASST_X: f32 = 192.1;
-    const ASST_Y: f32 = 86.0;
-    const CAP_X: f32 = 226.6;
-    const CAP_Y: f32 = 86.0;
-    const STADIA_X: f32 = 210.0;
-    const STADIA_Y: f32 = 116.0;
+fn draw_guide_dot(mut p: Painter, cx: f32, cy: f32, r: f32, color_hex: u32) -> Painter {
+    p = p
+        .fill_style(rgb(color_hex))
+        .stroke_style(rgb(0xffffff))
+        .line_width(1.2)
+        .begin_path()
+        .round_rect(
+            bounds(
+                point(px(cx - r), px(cy - r)),
+                size(px(r * 2.0), px(r * 2.0)),
+            ),
+            px(r),
+        )
+        .fill()
+        .stroke();
+    p
+}
+
+pub(crate) fn controller_quick_guide(
+    locale: Signal<Locale>,
+    default_mode: GuideLabelMode,
+) -> impl IntoElement {
+    let label_mode = signal(default_mode);
+
+    // Top shoulder edge view (controller-top.webp is 500x172 drawn at 250x86 centered).
+    const CANVAS_W: f32 = 488.0;
+    const CANVAS_H: f32 = 328.0;
+    const TOP_X: f32 = 119.0;
+    const TOP_Y: f32 = 20.0;
+    const TOP_W: f32 = 250.0;
+    const TOP_H: f32 = 86.0;
+
+    // Exact top-edge feature coordinates measured from controller-top.webp
+    const L2_X: f32 = TOP_X + 0.199 * TOP_W;
+    const L2_Y: f32 = TOP_Y + 0.236 * TOP_H;
+    const L1_X: f32 = TOP_X + 0.196 * TOP_W;
+    const L1_Y: f32 = TOP_Y + 0.545 * TOP_H;
+    const R2_X: f32 = TOP_X + 0.800 * TOP_W;
+    const R2_Y: f32 = TOP_Y + 0.236 * TOP_H;
+    const R1_X: f32 = TOP_X + 0.803 * TOP_W;
+    const R1_Y: f32 = TOP_Y + 0.545 * TOP_H;
+    const USBC_X: f32 = TOP_X + 0.499 * TOP_W;
+    const USBC_Y: f32 = TOP_Y + 0.504 * TOP_H;
+
+    // Front view (controller.webp is 470x235 drawn at 280x140 centered).
+    const IMG_X: f32 = 104.0;
+    const IMG_Y: f32 = 152.0;
+    const IMG_W: f32 = 280.0;
+    const IMG_H: f32 = 140.0;
+    const SCALE: f32 = IMG_W / 470.0;
+
+    const OPT_X: f32 = IMG_X + 191.0 * SCALE;
+    const OPT_Y: f32 = IMG_Y + 43.0 * SCALE;
+    const MENU_X: f32 = IMG_X + 277.0 * SCALE;
+    const MENU_Y: f32 = IMG_Y + 43.0 * SCALE;
+    const ASST_X: f32 = IMG_X + 207.0 * SCALE;
+    const ASST_Y: f32 = IMG_Y + 69.0 * SCALE;
+    const CAP_X: f32 = IMG_X + 261.0 * SCALE;
+    const CAP_Y: f32 = IMG_Y + 69.0 * SCALE;
+    const STADIA_X: f32 = IMG_X + 235.0 * SCALE;
+    const STADIA_Y: f32 = IMG_Y + 116.0 * SCALE;
+    const DPAD_X: f32 = IMG_X + 131.0 * SCALE;
+    const DPAD_Y: f32 = IMG_Y + 68.0 * SCALE;
+    const ABXY_X: f32 = IMG_X + 339.0 * SCALE;
+    const ABXY_Y: f32 = IMG_Y + 68.0 * SCALE;
+    const LS_X: f32 = IMG_X + 178.0 * SCALE;
+    const LS_Y: f32 = IMG_Y + 116.0 * SCALE;
+    const RS_X: f32 = IMG_X + 292.0 * SCALE;
+    const RS_Y: f32 = IMG_Y + 116.0 * SCALE;
 
     view()
         .gap_2()
+        // 3-way label mode switcher: Stadia | DualShock 4 | Xbox 360
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    text(move || i18n::tr(locale, "guide.mode_label"))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(MUTED)),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .p(px(2.0))
+                        .rounded_full()
+                        .bg(rgb(0xe4f1ee))
+                        .children(GuideLabelMode::ALL.iter().copied().map(|mode| {
+                            button().on_press(move || label_mode.set(mode)).child(dynamic(
+                                move || {
+                                    let active = label_mode.get() == mode;
+                                    view()
+                                        .px_3()
+                                        .py(px(3.0))
+                                        .rounded_full()
+                                        .bg(rgb(if active { 0xffffff } else { 0xe4f1ee }))
+                                        .child(
+                                            text(mode.label())
+                                                .whitespace_nowrap()
+                                                .text_size(px(10.5))
+                                                .font_weight(if active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(rgb(if active { MINT } else { MUTED })),
+                                        )
+                                },
+                            ))
+                        })),
+                ),
+        )
+        // Unified Dual-View Diagram: Top Shoulder Edge + Front Face View
         .child(
             view()
                 .w_full()
@@ -673,118 +830,530 @@ pub(crate) fn controller_quick_guide(locale: Signal<Locale>) -> impl IntoElement
                 .child(
                     view()
                         .relative()
-                        .w(px(420.0))
-                        .h(px(222.0))
+                        .w(px(CANVAS_W))
+                        .h(px(CANVAS_H))
+                        // Top shoulder edge render
+                        .child(
+                            controller_top_image()
+                                .absolute()
+                                .left(px(TOP_X))
+                                .top(px(TOP_Y))
+                                .w(px(TOP_W))
+                                .h(px(TOP_H)),
+                        )
+                        // Front face render
                         .child(
                             controller_image()
                                 .absolute()
-                                .left(px(60.0))
-                                .top(px(42.0))
-                                .w(px(300.0))
-                                .h(px(150.0)),
+                                .left(px(IMG_X))
+                                .top(px(IMG_Y))
+                                .w(px(IMG_W))
+                                .h(px(IMG_H)),
                         )
-                        .child(
+                        // Vector leader lines & indicator rings (reactive to label mode)
+                        .child(dynamic(move || {
+                            let mode = label_mode.get();
+                            let remote_only_muted = mode != GuideLabelMode::Stadia;
+                            let shoulder_hex = if mode == GuideLabelMode::Xbox {
+                                MINT
+                            } else {
+                                0x0f766e
+                            };
+                            let asst_hex = if remote_only_muted {
+                                0x94a3b8
+                            } else {
+                                0x2563eb
+                            };
+                            let cap_hex = if remote_only_muted {
+                                0x94a3b8
+                            } else {
+                                0x64748b
+                            };
                             canvas(move || {
                                 let mut p = Painter::new()
                                     .line_cap(nsh_core::canvas::LineCap::Round)
                                     .line_dash(&[])
-                                    .line_width(1.4);
+                                    .line_width(1.3);
 
-                                // Options (top-left)
+                                // Soft dashed divider between Top and Front views
                                 p = p
-                                    .stroke_style(rgb(MINT))
+                                    .stroke_style(rgba(0xb8d4ccaa))
+                                    .line_width(1.0)
+                                    .line_dash(&[px(4.0), px(4.0)])
                                     .begin_path()
-                                    .move_to(OPT_X, OPT_Y - 6.0)
-                                    .line_to(OPT_X, 16.0)
-                                    .line_to(114.0, 16.0)
-                                    .stroke();
-                                p = draw_guide_ring(p, OPT_X, OPT_Y, 6.0, MINT);
+                                    .move_to(16.0, 110.0)
+                                    .line_to(CANVAS_W - 16.0, 110.0)
+                                    .stroke()
+                                    .line_dash(&[])
+                                    .line_width(1.3);
 
-                                // Menu (top-right)
+                                // Top view: L2/R2 triggers & L1/R1 bumpers
                                 p = p
-                                    .stroke_style(rgb(MINT))
-                                    .line_width(1.4)
+                                    .stroke_style(rgb(shoulder_hex))
                                     .begin_path()
-                                    .move_to(MENU_X, MENU_Y - 6.0)
-                                    .line_to(MENU_X, 16.0)
-                                    .line_to(306.0, 16.0)
+                                    .move_to(L2_X, L2_Y)
+                                    .line_to(86.0, L2_Y)
+                                    .move_to(L1_X, L1_Y)
+                                    .line_to(86.0, L1_Y)
+                                    .move_to(R2_X, R2_Y)
+                                    .line_to(CANVAS_W - 86.0, R2_Y)
+                                    .move_to(R1_X, R1_Y)
+                                    .line_to(CANVAS_W - 86.0, R1_Y)
                                     .stroke();
-                                p = draw_guide_ring(p, MENU_X, MENU_Y, 6.0, MINT);
+                                p = draw_guide_dot(p, L2_X, L2_Y, 3.6, shoulder_hex);
+                                p = draw_guide_dot(p, L1_X, L1_Y, 3.6, shoulder_hex);
+                                p = draw_guide_dot(p, R2_X, R2_Y, 3.6, shoulder_hex);
+                                p = draw_guide_dot(p, R1_X, R1_Y, 3.6, shoulder_hex);
 
-                                // Assistant (mid-left)
-                                p = p
-                                    .stroke_style(rgb(0x2563eb))
-                                    .line_width(1.4)
-                                    .begin_path()
-                                    .move_to(ASST_X, ASST_Y - 6.0)
-                                    .line_to(ASST_X, 39.0)
-                                    .line_to(102.0, 39.0)
-                                    .stroke();
-                                p = draw_guide_ring(p, ASST_X, ASST_Y, 6.0, 0x2563eb);
-
-                                // Capture (mid-right)
+                                // Top view: USB-C port centered above
                                 p = p
                                     .stroke_style(rgb(0x64748b))
-                                    .line_width(1.4)
+                                    .line_width(1.2)
                                     .begin_path()
-                                    .move_to(CAP_X, CAP_Y - 6.0)
-                                    .line_to(CAP_X, 39.0)
-                                    .line_to(318.0, 39.0)
+                                    .move_to(USBC_X, USBC_Y - 5.5)
+                                    .line_to(USBC_X, 24.0)
                                     .stroke();
-                                p = draw_guide_ring(p, CAP_X, CAP_Y, 6.0, 0x64748b);
+                                p = draw_guide_ring(p, USBC_X, USBC_Y, 5.5, 0x64748b);
 
-                                // Stadia (bottom-center, amber highlight)
+                                // Front view: Assistant (outer upper-left, never crosses Options)
+                                p = p
+                                    .stroke_style(rgb(asst_hex))
+                                    .line_width(1.2)
+                                    .begin_path()
+                                    .move_to(ASST_X, ASST_Y - 5.0)
+                                    .line_to(ASST_X, 125.0)
+                                    .line_to(146.0, 125.0)
+                                    .stroke();
+                                p = draw_guide_ring(p, ASST_X, ASST_Y, 5.0, asst_hex);
+
+                                // Front view: Capture (outer upper-right, never crosses Menu)
+                                p = p
+                                    .stroke_style(rgb(cap_hex))
+                                    .line_width(1.2)
+                                    .begin_path()
+                                    .move_to(CAP_X, CAP_Y - 5.0)
+                                    .line_to(CAP_X, 125.0)
+                                    .line_to(CANVAS_W - 146.0, 125.0)
+                                    .stroke();
+                                p = draw_guide_ring(p, CAP_X, CAP_Y, 5.0, cap_hex);
+
+                                // Front view: Options (⋯) & Menu (≡) (lower lane, zero crossing)
+                                p = p
+                                    .stroke_style(rgb(MINT))
+                                    .line_width(1.3)
+                                    .begin_path()
+                                    .move_to(OPT_X, OPT_Y - 5.5)
+                                    .line_to(OPT_X, 151.0)
+                                    .line_to(96.0, 151.0)
+                                    .move_to(MENU_X, MENU_Y - 5.5)
+                                    .line_to(MENU_X, 151.0)
+                                    .line_to(CANVAS_W - 96.0, 151.0)
+                                    .stroke();
+                                p = draw_guide_ring(p, OPT_X, OPT_Y, 5.5, MINT);
+                                p = draw_guide_ring(p, MENU_X, MENU_Y, 5.5, MINT);
+
+                                // Front view: D-Pad (left) & ABXY (right)
+                                p = p
+                                    .stroke_style(rgb(MINT))
+                                    .line_width(1.3)
+                                    .begin_path()
+                                    .move_to(DPAD_X - 16.5, DPAD_Y)
+                                    .line_to(66.0, DPAD_Y)
+                                    .move_to(ABXY_X + 16.5, ABXY_Y)
+                                    .line_to(CANVAS_W - 88.0, ABXY_Y)
+                                    .stroke();
+                                p = draw_guide_ring(p, DPAD_X, DPAD_Y, 16.5, MINT);
+                                p = draw_guide_ring(p, ABXY_X, ABXY_Y, 16.5, MINT);
+
+                                // Front view: Left Stick & Right Stick
+                                p = p
+                                    .stroke_style(rgb(MINT))
+                                    .line_width(1.3)
+                                    .begin_path()
+                                    .move_to(LS_X - 10.0, LS_Y + 10.0)
+                                    .line_to(144.0, 276.0)
+                                    .line_to(98.0, 276.0)
+                                    .move_to(RS_X + 10.0, RS_Y + 10.0)
+                                    .line_to(CANVAS_W - 144.0, 276.0)
+                                    .line_to(CANVAS_W - 98.0, 276.0)
+                                    .stroke();
+                                p = draw_guide_ring(p, LS_X, LS_Y, 13.0, MINT);
+                                p = draw_guide_ring(p, RS_X, RS_Y, 13.0, MINT);
+
+                                // Front view: Center Stadia / PS / Xbox button (amber highlight)
                                 p = p
                                     .stroke_style(rgb(0xd97706))
-                                    .line_width(1.6)
+                                    .line_width(1.5)
                                     .begin_path()
-                                    .move_to(STADIA_X, STADIA_Y + 8.5)
-                                    .line_to(STADIA_X, 194.0)
+                                    .move_to(STADIA_X, STADIA_Y + 8.0)
+                                    .line_to(STADIA_X, 297.0)
                                     .stroke();
-                                draw_guide_ring(p, STADIA_X, STADIA_Y, 8.5, 0xd97706)
+                                draw_guide_ring(p, STADIA_X, STADIA_Y, 8.0, 0xd97706)
                             })
                             .absolute()
                             .left(px(0.0))
                             .top(px(0.0))
-                            .w(px(420.0))
-                            .h(px(222.0)),
+                            .w(px(CANVAS_W))
+                            .h(px(CANVAS_H))
+                        }))
+                        // Subtle section tags
+                        .child(
+                            text(move || i18n::tr(locale, "guide.top_view_tag"))
+                                .absolute()
+                                .left(px(12.0))
+                                .top(px(7.0))
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0x6e8780)),
                         )
+                        .child(
+                            text(move || i18n::tr(locale, "guide.front_view_tag"))
+                                .absolute()
+                                .left(px(12.0))
+                                .top(px(116.0))
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0x6e8780)),
+                        )
+                        // Top view: USB-C
                         .child(
                             view()
                                 .absolute()
-                                .left(px(8.0))
-                                .top(px(6.0))
-                                .child(guide_label_chip("Options · •••", false)),
-                        )
-                        .child(
-                            view()
-                                .absolute()
-                                .right(px(8.0))
-                                .top(px(6.0))
-                                .child(guide_label_chip("Menu · ☰", false)),
-                        )
-                        .child(
-                            view()
-                                .absolute()
-                                .left(px(8.0))
-                                .top(px(29.0))
-                                .child(guide_label_chip("Assistant", false)),
-                        )
-                        .child(
-                            view()
-                                .absolute()
-                                .right(px(8.0))
-                                .top(px(29.0))
-                                .child(guide_label_chip("Capture", false)),
-                        )
-                        .child(
-                            view()
-                                .absolute()
-                                .left(px(154.0))
-                                .top(px(194.0))
-                                .w(px(112.0))
+                                .left(px(208.0))
+                                .top(px(4.0))
+                                .w(px(72.0))
                                 .items_center()
-                                .child(guide_label_chip("Stadia (S)", true)),
+                                .child(guide_label_chip_dyn(
+                                    || "USB-C".to_string(),
+                                    || GuideChipTone::Muted,
+                                )),
+                        )
+                        // Top view: L2 / LT & L1 / LB
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(10.0))
+                                .top(px(L2_Y - 10.0))
+                                .child(guide_label_chip_dyn(
+                                    move || {
+                                        i18n::tr(
+                                            locale,
+                                            if label_mode.get() == GuideLabelMode::Xbox {
+                                                "guide.lt_trigger"
+                                            } else {
+                                                "guide.l2_trigger"
+                                            },
+                                        )
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Xbox {
+                                            GuideChipTone::Accent
+                                        } else {
+                                            GuideChipTone::Normal
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(10.0))
+                                .top(px(L1_Y - 10.0))
+                                .child(guide_label_chip_dyn(
+                                    move || {
+                                        i18n::tr(
+                                            locale,
+                                            if label_mode.get() == GuideLabelMode::Xbox {
+                                                "guide.lb_bumper"
+                                            } else {
+                                                "guide.l1_bumper"
+                                            },
+                                        )
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Xbox {
+                                            GuideChipTone::Accent
+                                        } else {
+                                            GuideChipTone::Normal
+                                        }
+                                    },
+                                )),
+                        )
+                        // Top view: R2 / RT & R1 / RB
+                        .child(
+                            view()
+                                .absolute()
+                                .right(px(10.0))
+                                .top(px(R2_Y - 10.0))
+                                .child(guide_label_chip_dyn(
+                                    move || {
+                                        i18n::tr(
+                                            locale,
+                                            if label_mode.get() == GuideLabelMode::Xbox {
+                                                "guide.rt_trigger"
+                                            } else {
+                                                "guide.r2_trigger"
+                                            },
+                                        )
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Xbox {
+                                            GuideChipTone::Accent
+                                        } else {
+                                            GuideChipTone::Normal
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .right(px(10.0))
+                                .top(px(R1_Y - 10.0))
+                                .child(guide_label_chip_dyn(
+                                    move || {
+                                        i18n::tr(
+                                            locale,
+                                            if label_mode.get() == GuideLabelMode::Xbox {
+                                                "guide.rb_bumper"
+                                            } else {
+                                                "guide.r1_bumper"
+                                            },
+                                        )
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Xbox {
+                                            GuideChipTone::Accent
+                                        } else {
+                                            GuideChipTone::Normal
+                                        }
+                                    },
+                                )),
+                        )
+                        // Front view: Assistant / Capture (upper lane)
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(10.0))
+                                .top(px(115.0))
+                                .w(px(134.0))
+                                .items_end()
+                                .child(guide_label_chip_dyn(
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Stadia {
+                                            "Assistant".to_string()
+                                        } else {
+                                            format!(
+                                                "Assistant{}",
+                                                i18n::tr(locale, "guide.remote_only_suffix")
+                                            )
+                                        }
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Stadia {
+                                            GuideChipTone::Normal
+                                        } else {
+                                            GuideChipTone::Muted
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .right(px(10.0))
+                                .top(px(115.0))
+                                .w(px(134.0))
+                                .items_start()
+                                .child(guide_label_chip_dyn(
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Stadia {
+                                            "Capture".to_string()
+                                        } else {
+                                            format!(
+                                                "Capture{}",
+                                                i18n::tr(locale, "guide.remote_only_suffix")
+                                            )
+                                        }
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Stadia {
+                                            GuideChipTone::Normal
+                                        } else {
+                                            GuideChipTone::Muted
+                                        }
+                                    },
+                                )),
+                        )
+                        // Front view: Options (⋯) -> Share / Back, Menu (≡) -> Options / Start
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(10.0))
+                                .top(px(141.0))
+                                .w(px(84.0))
+                                .items_end()
+                                .child(guide_label_chip_dyn(
+                                    move || match label_mode.get() {
+                                        GuideLabelMode::Stadia => "Options (⋯)".to_string(),
+                                        GuideLabelMode::Ds4 => "Share (⋯)".to_string(),
+                                        GuideLabelMode::Xbox => "Back (⋯)".to_string(),
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Stadia {
+                                            GuideChipTone::Normal
+                                        } else {
+                                            GuideChipTone::Accent
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .right(px(10.0))
+                                .top(px(141.0))
+                                .w(px(84.0))
+                                .items_start()
+                                .child(guide_label_chip_dyn(
+                                    move || match label_mode.get() {
+                                        GuideLabelMode::Stadia => "Menu (≡)".to_string(),
+                                        GuideLabelMode::Ds4 => "Options (≡)".to_string(),
+                                        GuideLabelMode::Xbox => "Start (≡)".to_string(),
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Stadia {
+                                            GuideChipTone::Normal
+                                        } else {
+                                            GuideChipTone::Accent
+                                        }
+                                    },
+                                )),
+                        )
+                        // Front view: D-Pad / ABXY
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(10.0))
+                                .top(px(DPAD_Y - 10.0))
+                                .child(guide_label_chip_dyn(
+                                    move || i18n::tr(locale, "guide.dpad"),
+                                    || GuideChipTone::Normal,
+                                )),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .right(px(10.0))
+                                .top(px(ABXY_Y - 10.0))
+                                .items_end()
+                                .gap(px(3.0))
+                                .child(guide_label_chip_dyn(
+                                    move || match label_mode.get() {
+                                        GuideLabelMode::Ds4 => "× · ○ · □ · △".to_string(),
+                                        GuideLabelMode::Stadia | GuideLabelMode::Xbox => {
+                                            "A / B / X / Y".to_string()
+                                        }
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Ds4 {
+                                            GuideChipTone::Accent
+                                        } else {
+                                            GuideChipTone::Normal
+                                        }
+                                    },
+                                ))
+                                .child(when(
+                                    move || label_mode.get() == GuideLabelMode::Ds4,
+                                    move || {
+                                        view()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded_sm()
+                                            .bg(rgba(0xffffffdd))
+                                            .border_1()
+                                            .border_color(rgb(0xdce8e4))
+                                            .items_end()
+                                            .child(
+                                                text("Y=△  B=○")
+                                                    .text_size(px(9.0))
+                                                    .text_color(rgb(MUTED)),
+                                            )
+                                            .child(
+                                                text("X=□  A=×")
+                                                    .text_size(px(9.0))
+                                                    .text_color(rgb(MUTED)),
+                                            )
+                                    },
+                                )),
+                        )
+                        // Front view: Left Stick / Right Stick
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(10.0))
+                                .top(px(266.0))
+                                .child(guide_label_chip_dyn(
+                                    move || {
+                                        i18n::tr(
+                                            locale,
+                                            if label_mode.get() == GuideLabelMode::Xbox {
+                                                "guide.l_stick_xbox"
+                                            } else {
+                                                "guide.l_stick"
+                                            },
+                                        )
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Xbox {
+                                            GuideChipTone::Accent
+                                        } else {
+                                            GuideChipTone::Normal
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            view()
+                                .absolute()
+                                .right(px(10.0))
+                                .top(px(266.0))
+                                .child(guide_label_chip_dyn(
+                                    move || {
+                                        i18n::tr(
+                                            locale,
+                                            if label_mode.get() == GuideLabelMode::Xbox {
+                                                "guide.r_stick_xbox"
+                                            } else {
+                                                "guide.r_stick"
+                                            },
+                                        )
+                                    },
+                                    move || {
+                                        if label_mode.get() == GuideLabelMode::Xbox {
+                                            GuideChipTone::Accent
+                                        } else {
+                                            GuideChipTone::Normal
+                                        }
+                                    },
+                                )),
+                        )
+                        // Front view: Stadia / PS / Xbox bottom-center
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(164.0))
+                                .top(px(297.0))
+                                .w(px(160.0))
+                                .items_center()
+                                .child(guide_label_chip_dyn(
+                                    move || match label_mode.get() {
+                                        GuideLabelMode::Stadia => "Stadia (S)".to_string(),
+                                        GuideLabelMode::Ds4 => "PS · Stadia".to_string(),
+                                        GuideLabelMode::Xbox => "Xbox · Stadia".to_string(),
+                                    },
+                                    || GuideChipTone::Amber,
+                                )),
                         ),
                 ),
         )
@@ -3472,7 +4041,7 @@ pub fn overview(
                             .bg(rgba(0x17232148))
                             .child(
                                 view()
-                                    .w(px(488.0))
+                                    .w(px(540.0))
                                     .p_5()
                                     .gap_3()
                                     .rounded_xl()
@@ -3503,7 +4072,12 @@ pub fn overview(
                                             ),
                                     )
                                     .child(rule())
-                                    .child(controller_quick_guide(locale))
+                                    .child(controller_quick_guide(
+                                        locale,
+                                        GuideLabelMode::from_adapter_mode(
+                                            model.get().adapter_mode,
+                                        ),
+                                    ))
                                     .child(
                                         view().flex_row().justify_end().pt_1().child(
                                             button()
@@ -5791,4 +6365,34 @@ pub(crate) fn nav_icon(index: usize, selected: bool) -> impl IntoElement {
             .line_to(10.0, 7.0),
     };
     canvas(drawing.stroke()).w(px(20.0)).h(px(20.0)).flex_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guide_label_mode_follows_adapter_driver_and_top_webp_is_valid() {
+        assert_eq!(
+            GuideLabelMode::from_adapter_mode(wave_adapter::AdapterMode::GamepadDs4),
+            GuideLabelMode::Ds4
+        );
+        assert_eq!(
+            GuideLabelMode::from_adapter_mode(wave_adapter::AdapterMode::GamepadXInput),
+            GuideLabelMode::Xbox
+        );
+        assert_eq!(
+            GuideLabelMode::from_adapter_mode(wave_adapter::AdapterMode::Remote),
+            GuideLabelMode::Stadia
+        );
+        assert_eq!(
+            GuideLabelMode::from_adapter_mode(wave_adapter::AdapterMode::Disconnected),
+            GuideLabelMode::Stadia
+        );
+
+        let webp = include_bytes!("../assets/controller-top.webp");
+        assert!(webp.len() > 1024);
+        assert_eq!(&webp[0..4], b"RIFF");
+        assert_eq!(&webp[8..12], b"WEBP");
+    }
 }

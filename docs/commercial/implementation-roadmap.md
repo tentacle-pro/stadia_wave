@@ -123,8 +123,8 @@ chmod 600 ~/.config/stadiawave/*.secret
 
 ---
 
-### Workstream C：`Wave Companion` `nshpkg` 商业插件宿主 + 两大旗舰私有插件包
-- **作用域**：`apps/companion/`（开源底座：集成插件加载器、互斥场景切换与权益校验接口）+ **新建私有仓库 `stadiawave-plugins-pro`**（闭源商业插件：`OBS Deck Pro`、`Presenter Pro`）
+### Workstream C：`Wave Companion` `nshpkg` 商业插件宿主 + 两大旗舰私有插件包（🚧 阶段 1 迭代中：底座 + `Presenter Pro v1.1`）
+- **作用域**：`apps/companion/`（开源底座：集成插件加载器、基础遥控常驻 + 场景增强/覆盖层与权益校验接口）+ **私有仓库 `stadiawave-plugins-pro`**（闭源商业插件：`Presenter Pro v1.1` 叠加覆盖模型 + `L1 + B/A/X/Y` 四槽位定向切换，待真机体验后再推进 `OBS Deck Pro`；详细规格见 [presenter-pro-spec.md](./presenter-pro-spec.md)）
 - **依赖**：Workstream A（✅ 已完成，硬件验签原语）、Workstream B（✅ 已完成，`crates/entitlement`、`services/attest-server` 及 App 内正版/社区版图标区分）
 
 #### 3.C.1 互斥场景插件激活模型（Active Profile Radio Model）

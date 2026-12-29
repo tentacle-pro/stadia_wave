@@ -44,6 +44,7 @@ pub struct ViewState {
     pub official_adapter_verified: bool,
     pub official_adapter_mac: Option<String>,
     pub official_adapter_batch_id: Option<String>,
+    pub active_profile: crate::commercial_plugins::ActiveProfile,
     pub adapter_attach_gen: u64,
     pub dual_usb_active: bool,
     pub slots_swapped: bool,
@@ -84,6 +85,7 @@ impl Default for ViewState {
             official_adapter_verified: false,
             official_adapter_mac: None,
             official_adapter_batch_id: None,
+            active_profile: crate::commercial_plugins::ActiveProfile::BasicRemote,
             adapter_attach_gen: 0,
             dual_usb_active: false,
             slots_swapped: false,
@@ -109,6 +111,7 @@ pub enum Command {
     SwitchToRemote,
     RestoreRemote,
     SwitchToGamepad,
+    SetActiveProfile(crate::commercial_plugins::ActiveProfile),
     Rumble {
         left: u8,
         right: u8,
@@ -151,6 +154,18 @@ pub(crate) fn start_for_desktop(dictation: Option<Dictation>) -> Worker {
     let (tx, rx) = mpsc::unbounded_channel();
     crate::desktop::set_hardware_hid_sender(tx.clone());
     let shared = state.clone();
+    std::thread::spawn(move || {
+        let base_url = crate::attest_client::attest_api_base_url();
+        match crate::commercial_plugins::sync_plugin_from_cloud(
+            &base_url,
+            crate::commercial_plugins::PRESENTER_PRO_SLUG,
+            crate::commercial_plugins::PRESENTER_PRO_APP_ID,
+            None,
+        ) {
+            Ok(outcome) => log::debug!("Startup plugin sync: {outcome:?}"),
+            Err(err) => log::debug!("Startup plugin sync skipped: {err:#}"),
+        }
+    });
     std::thread::spawn(move || {
         run_usb_worker(shared, rx, dictation);
     });
@@ -376,6 +391,26 @@ impl AttestCoordinator {
             let base_url = crate::attest_client::attest_api_base_url();
             match crate::attest_client::submit_verify(&base_url, &req) {
                 Ok(verified) => {
+                    let now = crate::commercial_plugins::now_unix_secs();
+                    if let Err(err) = crate::commercial_plugins::cache_official_token(
+                        &verified.mac,
+                        &verified.token,
+                        now,
+                    ) {
+                        log::debug!("Offline official entitlement token cache skipped: {err:#}");
+                    }
+                    let token_for_sync = verified.token.clone();
+                    let sync_base = base_url.clone();
+                    std::thread::spawn(move || {
+                        if let Err(err) = crate::commercial_plugins::sync_plugin_from_cloud(
+                            &sync_base,
+                            crate::commercial_plugins::PRESENTER_PRO_SLUG,
+                            crate::commercial_plugins::PRESENTER_PRO_APP_ID,
+                            Some(&token_for_sync),
+                        ) {
+                            log::debug!("Post-attest plugin sync skipped: {err:#}");
+                        }
+                    });
                     let mut s = state_bg.lock().unwrap();
                     if s.adapter_attach_gen == ch_gen && s.adapter_mode.is_connected() {
                         s.official_adapter_verified = true;
@@ -405,6 +440,7 @@ fn status_for_mode(mode: AdapterMode, controller_ready: bool) -> String {
 
 fn clear_remote_session(state: &Arc<Mutex<ViewState>>, mode: AdapterMode) {
     crate::mapping::release();
+    crate::presenter::release();
     crate::desktop::set_hardware_hid_active(false);
     let mut s = state.lock().unwrap();
     s.adapter_mode = mode;
@@ -604,6 +640,20 @@ fn run_usb_worker(
                     clear_remote_session(&state, mode);
                     state.lock().unwrap().command_result =
                         crate::i18n::t("network.switched_gamepad").into();
+                }
+                Command::SetActiveProfile(next) => {
+                    // Always release held key-leases from the previous profile before switching.
+                    crate::mapping::release();
+                    crate::presenter::release();
+                    let changed = {
+                        let mut s = state.lock().unwrap();
+                        let prev = s.active_profile;
+                        s.active_profile = next;
+                        prev != next
+                    };
+                    if changed && let Some(remote) = &conn {
+                        let _ = remote.rumble(110, 110, 90);
+                    }
                 }
                 Command::Rumble {
                     left,
@@ -1223,23 +1273,68 @@ fn run_usb_worker(
                         };
                     }
 
-                    // Drive mapping engine directly at 100Hz
+                    // Drive active profile engine directly at 100Hz (Active Profile Radio Model)
                     attest.poll_usb_and_verify(&state, &conn, &gp_conn);
+                    let (active_profile, ent_ctx) = {
+                        let s = state.lock().unwrap();
+                        (
+                            s.active_profile,
+                            crate::commercial_plugins::EntitlementContext {
+                                official_adapter_verified: s.official_adapter_verified,
+                                official_adapter_mac: s.official_adapter_mac.clone(),
+                                official_adapter_batch_id: s.official_adapter_batch_id.clone(),
+                                paid_license_token: None,
+                            },
+                        )
+                    };
+                    if active_profile == crate::commercial_plugins::ActiveProfile::PresenterPro {
+                        crate::presenter::tick_timer();
+                    }
                     if tel.ready {
                         let mapping_held = match &dictation {
                             Some(d) => d.filter_mapping_held(&tel.held),
                             None => tel.held.clone(),
                         };
-                        crate::mapping::input(
-                            USB_SESSION_ID,
-                            CONTROLLER_ID,
-                            &mapping_held,
-                            Some(tel.axes),
-                            Some(tel.triggers),
-                            voice_active,
-                        );
+                        match active_profile {
+                            crate::commercial_plugins::ActiveProfile::BasicRemote => {
+                                crate::mapping::input(
+                                    USB_SESSION_ID,
+                                    CONTROLLER_ID,
+                                    &mapping_held,
+                                    Some(tel.axes),
+                                    Some(tel.triggers),
+                                    voice_active,
+                                );
+                            }
+                            crate::commercial_plugins::ActiveProfile::PresenterPro => {
+                                let passthrough = crate::presenter::process_overlay_input(
+                                    &mapping_held,
+                                    Some(tel.axes),
+                                    &ent_ctx,
+                                );
+                                let triggers = if crate::presenter::is_laser_active() {
+                                    // Suppress L2 acceleration while aiming the red laser dot.
+                                    [0, tel.triggers[1]]
+                                } else {
+                                    tel.triggers
+                                };
+                                crate::mapping::input(
+                                    USB_SESSION_ID,
+                                    CONTROLLER_ID,
+                                    &passthrough,
+                                    Some(tel.axes),
+                                    Some(triggers),
+                                    voice_active,
+                                );
+                            }
+                            crate::commercial_plugins::ActiveProfile::ObsDeckPro => {
+                                crate::mapping::release();
+                                crate::presenter::release();
+                            }
+                        }
                     } else {
                         crate::mapping::release();
+                        crate::presenter::release();
                     }
 
                     // Flush any hardware HID keyboard/mouse commands produced by mapping::input immediately
