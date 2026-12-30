@@ -900,7 +900,7 @@
   "presenter.video_hint": "使用系统默认播放器，未指定时按下无效。暂停可用左摇杆 + X 点击画面。",
   "presenter.video_path_placeholder": "选择本地视频文件（.mp4 / .mov / .mkv...）",
   "presenter.web_url_placeholder": "https://builderclub.io",
-  "presenter.web_hint": "macOS 下优先切换至已打开的同链接标签页，而非重复新开。",
+  "presenter.web_hint": "优先切换至已打开的同链接标签页或窗口，避免重复新开。",
   "presenter.app_unset": "未指定（禁用）",
   "presenter.app_hint": "未指定时按下无效，适合演示桌面应用、终端或 iPhone 镜像。",
   "presenter.browse": "选择文件",
@@ -913,7 +913,7 @@
   "presenter.override_laser_key": "L1 + 左摇杆",
   "presenter.override_box_key": "L1 + 左摇杆 + X",
   "presenter.override_menu": "短按：计时器启停 · 长按：重置计时",
-  "presenter.override_laser": "按住显示悬浮红点激光笔（覆盖全屏 Keynote，禁用 L2 加速）",
+  "presenter.override_laser": "按住显示悬浮红点激光笔（覆盖全屏讲稿，禁用 L2 加速）",
   "presenter.override_box": "按住从红点处拉出高亮红框，松开即消失（短按 L1 + X 打开网页）",
   "presenter.override_inherit": "其余按键（方向键翻页、B 退出全屏、Options 设置、L3、左摇杆 + X 点击、R1 + 摇杆切桌面）无缝继承「基础遥控」。"
 }

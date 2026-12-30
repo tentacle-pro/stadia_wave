@@ -20,10 +20,7 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub fn label(&self) -> String {
-        if self.key == "Enter"
-            && self.modifiers.len() == 1
-            && self.modifiers[0] == "shift"
-        {
+        if self.key == "Enter" && self.modifiers.len() == 1 && self.modifiers[0] == "shift" {
             return crate::i18n::t("mapping.key_shift_enter").to_string();
         }
         if cfg!(target_os = "windows") {
@@ -2042,7 +2039,10 @@ mod tests {
             key: "Enter".into(),
             modifiers: vec!["shift".into()],
         };
-        assert_eq!(shift_enter.label(), crate::i18n::t("mapping.key_shift_enter"));
+        assert_eq!(
+            shift_enter.label(),
+            crate::i18n::t("mapping.key_shift_enter")
+        );
     }
     #[test]
     fn triggers_scale_right_stick_scrolling_with_precision_priority() {

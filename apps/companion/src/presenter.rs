@@ -24,7 +24,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 use std::process::Command as ProcessCommand;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -257,18 +257,22 @@ pub fn classify_frontmost_app(app_name: &str) -> PresentationApp {
     if lower.contains("powerpoint")
         || lower.contains("powerpnt")
         || lower.contains("wps")
+        || lower.contains("wpp")
         || lower.contains("impress")
         || lower.contains("libreoffice")
+        || lower.contains("soffice")
     {
         return PresentationApp::PowerPoint;
     }
     if lower.contains("chrome")
         || lower.contains("safari")
         || lower.contains("edge")
+        || lower.contains("msedge")
         || lower.contains("firefox")
         || lower.contains("arc")
         || lower.contains("brave")
         || lower.contains("vivaldi")
+        || lower.contains("opera")
         || lower.contains("orion")
         || lower.contains("dia")
         || lower.contains("zen")
@@ -379,6 +383,157 @@ pub fn resolve_play_action(
     }
 }
 
+/// Build a double-null-terminated UTF-16 filter string for Win32 `GetOpenFileNameW`.
+#[allow(dead_code)]
+pub fn build_windows_file_filter(extensions: &[&str]) -> Vec<u16> {
+    let mut filter = String::new();
+    let cleaned: Vec<String> = extensions
+        .iter()
+        .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect();
+    if !cleaned.is_empty() {
+        let patterns = cleaned
+            .iter()
+            .map(|e| format!("*.{e}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        filter.push_str("Supported Files\0");
+        filter.push_str(&patterns);
+        filter.push('\0');
+    }
+    filter.push_str("All Files\0*.*\0\0");
+    filter.encode_utf16().collect()
+}
+
+/// Filter out uninstallers and documentation links when scanning Windows Start Menu shortcuts.
+#[allow(dead_code)]
+pub fn is_noisy_start_menu_shortcut(stem: &str) -> bool {
+    let lower = stem.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    [
+        "uninstall",
+        "readme",
+        "help",
+        "manual",
+        "documentation",
+        "website",
+        "release notes",
+        "license",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+/// Best-effort window title substring hint for reusing an open browser window on Windows
+/// without spawning duplicate tabs across Chrome/Edge profiles.
+#[allow(dead_code)]
+pub fn browser_window_title_hint(url: &str) -> Option<&'static str> {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.contains("docs.google.com/presentation/") {
+        Some("Google Slides")
+    } else if lower.contains("docs.google.com/document/") {
+        Some("Google Docs")
+    } else if lower.contains("docs.google.com/spreadsheets/") {
+        Some("Google Sheets")
+    } else if lower.contains("figma.com/") {
+        Some("Figma")
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_browser_candidates() -> Vec<(&'static str, &'static [&'static str], Vec<PathBuf>)> {
+    let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(|var| std::env::var_os(var).map(PathBuf::from))
+        .collect();
+    let specs: &[(&str, &[&str], &[&str])] = &[
+        (
+            "Microsoft Edge",
+            &["msedge.exe"],
+            &["Microsoft\\Edge\\Application\\msedge.exe"],
+        ),
+        (
+            "Google Chrome",
+            &["chrome.exe"],
+            &["Google\\Chrome\\Application\\chrome.exe"],
+        ),
+        (
+            "Firefox",
+            &["firefox.exe"],
+            &["Mozilla Firefox\\firefox.exe"],
+        ),
+        (
+            "Brave Browser",
+            &["brave.exe"],
+            &["BraveSoftware\\Brave-Browser\\Application\\brave.exe"],
+        ),
+        ("Arc", &["Arc.exe"], &["Microsoft\\WindowsApps\\Arc.exe"]),
+        (
+            "Vivaldi",
+            &["vivaldi.exe"],
+            &["Vivaldi\\Application\\vivaldi.exe"],
+        ),
+    ];
+    specs
+        .iter()
+        .map(|(name, exes, rels)| {
+            let paths = roots
+                .iter()
+                .flat_map(|root| rels.iter().map(move |rel| root.join(rel)))
+                .filter(|p| p.exists())
+                .collect();
+            (*name, *exes, paths)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_start_menu_apps() -> std::collections::BTreeMap<String, PathBuf> {
+    let mut apps = std::collections::BTreeMap::new();
+    let mut roots = Vec::new();
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        roots.push(PathBuf::from(pd).join("Microsoft\\Windows\\Start Menu\\Programs"));
+    }
+    if let Some(ad) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(ad).join("Microsoft\\Windows\\Start Menu\\Programs"));
+    }
+    fn walk(
+        dir: &std::path::Path,
+        depth: usize,
+        out: &mut std::collections::BTreeMap<String, PathBuf>,
+    ) {
+        if depth > 2 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, depth + 1, out);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && !is_noisy_start_menu_shortcut(stem)
+            {
+                out.entry(stem.to_string()).or_insert(path);
+            }
+        }
+    }
+    for root in roots {
+        walk(&root, 0, &mut apps);
+    }
+    apps
+}
+
 /// Scan installed browsers, always putting `"System Default"` first.
 pub fn installed_browsers() -> Vec<String> {
     let mut result = vec![SYSTEM_DEFAULT_BROWSER.to_string()];
@@ -415,8 +570,15 @@ pub fn installed_browsers() -> Vec<String> {
     }
     #[cfg(target_os = "windows")]
     {
-        for name in ["Microsoft Edge", "Google Chrome", "Firefox", "Arc", "Brave"] {
-            result.push(name.to_string());
+        for (name, _exes, paths) in windows_browser_candidates() {
+            if !paths.is_empty() {
+                result.push(name.to_string());
+            }
+        }
+        if result.len() == 1 {
+            for name in ["Microsoft Edge", "Google Chrome", "Firefox"] {
+                result.push(name.to_string());
+            }
         }
     }
     result
@@ -454,8 +616,12 @@ pub fn installed_apps() -> Vec<String> {
     {
         installed_apps_set().into_iter().collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
+        let found: Vec<String> = windows_start_menu_apps().into_keys().collect();
+        if !found.is_empty() {
+            return found;
+        }
         vec![
             "Visual Studio Code",
             "Cursor",
@@ -467,6 +633,13 @@ pub fn installed_apps() -> Vec<String> {
         .into_iter()
         .map(String::from)
         .collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        vec!["Visual Studio Code", "Cursor", "Figma", "Google Chrome"]
+            .into_iter()
+            .map(String::from)
+            .collect()
     }
 }
 
@@ -502,7 +675,42 @@ pub fn pick_local_file(prompt: &str, extensions: &[&str]) -> Option<String> {
             Some(chosen)
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let filter = build_windows_file_filter(extensions);
+        let title: Vec<u16> = prompt.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut file_buf = vec![0u16; 4096];
+        // SAFETY: `OPENFILENAMEW` is zero-initialized with `lStructSize` set and all pointers outlive the call.
+        let ok = unsafe {
+            let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+            ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+            ofn.lpstrFilter = filter.as_ptr();
+            ofn.lpstrFile = file_buf.as_mut_ptr();
+            ofn.nMaxFile = file_buf.len() as u32;
+            ofn.lpstrTitle = title.as_ptr();
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            GetOpenFileNameW(&mut ofn)
+        };
+        if ok == 0 {
+            return None;
+        }
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        let chosen = String::from_utf16_lossy(&file_buf[..end])
+            .trim()
+            .to_string();
+        if chosen.is_empty() {
+            None
+        } else {
+            Some(chosen)
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (prompt, extensions);
         None
@@ -1208,6 +1416,185 @@ fn run_after_leaving_presentation_fullscreen(work: impl FnOnce() + Send + 'stati
     }
 }
 
+/// Open an external URL using the OS shell (zero console window flash on Windows).
+pub fn open_external_url(url: &str) {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = ProcessCommand::new("open").arg(trimmed).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        shell_open_windows(trimmed, None);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open_windows(target: &str, params: Option<&str>) {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let target_w: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let params_w: Option<Vec<u16>> =
+        params.map(|p| p.encode_utf16().chain(std::iter::once(0)).collect());
+    // SAFETY: All UTF-16 buffers are null-terminated and live for the duration of `ShellExecuteW`.
+    unsafe {
+        let _ = ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            target_w.as_ptr(),
+            params_w.as_ref().map_or(null(), |v| v.as_ptr()),
+            null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_known_exes_for_app(app_name: &str) -> &'static [&'static str] {
+    match app_name.trim().to_ascii_lowercase().as_str() {
+        "microsoft powerpoint" | "powerpoint" => &["POWERPNT.EXE", "wpp.exe"],
+        "microsoft edge" | "edge" => &["msedge.exe"],
+        "google chrome" | "chrome" => &["chrome.exe"],
+        "firefox" => &["firefox.exe"],
+        "brave browser" | "brave" => &["brave.exe"],
+        "arc" => &["Arc.exe"],
+        "vivaldi" => &["vivaldi.exe"],
+        "visual studio code" | "vscode" => &["Code.exe"],
+        "cursor" => &["Cursor.exe"],
+        "windows terminal" => &["WindowsTerminal.exe"],
+        "figma" => &["Figma.exe"],
+        "vlc" | "vlc media player" => &["vlc.exe"],
+        "obs studio" | "obs" => &["obs64.exe"],
+        _ => &[],
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn bring_hwnd_to_front(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE,
+        SetForegroundWindow, ShowWindow,
+    };
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        let fg_tid = if fg.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        let cur_tid = GetCurrentThreadId();
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, 0);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn find_and_focus_windows_window(exe_names: &[&str], title_substr: Option<&str>) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    struct Search<'a> {
+        exe_names: &'a [&'a str],
+        title_substr: Option<String>,
+        own_pid: u32,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let search = unsafe { &mut *(lparam as *mut Search<'_>) };
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut title_buf = [0u16; 512];
+            let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+            if title_len <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+            if let Some(ref needle) = search.title_substr
+                && !title.to_ascii_lowercase().contains(needle)
+            {
+                return 1;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == search.own_pid {
+                return 1;
+            }
+            if !search.exe_names.is_empty() {
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if handle.is_null() {
+                    return 1;
+                }
+                let mut path_buf = [0u16; 1024];
+                let mut path_len = path_buf.len() as u32;
+                let ok =
+                    QueryFullProcessImageNameW(handle, 0, path_buf.as_mut_ptr(), &mut path_len);
+                CloseHandle(handle);
+                if ok == 0 || path_len == 0 {
+                    return 1;
+                }
+                let full = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+                let Some(exe) = std::path::Path::new(&full)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                else {
+                    return 1;
+                };
+                if !search.exe_names.iter().any(|c| c.eq_ignore_ascii_case(exe)) {
+                    return 1;
+                }
+            }
+            search.found = Some(hwnd);
+            0
+        }
+    }
+
+    let mut search = Search {
+        exe_names,
+        title_substr: title_substr.map(|s| s.to_ascii_lowercase()),
+        own_pid: std::process::id(),
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), (&mut search as *mut Search<'_>) as LPARAM);
+    }
+    if let Some(hwnd) = search.found {
+        bring_hwnd_to_front(hwnd);
+        true
+    } else {
+        false
+    }
+}
+
 fn focus_application(app_name: &str) {
     let trimmed = app_name.trim();
     if trimmed.is_empty() {
@@ -1219,9 +1606,33 @@ fn focus_application(app_name: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = ProcessCommand::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .spawn();
+        let exes = windows_known_exes_for_app(trimmed);
+        if !exes.is_empty() && find_and_focus_windows_window(exes, None) {
+            return;
+        }
+        if exes.is_empty() && find_and_focus_windows_window(&[], Some(trimmed)) {
+            return;
+        }
+        if let Some((_, _bexes, paths)) = windows_browser_candidates()
+            .into_iter()
+            .find(|(name, _, _)| name.eq_ignore_ascii_case(trimmed))
+            && let Some(exe) = paths.first()
+        {
+            shell_open_windows(&exe.to_string_lossy(), None);
+            return;
+        }
+        if let Some(shortcut) = windows_start_menu_apps()
+            .into_iter()
+            .find_map(|(k, p)| k.eq_ignore_ascii_case(trimmed).then_some(p))
+        {
+            shell_open_windows(&shortcut.to_string_lossy(), None);
+            return;
+        }
+        if trimmed.eq_ignore_ascii_case("Microsoft PowerPoint") {
+            shell_open_windows("POWERPNT.EXE", None);
+        } else {
+            shell_open_windows(trimmed, None);
+        }
     }
 }
 
@@ -1239,10 +1650,16 @@ fn open_file_with_app(app_name: &str, file_path: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = app_name;
-        let _ = ProcessCommand::new("cmd")
-            .args(["/C", "start", "", path])
-            .spawn();
+        let exes = windows_known_exes_for_app(app_name);
+        if let Some(stem) = std::path::Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            && !stem.is_empty()
+            && find_and_focus_windows_window(exes, Some(stem))
+        {
+            return;
+        }
+        shell_open_windows(path, None);
     }
 }
 
@@ -1257,14 +1674,13 @@ fn open_with_default_app(file_path: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = ProcessCommand::new("cmd")
-            .args(["/C", "start", "", path])
-            .spawn();
+        shell_open_windows(path, None);
     }
 }
 
-/// On macOS, try to find and focus an existing tab matching `url` in Chromium
-/// browsers or Safari before falling back to opening a new tab.
+/// On macOS, tries to focus an existing matching tab via AppleScript.
+/// On Windows, tries to raise an existing matching browser window (e.g. Google Slides / Figma)
+/// before launching the selected browser executable via `ShellExecuteW`.
 fn focus_or_open_browser_url(browser: &str, url: &str) {
     let url = url.trim();
     if url.is_empty() {
@@ -1285,15 +1701,37 @@ fn focus_or_open_browser_url(browser: &str, url: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = browser;
-        let _ = ProcessCommand::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn();
+        let candidates = windows_browser_candidates();
+        let selected = if !browser.is_empty() && browser != SYSTEM_DEFAULT_BROWSER {
+            candidates
+                .iter()
+                .find(|(name, _, _)| name.eq_ignore_ascii_case(browser))
+        } else {
+            None
+        };
+        let all_exes: Vec<&str> = candidates
+            .iter()
+            .flat_map(|(_, exes, _)| exes.iter().copied())
+            .collect();
+        let match_exes: &[&str] = selected.map_or(&all_exes, |(_, exes, _)| exes);
+        if let Some(hint) = browser_window_title_hint(url)
+            && find_and_focus_windows_window(match_exes, Some(hint))
+        {
+            return;
+        }
+        if let Some((_, _, paths)) = selected
+            && let Some(exe) = paths.first()
+        {
+            shell_open_windows(&exe.to_string_lossy(), Some(url));
+            return;
+        }
+        shell_open_windows(url, None);
     }
 }
 
 /// Normalize a URL into a stable substring for matching an already-open
 /// browser tab across slide transitions and `/edit` ↔ `/present` modes.
+#[allow(dead_code)]
 pub fn browser_tab_match_key(url: &str) -> String {
     let trimmed = url.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -1785,6 +2223,38 @@ mod tests {
         assert_eq!(
             browser_tab_match_key("http://builderclub.io/demo/#section"),
             "builderclub.io/demo"
+        );
+    }
+
+    #[test]
+    fn windows_helpers_build_filters_hints_and_skip_noisy_shortcuts() {
+        let filter = String::from_utf16_lossy(&build_windows_file_filter(&["pptx", ".mp4"]));
+        assert_eq!(filter, "Supported Files\0*.pptx;*.mp4\0All Files\0*.*\0\0");
+        let empty = String::from_utf16_lossy(&build_windows_file_filter(&[]));
+        assert_eq!(empty, "All Files\0*.*\0\0");
+
+        assert!(is_noisy_start_menu_shortcut("Uninstall VLC"));
+        assert!(is_noisy_start_menu_shortcut("Git README"));
+        assert!(!is_noisy_start_menu_shortcut("Visual Studio Code"));
+        assert!(!is_noisy_start_menu_shortcut("PowerPoint"));
+
+        assert_eq!(
+            browser_window_title_hint("https://docs.google.com/presentation/d/abc/edit"),
+            Some("Google Slides")
+        );
+        assert_eq!(
+            browser_window_title_hint("https://www.figma.com/slides/xyz/Deck"),
+            Some("Figma")
+        );
+        assert_eq!(browser_window_title_hint("https://builderclub.io"), None);
+
+        assert_eq!(
+            classify_frontmost_app("wpp.exe"),
+            PresentationApp::PowerPoint
+        );
+        assert_eq!(
+            classify_frontmost_app("msedge.exe"),
+            PresentationApp::Browser
         );
     }
 

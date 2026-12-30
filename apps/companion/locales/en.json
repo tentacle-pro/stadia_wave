@@ -900,7 +900,7 @@
   "presenter.video_hint": "Uses system default player. No-op if unset. Press Left Stick + X to click/pause.",
   "presenter.video_path_placeholder": "Select a local video file (.mp4, .mov, .mkv...)",
   "presenter.web_url_placeholder": "https://builderclub.io",
-  "presenter.web_hint": "Reuses an already-open matching browser tab on macOS when possible.",
+  "presenter.web_hint": "Reuses an already-open matching browser tab or window when possible.",
   "presenter.app_unset": "Not set (disabled)",
   "presenter.app_hint": "No-op when unset. Great for desktop apps, terminals, or iPhone Mirroring.",
   "presenter.browse": "Browse",
@@ -913,7 +913,7 @@
   "presenter.override_laser_key": "L1 + Left Stick",
   "presenter.override_box_key": "L1 + Left Stick + X",
   "presenter.override_menu": "Short: start/pause timer · Long: reset timer",
-  "presenter.override_laser": "Hold for red laser dot over fullscreen Keynote (disables L2 boost)",
+  "presenter.override_laser": "Hold for red laser dot over fullscreen slides (disables L2 boost)",
   "presenter.override_box": "Hold & drag a glowing red highlight box; release to clear (quick tap L1 + X opens web)",
   "presenter.override_inherit": "All other keys (arrows, B=Esc, Options settings, L3, Left Stick+X click, R1+Stick spaces) stay active from Basic Remote."
 }

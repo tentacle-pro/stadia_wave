@@ -36,8 +36,8 @@ fn adapter_image() -> nsh_core::element::Image {
     static ADAPTER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let uri = ADAPTER.get_or_init(|| {
         let data = base64::engine::general_purpose::STANDARD
-            .encode(include_bytes!("../assets/adapter.png"));
-        format!("data:image/png;base64,{data}")
+            .encode(include_bytes!("../assets/stadiawave-adapter-single.webp"));
+        format!("data:image/webp;base64,{data}")
     });
     image(ImageSrc::from(uri.as_str()))
 }
@@ -126,7 +126,7 @@ fn controller(width: f32) -> impl IntoElement {
 }
 
 fn adapter_photo(width: f32) -> impl IntoElement {
-    adapter_image().w(px(width)).h(px(width * 396.0 / 760.0))
+    adapter_image().w(px(width)).h(px(width * 274.0 / 512.0))
 }
 
 fn macbook_photo(width: f32) -> impl IntoElement {
@@ -793,8 +793,9 @@ pub(crate) fn controller_quick_guide(
                         .rounded_full()
                         .bg(rgb(0xe4f1ee))
                         .children(GuideLabelMode::ALL.iter().copied().map(|mode| {
-                            button().on_press(move || label_mode.set(mode)).child(dynamic(
-                                move || {
+                            button()
+                                .on_press(move || label_mode.set(mode))
+                                .child(dynamic(move || {
                                     let active = label_mode.get() == mode;
                                     view()
                                         .px_3()
@@ -812,8 +813,7 @@ pub(crate) fn controller_quick_guide(
                                                 })
                                                 .text_color(rgb(if active { MINT } else { MUTED })),
                                         )
-                                },
-                            ))
+                                }))
                         })),
                 ),
         )
@@ -1029,56 +1029,48 @@ pub(crate) fn controller_quick_guide(
                                 )),
                         )
                         // Top view: L2 / LT & L1 / LB
-                        .child(
-                            view()
-                                .absolute()
-                                .left(px(10.0))
-                                .top(px(L2_Y - 10.0))
-                                .child(guide_label_chip_dyn(
-                                    move || {
-                                        i18n::tr(
-                                            locale,
-                                            if label_mode.get() == GuideLabelMode::Xbox {
-                                                "guide.lt_trigger"
-                                            } else {
-                                                "guide.l2_trigger"
-                                            },
-                                        )
-                                    },
-                                    move || {
+                        .child(view().absolute().left(px(10.0)).top(px(L2_Y - 10.0)).child(
+                            guide_label_chip_dyn(
+                                move || {
+                                    i18n::tr(
+                                        locale,
                                         if label_mode.get() == GuideLabelMode::Xbox {
-                                            GuideChipTone::Accent
+                                            "guide.lt_trigger"
                                         } else {
-                                            GuideChipTone::Normal
-                                        }
-                                    },
-                                )),
-                        )
-                        .child(
-                            view()
-                                .absolute()
-                                .left(px(10.0))
-                                .top(px(L1_Y - 10.0))
-                                .child(guide_label_chip_dyn(
-                                    move || {
-                                        i18n::tr(
-                                            locale,
-                                            if label_mode.get() == GuideLabelMode::Xbox {
-                                                "guide.lb_bumper"
-                                            } else {
-                                                "guide.l1_bumper"
-                                            },
-                                        )
-                                    },
-                                    move || {
+                                            "guide.l2_trigger"
+                                        },
+                                    )
+                                },
+                                move || {
+                                    if label_mode.get() == GuideLabelMode::Xbox {
+                                        GuideChipTone::Accent
+                                    } else {
+                                        GuideChipTone::Normal
+                                    }
+                                },
+                            ),
+                        ))
+                        .child(view().absolute().left(px(10.0)).top(px(L1_Y - 10.0)).child(
+                            guide_label_chip_dyn(
+                                move || {
+                                    i18n::tr(
+                                        locale,
                                         if label_mode.get() == GuideLabelMode::Xbox {
-                                            GuideChipTone::Accent
+                                            "guide.lb_bumper"
                                         } else {
-                                            GuideChipTone::Normal
-                                        }
-                                    },
-                                )),
-                        )
+                                            "guide.l1_bumper"
+                                        },
+                                    )
+                                },
+                                move || {
+                                    if label_mode.get() == GuideLabelMode::Xbox {
+                                        GuideChipTone::Accent
+                                    } else {
+                                        GuideChipTone::Normal
+                                    }
+                                },
+                            ),
+                        ))
                         // Top view: R2 / RT & R1 / RB
                         .child(
                             view()
@@ -1288,56 +1280,48 @@ pub(crate) fn controller_quick_guide(
                                 )),
                         )
                         // Front view: Left Stick / Right Stick
-                        .child(
-                            view()
-                                .absolute()
-                                .left(px(10.0))
-                                .top(px(266.0))
-                                .child(guide_label_chip_dyn(
-                                    move || {
-                                        i18n::tr(
-                                            locale,
-                                            if label_mode.get() == GuideLabelMode::Xbox {
-                                                "guide.l_stick_xbox"
-                                            } else {
-                                                "guide.l_stick"
-                                            },
-                                        )
-                                    },
-                                    move || {
+                        .child(view().absolute().left(px(10.0)).top(px(266.0)).child(
+                            guide_label_chip_dyn(
+                                move || {
+                                    i18n::tr(
+                                        locale,
                                         if label_mode.get() == GuideLabelMode::Xbox {
-                                            GuideChipTone::Accent
+                                            "guide.l_stick_xbox"
                                         } else {
-                                            GuideChipTone::Normal
-                                        }
-                                    },
-                                )),
-                        )
-                        .child(
-                            view()
-                                .absolute()
-                                .right(px(10.0))
-                                .top(px(266.0))
-                                .child(guide_label_chip_dyn(
-                                    move || {
-                                        i18n::tr(
-                                            locale,
-                                            if label_mode.get() == GuideLabelMode::Xbox {
-                                                "guide.r_stick_xbox"
-                                            } else {
-                                                "guide.r_stick"
-                                            },
-                                        )
-                                    },
-                                    move || {
+                                            "guide.l_stick"
+                                        },
+                                    )
+                                },
+                                move || {
+                                    if label_mode.get() == GuideLabelMode::Xbox {
+                                        GuideChipTone::Accent
+                                    } else {
+                                        GuideChipTone::Normal
+                                    }
+                                },
+                            ),
+                        ))
+                        .child(view().absolute().right(px(10.0)).top(px(266.0)).child(
+                            guide_label_chip_dyn(
+                                move || {
+                                    i18n::tr(
+                                        locale,
                                         if label_mode.get() == GuideLabelMode::Xbox {
-                                            GuideChipTone::Accent
+                                            "guide.r_stick_xbox"
                                         } else {
-                                            GuideChipTone::Normal
-                                        }
-                                    },
-                                )),
-                        )
+                                            "guide.r_stick"
+                                        },
+                                    )
+                                },
+                                move || {
+                                    if label_mode.get() == GuideLabelMode::Xbox {
+                                        GuideChipTone::Accent
+                                    } else {
+                                        GuideChipTone::Normal
+                                    }
+                                },
+                            ),
+                        ))
                         // Front view: Stadia / PS / Xbox bottom-center
                         .child(
                             view()

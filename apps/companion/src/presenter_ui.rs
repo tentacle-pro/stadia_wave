@@ -37,16 +37,7 @@ fn current_verdict(ctx: &EntitlementContext) -> EntitlementVerdict {
 }
 
 fn open_store_url(url: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn();
-    }
+    presenter::open_external_url(url);
 }
 
 /// Crisp 13x13 SVG vector badge icon for the Presenter Pro tab (Phosphor 256x256 paths).

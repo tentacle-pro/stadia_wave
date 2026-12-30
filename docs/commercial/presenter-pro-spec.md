@@ -91,13 +91,21 @@
 
 ---
 
-## 7. 全局透明点击穿透红点激光笔与高亮划框（v1.3）
+## 7. 全局透明点击穿透红点激光笔与高亮划框（v1.3，macOS & Windows 原生双实现）
 
 - **macOS 原生双悬浮层**（`apps/companion/src/laser_overlay.rs`）：
   - 红点激光笔（`CGShieldingWindowLevel() + 2`）穿透 Keynote / PowerPoint 全屏屏蔽层实时显示；
   - 发光圆角高亮红框（`CGShieldingWindowLevel() + 1`）按住 `L1 + 左摇杆 + X` 从红点处拉出，松开 `X` 立即清除并保持激光红点不灭（与短按 `L1 + X` 打开网页严格区分）；
   - 激光笔由按住 `L1` 触发（已移除计时器卡片中的独立「激光笔」开关按钮），激活期间通过 `SetsCursorInBackground` + 成对 `CGDisplayHideCursor` / `CGDisplayShowCursor` 隐藏后台系统光标，松手 / 切 Tab / 退出时强制恢复。
-- **平滑跟手**：仅在从隐藏切为显示时调用一次 `orderFrontRegardless()`，移动帧只更新坐标/尺寸并由 100Hz 手柄轮询同步驱动，消除全屏合成层掉帧。
+- **Windows 原生 Win32 双分层穿透窗**（`apps/companion/src/laser_overlay.rs`）：
+  - 独立 Win32 消息循环线程创建两个 `WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 窗口，纯 Rust 预乘 BGRA 软渲染发光红点与圆角红框并通过 `UpdateLayeredWindow` 绘制；
+  - 跟随 `GetCursorPos()` 原生适配多屏与 DPI 缩放，不篡改全局系统光标避免异常退出残留。
+- **平滑跟手**：仅在从隐藏切为显示时执行一次置顶显示，移动帧只更新坐标/尺寸并由 100Hz 手柄轮询同步驱动，消除全屏合成层掉帧。
+- **Windows 完整原生系统集成**（`desktop.rs` / `presenter.rs`）：
+  - `frontmost_target()` 通过 `GetForegroundWindow` + `QueryFullProcessImageNameW` 识别 `POWERPNT.EXE` / `wpp.exe` / `chrome.exe` / `msedge.exe` 等前台进程，完整打通 `Capture` 快捷键与切出前自动 `Esc`；
+  - `pick_local_file()` 接入原生 `GetOpenFileNameW`；
+  - `installed_browsers()` / `installed_apps()` 动态扫描本机已装浏览器与开始菜单 `.lnk`（自动过滤 Uninstall/README 等噪音项）；
+  - 应用/文件/网页切换全面采用 `ShellExecuteW`（彻底消除 `cmd /C` 黑框闪烁）与 `EnumWindows` + `SW_RESTORE` + `AttachThreadInput` 突破 Foreground Lock，并在浏览器切回 Google Slides / Figma 时优先按窗口标题置顶已有窗口。
 
 ## 8. 商业 `.nshpkg` 云端鉴权分发链路（v1.3，已上线 `api.builderclub.io`）
 
